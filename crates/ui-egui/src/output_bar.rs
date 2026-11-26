@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 use studiocraft_model::SettingsSchema;
 use studiocraft_studio::{OutputKind, OutputState, Studio};
 
+use crate::flow as direction;
 use crate::icons::{self, Icon};
 use crate::kit::onair::{Glyph, MenuArrow, OnAirButton, OnAirState, OnAirStyle};
 use crate::kit::segmented::{Segmented, SegmentedStyle};
-use crate::flow as direction;
 use crate::{Act, StudioApp, forms, i18n, theme};
 
 /// The space between groups of the bar.
@@ -390,96 +390,97 @@ impl StudioApp {
         let height = ui.available_height();
         let row = direction::row(ui);
         ui.allocate_ui_with_layout(vec2(room, height), row, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let top = ui.max_rect().top();
-                let start = direction::start_x(ui, ui.cursor());
-                // The bar folds the titles that do not fit its `fit.menus` room into its overflow menu.
-                let titles = ui.allocate_ui_with_layout(vec2(fit.menus, height), direction::row(ui), |ui| MenuBarUi::new(laid).keyboard(keyboard).show(ui));
-                let end = if titles.inner.titles.width() > 0.0 { direction::end_x(ui, titles.inner.titles) } else { start };
-                parts.push(("menus", Rect::from_min_max(pos2(start.min(end), top), pos2(start.max(end), top + height))));
-                ui.add_space((room - (end - start).abs() - fit.outputs).max(0.0));
-                let mut first = true;
-                let mut gap = |ui: &mut Ui, w: f32| {
-                    if !first {
-                        ui.add_space(w);
-                    }
-                    first = false;
-                };
-                if docks.controls {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let top = ui.max_rect().top();
+            let start = direction::start_x(ui, ui.cursor());
+            // The bar folds the titles that do not fit its `fit.menus` room into its overflow menu.
+            let titles =
+                ui.allocate_ui_with_layout(vec2(fit.menus, height), direction::row(ui), |ui| MenuBarUi::new(laid).keyboard(keyboard).show(ui));
+            let end = if titles.inner.titles.width() > 0.0 { direction::end_x(ui, titles.inner.titles) } else { start };
+            parts.push(("menus", Rect::from_min_max(pos2(start.min(end), top), pos2(start.max(end), top + height))));
+            ui.add_space((room - (end - start).abs() - fit.outputs).max(0.0));
+            let mut first = true;
+            let mut gap = |ui: &mut Ui, w: f32| {
+                if !first {
+                    ui.add_space(w);
+                }
+                first = false;
+            };
+            if docks.controls {
+                gap(ui, GROUP_GAP);
+                let r = segmented.show(ui);
+                parts.push(("mode", r.rect));
+                if r.changed.is_some() {
+                    acts.push(Act::run("studio.toggle", json!({})));
+                }
+            }
+            match fit.transitions {
+                Place::Inline => {
                     gap(ui, GROUP_GAP);
-                    let r = segmented.show(ui);
-                    parts.push(("mode", r.rect));
-                    if r.changed.is_some() {
-                        acts.push(Act::run("studio.toggle", json!({})));
-                    }
-                }
-                match fit.transitions {
-                    Place::Inline => {
-                        gap(ui, GROUP_GAP);
-                        // A scope keeps the spacing inside the group and none after it.
-                        let group = ui.scope(|ui| {
-                            ui.spacing_mut().item_spacing.x = spacing;
-                            let t = &studio.collection().transition;
-                            let current = studio.registry().transition(&t.kind).ok();
-                            let mut choices: Vec<_> =
-                                studio.registry().transitions().into_iter().map(|p| crate::pick::Choice::new(p.id().to_string(), tl!(p.name()))).collect();
-                            if current.is_none() {
-                                // A transition this build does not have shows by its id and cannot be picked again.
-                                choices.push(crate::pick::Choice::new(t.kind.clone(), t.kind.clone()).enabled(false));
-                            }
-                            let r = crate::pick::select(ui, "transition-kind", tl!("Transition"), &t.kind, choices, Some(combo));
-                            if let Some(kind) = r.value {
-                                acts.push(Act::run("transition.set", json!({"kind": kind})));
-                            }
-                            parts.push(("transition", r.response.on_hover_text(tl!("Transition")).rect));
-                            parts.push(("duration", duration_field(ui, studio, sizes.field_number, sizes.control_md, acts).rect));
-                            if !schema.fields.is_empty() {
-                                let r = icons::panel(ui, Icon::Gear, tl!("Transition settings"), sizes.control_sm, |ui| {
-                                    ui.set_min_width(200.0);
-                                    settings_form(ui, studio, &schema, acts);
-                                });
-                                parts.push(("transition_settings", r.rect));
-                            }
-                        });
-                        transitions_drawn = Some(group.response.rect.width());
-                    }
-                    Place::Overflow => {
-                        gap(ui, GROUP_GAP);
-                        let r = icons::panel(ui, Icon::Transition, tl!("Transition"), sizes.control_sm, |ui| {
-                            transition_panel(ui, studio, &schema, sizes.field_number, sizes.control_md, acts);
-                        });
-                        parts.push(("transition_overflow", r.rect));
-                    }
-                    Place::Hidden => {}
-                }
-                if docks.controls {
-                    for (f, glyph, id, part, gap_before) in
-                        [(&record, Glyph::Record, "record.toggle", "record", OUTPUT_GAP), (&live, Glyph::Live, "stream.toggle", "stream", GROUP_GAP)]
-                    {
-                        gap(ui, gap_before);
-                        let r = button(f, glyph, &air_style).compact(fit.compact).show(ui).on_hover_text(&f.tip);
-                        parts.push((part, r.rect));
-                        if r.clicked() {
-                            acts.push(Act::run(id, json!({})));
+                    // A scope keeps the spacing inside the group and none after it.
+                    let group = ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        let t = &studio.collection().transition;
+                        let current = studio.registry().transition(&t.kind).ok();
+                        let mut choices: Vec<_> =
+                            studio.registry().transitions().iter().map(|p| crate::pick::Choice::new(p.id().to_string(), tl!(p.name()))).collect();
+                        if current.is_none() {
+                            // A transition this build does not have shows by its id and cannot be picked again.
+                            choices.push(crate::pick::Choice::new(t.kind.clone(), t.kind.clone()).enabled(false));
                         }
-                    }
-                    gap(ui, GROUP_GAP);
-                    let r = button(&pause, pause_glyph, &air_style).joined(true).compact(fit.compact).show(ui).on_hover_text(&pause.tip);
-                    parts.push(("pause", r.rect));
-                    if r.clicked() {
-                        acts.push(Act::run("pause.toggle", json!({})));
-                    }
-                    let r = arrow.show(ui).on_hover_text(arrow_name);
-                    parts.push(("pause_menu", r.rect));
-                    egui::Popup::menu(&r).align(direction::below(ui)).show(|ui| {
-                        for (label, cmd) in pause_menu() {
-                            if ui.button(i18n::command_label(&cmd.id, label)).clicked() {
-                                acts.push(Act::Run(cmd));
-                            }
+                        let r = crate::pick::select(ui, "transition-kind", tl!("Transition"), &t.kind, choices, Some(combo));
+                        if let Some(kind) = r.value {
+                            acts.push(Act::run("transition.set", json!({"kind": kind})));
+                        }
+                        parts.push(("transition", r.response.on_hover_text(tl!("Transition")).rect));
+                        parts.push(("duration", duration_field(ui, studio, sizes.field_number, sizes.control_md, acts).rect));
+                        if !schema.fields.is_empty() {
+                            let r = icons::panel(ui, Icon::Gear, tl!("Transition settings"), sizes.control_sm, |ui| {
+                                ui.set_min_width(200.0);
+                                settings_form(ui, studio, &schema, acts);
+                            });
+                            parts.push(("transition_settings", r.rect));
                         }
                     });
+                    transitions_drawn = Some(group.response.rect.width());
                 }
-            });
+                Place::Overflow => {
+                    gap(ui, GROUP_GAP);
+                    let r = icons::panel(ui, Icon::Transition, tl!("Transition"), sizes.control_sm, |ui| {
+                        transition_panel(ui, studio, &schema, sizes.field_number, sizes.control_md, acts);
+                    });
+                    parts.push(("transition_overflow", r.rect));
+                }
+                Place::Hidden => {}
+            }
+            if docks.controls {
+                for (f, glyph, id, part, gap_before) in
+                    [(&record, Glyph::Record, "record.toggle", "record", OUTPUT_GAP), (&live, Glyph::Live, "stream.toggle", "stream", GROUP_GAP)]
+                {
+                    gap(ui, gap_before);
+                    let r = button(f, glyph, &air_style).compact(fit.compact).show(ui).on_hover_text(&f.tip);
+                    parts.push((part, r.rect));
+                    if r.clicked() {
+                        acts.push(Act::run(id, json!({})));
+                    }
+                }
+                gap(ui, GROUP_GAP);
+                let r = button(&pause, pause_glyph, &air_style).joined(true).compact(fit.compact).show(ui).on_hover_text(&pause.tip);
+                parts.push(("pause", r.rect));
+                if r.clicked() {
+                    acts.push(Act::run("pause.toggle", json!({})));
+                }
+                let r = arrow.show(ui).on_hover_text(arrow_name);
+                parts.push(("pause_menu", r.rect));
+                egui::Popup::menu(&r).align(direction::below(ui)).show(|ui| {
+                    for (label, cmd) in pause_menu() {
+                        if ui.button(i18n::command_label(&cmd.id, label)).clicked() {
+                            acts.push(Act::Run(cmd));
+                        }
+                    }
+                });
+            }
+        });
         self.output_bar.fit = Some(fit);
         self.output_bar.parts = parts;
         if let Some(w) = transitions_drawn {

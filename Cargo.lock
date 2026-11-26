@@ -7140,6 +7140,7 @@ dependencies = [
  "craft-control-protocol",
  "craft-keymap",
  "craft-settings",
+ "craft-ui",
  "craft-update",
  "craft-window",
  "eframe",

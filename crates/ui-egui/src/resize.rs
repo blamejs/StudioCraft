@@ -235,3 +235,41 @@ fn drag_focus(ui: &Ui, response: &Response) {
 fn valid_rect(rect: Rect) -> bool {
     rect.min.is_finite() && rect.max.is_finite() && rect.width().is_finite() && rect.height().is_finite()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STYLE: ResizeHandleStyle = ResizeHandleStyle { hovered: Color32::RED, dragged: Color32::GREEN, focused: Color32::BLUE };
+
+    fn press(key: Key) -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
+        vec![event(true), event(false)]
+    }
+
+    /// One frame of a side-by-side divider at x 100 that holds the keyboard focus, with `events`;
+    /// returns the movement it reported.
+    fn moved(ctx: &egui::Context, events: Vec<egui::Event>) -> f32 {
+        let id = Id::unique("divider");
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let raw = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        let mut delta = 0.0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let rect = Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(102.0, 300.0));
+            delta = ResizeHandle::new(id, SplitAxis::Horizontal, rect, "Divider", STYLE).value(100.0, 50.0..=200.0).show(ui).delta;
+        });
+        out.textures_delta.clear();
+        delta
+    }
+
+    #[test]
+    fn a_focused_divider_moves_a_step_for_each_arrow_along_its_axis() {
+        let ctx = crate::testing::context();
+        for _ in 0..2 {
+            assert_eq!(moved(&ctx, vec![]), 0.0);
+        }
+        assert_eq!(moved(&ctx, press(Key::ArrowRight)), 8.0);
+        assert_eq!(moved(&ctx, press(Key::ArrowLeft)), -8.0);
+        assert_eq!(moved(&ctx, press(Key::ArrowDown)), 0.0, "an arrow across the axis does not move it");
+    }
+}

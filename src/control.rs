@@ -426,11 +426,25 @@ mod tests {
         RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..RawInput::default() }
     }
 
+    /// A context with the craft UI runtime installed as the window installs it, on a window system
+    /// with no OS services: shortcuts reach the app as the commands the runtime fires.
+    fn context() -> egui::Context {
+        use studiocraft_ui_egui::{fonts, i18n, theme};
+        let ctx = egui::Context::default();
+        let faces = fonts::ui_fonts("en", fonts::CRAFT_FONTS);
+        if craft_ui::shell::embed::install(&ctx, craft_ui::testing::install_spec(), &faces).is_err() {
+            faces.install(&ctx);
+        }
+        theme::install(&ctx);
+        craft_ui::runtime::frame::set_input(&ctx, craft_ui::runtime::frame::FrameInput::new(theme::root_env(i18n::direction())));
+        ctx
+    }
+
     impl Rig {
         fn new() -> Rig {
             let (reply, answers) = sync_channel(8);
             let app = StudioApp::boot(Store::memory(), None, Vec::new());
-            let mut r = Rig { ctx: egui::Context::default(), app, bridge: Bridge::default(), reply, answers };
+            let mut r = Rig { ctx: context(), app, bridge: Bridge::default(), reply, answers };
             r.frame();
             r
         }
@@ -440,10 +454,12 @@ mod tests {
             v.unwrap_or_else(|| panic!("{method} answered later"))
         }
 
-        /// One frame, with the next batch of queued input, as the window draws it.
+        /// One frame, with the next batch of queued input, as the window draws it: the commands
+        /// the last frame fired run first, then the frame draws.
         fn frame(&mut self) {
             let mut input = raw();
             self.bridge.inject(&mut input);
+            self.app.before_input(&self.ctx);
             let app = &mut self.app;
             let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
             out.textures_delta.clear();

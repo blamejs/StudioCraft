@@ -246,6 +246,10 @@ log = { workspace = true }
 image = { workspace = true }
 base64 = { workspace = true }
 
+[dev-dependencies]
+# `craft_ui::testing::install_spec`: the runtime install the control tests run frames on.
+craft-ui = { workspace = true, features = ["testing"] }
+
 [profile.dev.package."*"]
 opt-level = 2
 debug = false

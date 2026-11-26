@@ -47,6 +47,7 @@ use craft_menu::Gate;
 use craft_ui::contract::Tracked;
 use craft_ui::runtime::commands::{AppCatalog, CommandGate, CommandInput, CommandStates, FirePhase};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::runtime::keys::Intent;
 use craft_ui::shell::embed::CloseDecision;
 use egui::{Color32, RichText, Ui};
 use serde_json::{Value, json};
@@ -2391,7 +2392,7 @@ impl StudioApp {
                     if ui.button(tl!("OK")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         done = Some(true);
                     }
-                    if ui.button(tl!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button(tl!("Cancel")).clicked() || escape_pressed(ui) {
                         done = Some(false);
                     }
                 });
@@ -2424,7 +2425,7 @@ impl StudioApp {
                     if ui.button(tl!("Stop and Exit")).clicked() {
                         choice = Some(true);
                     }
-                    if ui.button(tl!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button(tl!("Cancel")).clicked() || escape_pressed(ui) {
                         choice = Some(false);
                     }
                 });
@@ -2448,7 +2449,7 @@ impl StudioApp {
                     "The last session ended without closing, or StudioCraft could not check how it ended. Safe Mode opens your scenes without starting any source and keeps remote control off."
                 ));
                 ui.horizontal(|ui| {
-                    if ui.button(tl!("Start in Safe Mode")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button(tl!("Start in Safe Mode")).clicked() || escape_pressed(ui) {
                         leave = Some(false);
                     }
                     if ui.button(tl!("Start Normally")).clicked() {
@@ -2760,6 +2761,13 @@ fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     }
     let stem = if check_name(&format!("{base} 10000")).is_ok() { base } else { DEFAULT_NAME };
     (2..10_000).map(|n| format!("{stem} {n}")).find(|n| !taken(n)).unwrap_or_else(|| format!("{stem} 10000"))
+}
+
+/// Whether Escape was pressed in this pass: in egui's input while one of the window's own egui
+/// fields has the focus, else as the window's Cancel that no framework component took.
+fn escape_pressed(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || craft_ui::runtime::keys::with_window_intents(ui.ctx(), flow::is_rtl_root(ui.ctx()), |intents| intents.take(Intent::Cancel))
 }
 
 /// The size in pixels of the display the window is on, when the windowing system reports it.

@@ -379,8 +379,16 @@ pub fn menu_bar(s: &MenuState) -> MenuBar {
         ],
     )
     .role(MenuRole::Help);
-    let mut bar =
-        MenuBar::new(vec![file, edit, view, docks, Menu::new(title("Profile"), profile), Menu::new(title("Scene Collection"), collection), tools, help]);
+    let mut bar = MenuBar::new(vec![
+        file,
+        edit,
+        view,
+        docks,
+        Menu::new(title("Profile"), profile),
+        Menu::new(title("Scene Collection"), collection),
+        tools,
+        help,
+    ]);
     bar.tag_item(&CommandRef::new("app.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("app.settings"), ItemRole::Settings);
     bar.tag_item(&CommandRef::new("app.exit"), ItemRole::Quit);

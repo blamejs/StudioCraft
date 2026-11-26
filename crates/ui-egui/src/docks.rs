@@ -116,7 +116,7 @@ fn rename_field(ui: &mut Ui, text: &mut String) -> (Option<String>, bool) {
     if !r.has_focus() && !r.lost_focus() {
         r.request_focus();
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if crate::escape_pressed(ui) {
         return (None, true);
     }
     if r.lost_focus() {

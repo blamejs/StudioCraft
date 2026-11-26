@@ -36,6 +36,9 @@ pub const EXCEPTIONS: &[(&str, &str, &str)] = &[
     // `rav1e` is an optional dependency of `craft-video` that no StudioCraft crate enables;
     // `cargo metadata` lists both because `Cargo.lock` does.
     ("libfuzzer-sys", "(MIT OR Apache-2.0) AND NCSA", "rav1e"),
+    // MIT-Modern-Variant is an MIT-style license. `craft-font-subset` (through `craft-fonts-build`,
+    // which cuts the interface faces at build time) links the HarfBuzz subsetter.
+    ("harfbuzz-subset-sys", "MIT AND MIT-Modern-Variant", "craft-font-subset"),
 ];
 
 fn excepted(name: &str, license: &str) -> bool {
@@ -101,5 +104,7 @@ mod tests {
         assert!(!excepted("other-crate", "MPL-2.0"));
         assert!(excepted("libfuzzer-sys", "(MIT OR Apache-2.0) AND NCSA"));
         assert!(!excepted("other-crate", "(MIT OR Apache-2.0) AND NCSA"), "NCSA is accepted for libfuzzer-sys alone");
+        assert!(excepted("harfbuzz-subset-sys", "MIT AND MIT-Modern-Variant"));
+        assert!(!excepted("other-crate", "MIT AND MIT-Modern-Variant"), "MIT-Modern-Variant is accepted for harfbuzz-subset-sys alone");
     }
 }

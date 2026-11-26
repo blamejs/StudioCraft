@@ -292,6 +292,29 @@ mod tests {
     }
 
     #[test]
+    fn esc_closes_the_result_dialog() {
+        let mut a = app(Ok(None));
+        let ctx = crate::testing::context();
+        a.perform(&ctx, &craft_keymap::CommandRef::new("app.check_updates")).unwrap();
+        settle(&mut a, &ctx);
+        frame(&mut a, &ctx);
+        frame(&mut a, &ctx);
+        assert!(a.updates.window_open && a.updates.check_dialog.is_some());
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        crate::testing::app_frame(&mut a, &ctx, egui::RawInput { events: vec![key(true), key(false)], ..Default::default() });
+        frame(&mut a, &ctx);
+        assert!(!a.updates.window_open, "Esc closes the result dialog");
+        assert!(a.updates.check_dialog.is_none());
+        assert_eq!(a.updates.updater.status(), &Status::Idle, "closing it dismisses the result");
+    }
+
+    #[test]
     fn a_failed_request_becomes_a_status_message() {
         for (fetched, why) in [
             (Err("connection refused".to_string()), "connection refused"),

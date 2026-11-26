@@ -400,6 +400,56 @@ fn undo_shortcut_undoes_the_last_change() {
 }
 
 #[test]
+fn shortcuts_wait_while_a_prompt_holds_the_window() {
+    let mut a = app();
+    let ctx = crate::testing::context();
+    run(&mut a, &ctx, "scene.add", json!({"name": "Extra"})).unwrap();
+    a.studio.seal_history();
+    frame(&mut a, &ctx, vec![]);
+    a.confirm_exit = true;
+    frame(&mut a, &ctx, vec![]);
+    frame(&mut a, &ctx, press(Key::Z, Modifiers::COMMAND));
+    frame(&mut a, &ctx, vec![]);
+    assert_eq!(a.studio().collection().scenes.len(), 2, "the exit confirmation holds the undo shortcut");
+    a.confirm_exit = false;
+    frame(&mut a, &ctx, vec![]);
+    frame(&mut a, &ctx, press(Key::Z, Modifiers::COMMAND));
+    assert_eq!(a.studio().collection().scenes.len(), 1, "the shortcut runs once the confirmation is gone");
+}
+
+#[test]
+fn esc_cancels_the_exit_confirmation_and_the_name_prompt() {
+    let mut a = app();
+    let ctx = crate::testing::context();
+    frame(&mut a, &ctx, vec![]);
+    a.confirm_exit = true;
+    frame(&mut a, &ctx, vec![]);
+    frame(&mut a, &ctx, press(Key::Escape, Modifiers::NONE));
+    assert!(!a.confirming_exit() && !a.exit_confirmed, "Esc keeps the window open");
+    a.ask_name(Named::NewProfile, "");
+    frame(&mut a, &ctx, vec![]);
+    assert!(a.prompt.is_some());
+    frame(&mut a, &ctx, press(Key::Escape, Modifiers::NONE));
+    assert!(a.prompt.is_none(), "Esc closes the name prompt");
+    assert_eq!(a.hud()["ui"]["profiles"], json!([DEFAULT_NAME]), "and adds no profile");
+}
+
+#[test]
+fn closing_the_window_saves_and_stays_open_once_when_saving_fails() {
+    use craft_settings::Location;
+    let mut a = app();
+    assert_eq!(a.close_decision(), CloseDecision::Close, "an idle window that saves closes");
+    // a settings folder that is a file, so nothing can be saved in it
+    let blocked = std::env::temp_dir().join(format!("studiocraft-close-unsaved-{}", std::process::id()));
+    std::fs::write(&blocked, b"not a folder").unwrap();
+    let (store, _) = Store::open(Location::Dir(blocked.clone()));
+    let mut b = StudioApp::boot(store, None, Vec::new());
+    assert_eq!(b.close_decision(), CloseDecision::Hold, "a failed save keeps the window open");
+    assert_eq!(b.close_decision(), CloseDecision::Close, "closing again closes it");
+    let _ = std::fs::remove_file(&blocked);
+}
+
+#[test]
 fn collections_are_made_switched_renamed_and_removed() {
     let mut a = app();
     let ctx = crate::testing::context();
@@ -2325,6 +2375,13 @@ fn click_at(at: egui::Pos2) -> Vec<Event> {
     vec![Event::PointerMoved(at), b(true), b(false)]
 }
 
+/// A click at `at` sent in one frame. The runtime hands the window one press per frame, so the
+/// release, and with it the click, reaches the window in the next frame.
+fn click(app: &mut StudioApp, ctx: &egui::Context, at: egui::Pos2) {
+    frame(app, ctx, click_at(at));
+    frame(app, ctx, vec![]);
+}
+
 #[test]
 fn the_file_menu_pauses_and_resumes_the_program() {
     let mut a = app();
@@ -2356,7 +2413,7 @@ fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
     assert!(a.pause_banner.buttons.is_empty(), "no banner while not paused");
     let rect = |a: &StudioApp, part: &str| bar_parts(a, &ctx).into_iter().find(|(n, _)| n == part).map(|(_, r)| r);
     let Some([l, t, r, b]) = rect(&a, "pause") else { panic!("no Pause button") };
-    frame(&mut a, &ctx, click_at(egui::pos2((l + r) / 2.0, (t + b) / 2.0)));
+    click(&mut a, &ctx, egui::pos2((l + r) / 2.0, (t + b) / 2.0));
     assert!(a.studio().paused().is_some(), "a click on the face pauses with the profile's settings");
     frame(&mut a, &ctx, vec![]);
     let buttons = a.pause_banner.buttons.clone();
@@ -2364,11 +2421,11 @@ fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
     assert!(rect(&a, "pause_menu").is_some(), "the Pause arrow stays while paused");
     assert!(buttons[0].top() >= 32.0, "the banner is under the menu row: {:?}", buttons[0]);
     let left = a.studio().paused().flatten().unwrap_or(0);
-    frame(&mut a, &ctx, click_at(buttons[0].center()));
+    click(&mut a, &ctx, buttons[0].center());
     assert!(a.studio().paused().flatten().unwrap_or(0) > left + 50_000, "+1 min added a minute");
     frame(&mut a, &ctx, vec![]);
     let resume = a.pause_banner.buttons[1].center();
-    frame(&mut a, &ctx, click_at(resume));
+    click(&mut a, &ctx, resume);
     assert!(a.studio().paused().is_none(), "Resume ended the pause");
     frame(&mut a, &ctx, vec![]);
     assert!(a.pause_banner.buttons.is_empty(), "the banner is gone");
