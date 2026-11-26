@@ -57,14 +57,18 @@ pub fn languages() -> Vec<&'static str> {
 }
 
 /// The embedded catalogs.
-pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
+pub static I18N: LazyLock<I18n> = LazyLock::new(|| {
     let offered = languages();
     let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
     for p in problems {
         log::warn!("translation catalog: {p}");
     }
-    Arc::new(i18n)
+    i18n
 });
+
+/// The same catalogs for the framework's own words. They are kept apart from [`I18N`] so that the
+/// words the framework looks up are not counted as StudioCraft's own strings.
+static FRAMEWORK: LazyLock<Arc<I18n>> = LazyLock::new(|| Arc::new(I18n::new(CRAFT_I18N, &languages()).0));
 
 thread_local! {
     static CURRENT: Cell<Lang> = const { Cell::new(Lang::EN) };
@@ -80,7 +84,7 @@ pub fn host() -> Arc<Host> {
         Some((lang, host)) if *lang == now => Arc::clone(host),
         _ => {
             let app = AppInfo { id: crate::APP_ID, name: crate::APP_NAME, version: env!("CARGO_PKG_VERSION") };
-            let host = Arc::new(Host::builder(app).i18n(Arc::clone(&I18N)).lang(now).build());
+            let host = Arc::new(Host::builder(app).i18n(Arc::clone(&FRAMEWORK)).lang(now).build());
             *cached = Some((now, Arc::clone(&host)));
             host
         }
