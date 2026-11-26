@@ -2550,3 +2550,15 @@ fn a_cameras_microphone_added_to_another_scene_keeps_the_selection() {
     frame(&mut a, &ctx, vec![]);
     assert_eq!(a.selected, selected);
 }
+
+#[test]
+fn settings_hold_shortcuts_but_not_the_menu() {
+    let mut a = app();
+    assert!(!a.modal() && !a.shortcuts_held());
+    a.open_settings(crate::settings::Tab::General);
+    assert!(!a.modal(), "menu picks and the bar's keys still work with Settings open");
+    assert!(a.shortcuts_held(), "shortcuts wait while Settings is open");
+    a.settings = None;
+    a.confirm_exit = true;
+    assert!(a.modal() && a.shortcuts_held(), "a prompt holds both");
+}

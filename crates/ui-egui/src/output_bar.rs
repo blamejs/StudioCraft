@@ -428,11 +428,12 @@ impl StudioApp {
                             // A transition this build does not have shows by its id and cannot be picked again.
                             choices.push(crate::pick::Choice::new(t.kind.clone(), t.kind.clone()).enabled(false));
                         }
-                        let r = crate::pick::select(ui, "transition-kind", tl!("Transition"), &t.kind, choices, Some(combo));
+                        let tip = Some(tl!("Transition").to_string());
+                        let r = crate::pick::select_tip(ui, "transition-kind", tl!("Transition"), &t.kind, choices, Some(combo), tip);
                         if let Some(kind) = r.value {
                             acts.push(Act::run("transition.set", json!({"kind": kind})));
                         }
-                        parts.push(("transition", r.response.on_hover_text(tl!("Transition")).rect));
+                        parts.push(("transition", r.response.rect));
                         parts.push(("duration", duration_field(ui, studio, sizes.field_number, sizes.control_md, acts).rect));
                         if !schema.fields.is_empty() {
                             let r = icons::panel(ui, Icon::Gear, tl!("Transition settings"), sizes.control_sm, |ui| {

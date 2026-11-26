@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use craft_keymap::{CommandRef, Keymap, Overrides};
 use craft_menu::Gate;
 use craft_ui::contract::Tracked;
-use craft_ui::runtime::commands::{AppCatalog, CommandGate, CommandInput, CommandStates, FirePhase};
+use craft_ui::runtime::commands::{AppCatalog, CommandGate, CommandInput, CommandStates, FirePhase, FireSource};
 use craft_ui::runtime::frame::{FrameInput, FrameOutput};
 use craft_ui::runtime::keys::Intent;
 use craft_ui::shell::embed::CloseDecision;
@@ -210,8 +210,6 @@ pub struct StudioApp {
     menu_bar: Tracked<craft_menu::MenuBar>,
     /// The enabled and checked state of each command, moved only when one changes.
     command_states: Tracked<CommandStates>,
-    /// The window host the shell hands over, passed to the runtime with each frame.
-    host: Option<Arc<craft_host::Host>>,
     dialogs: Option<craft_dialogs::Dialogs<Then>>,
     render: Option<egui_wgpu::RenderState>,
     textures: Textures,
@@ -373,7 +371,6 @@ impl StudioApp {
             catalog: commands::app_catalog(1).ok(),
             menu_bar: Tracked::default(),
             command_states: Tracked::default(),
-            host: None,
             dialogs: None,
             render,
             textures: Textures::default(),
@@ -1671,9 +1668,15 @@ impl StudioApp {
         }
     }
 
-    /// Whether a prompt or the Settings window holds the window: commands from keys and menus wait.
+    /// Whether a prompt holds the window: menu picks and the bar's keys wait.
     fn modal(&self) -> bool {
-        self.prompt.is_some() || self.confirm_exit || self.crash_prompt || self.settings.is_some()
+        self.prompt.is_some() || self.confirm_exit || self.crash_prompt
+    }
+
+    /// Whether shortcuts wait: a prompt or the Settings window holds the window. Menu picks still
+    /// run while Settings is open.
+    fn shortcuts_held(&self) -> bool {
+        self.modal() || self.settings.is_some()
     }
 
     /// Lays out the menu bar for this frame, and moves the tracked bar only when a row changed.
@@ -1700,7 +1703,8 @@ impl StudioApp {
     pub fn frame_input(&mut self, ctx: &egui::Context, out: FrameOutput) -> FrameInput {
         for fired in &out.fired {
             // A held key's release ends nothing here: every command runs on its press and repeats.
-            if fired.phase != FirePhase::Release {
+            let held = fired.source == FireSource::Key && self.shortcuts_held();
+            if fired.phase != FirePhase::Release && !held {
                 let _ = self.perform(ctx, &fired.command);
             }
         }
@@ -1713,16 +1717,7 @@ impl StudioApp {
         if let Some(catalog) = &self.catalog {
             commands = commands.catalog(catalog.clone());
         }
-        let input = FrameInput::new(theme::root_env(i18n::direction())).commands(commands);
-        match &self.host {
-            Some(host) => input.host(host.clone()),
-            None => input,
-        }
-    }
-
-    /// Hands over the window host the shell built; the runtime receives it with each frame.
-    pub fn set_host(&mut self, host: Arc<craft_host::Host>) {
-        self.host = Some(host);
+        FrameInput::new(theme::root_env(i18n::direction())).commands(commands)
     }
 
     fn edit_items(&self) -> Vec<EditItem> {

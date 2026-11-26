@@ -50,3 +50,55 @@ pub fn end_x(ui: &Ui, rect: Rect) -> f32 {
 pub fn below(ui: &Ui) -> RectAlign {
     if is_rtl(ui) { RectAlign::BOTTOM_END } else { RectAlign::BOTTOM_START }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, RawInput, Vec2, pos2};
+
+    /// Runs `check` inside one frame of a window on `ctx`.
+    fn in_ui(ctx: &egui::Context, check: impl FnOnce(&mut Ui)) {
+        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))), ..RawInput::default() };
+        let mut check = Some(check);
+        let mut out = ctx.run_ui(raw, |ui| {
+            if let Some(check) = check.take() {
+                check(ui);
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_helpers_follow_a_left_to_right_interface() {
+        in_ui(&crate::testing::context(), |ui| {
+            assert!(!is_rtl(ui));
+            assert!(!is_rtl_root(ui.ctx()));
+            assert_eq!(row(ui), Layout::left_to_right(Align::Center));
+            assert_eq!(trailing(ui), Layout::right_to_left(Align::Center));
+            assert_eq!(column(ui), Layout::top_down(Align::Min));
+            let rect = Rect::from_min_max(pos2(10.0, 0.0), pos2(30.0, 5.0));
+            assert_eq!((start_x(ui, rect), end_x(ui, rect)), (10.0, 30.0));
+            assert_eq!(below(ui), RectAlign::BOTTOM_START);
+            let first = horizontal(ui, |ui| ui.label("a").rect.min.x);
+            let second = horizontal(ui, |ui| ui.label("b").rect.min.x);
+            assert_eq!(first, second, "a row starts at the left edge");
+        });
+    }
+
+    #[test]
+    fn the_helpers_follow_a_right_to_left_interface() {
+        in_ui(&crate::testing::rtl_context(), |ui| {
+            assert!(is_rtl(ui));
+            assert!(is_rtl_root(ui.ctx()));
+            assert_eq!(row(ui), Layout::right_to_left(Align::Center));
+            assert_eq!(trailing(ui), Layout::left_to_right(Align::Center));
+            assert_eq!(column(ui), Layout::top_down(Align::Max));
+            let rect = Rect::from_min_max(pos2(10.0, 0.0), pos2(30.0, 5.0));
+            assert_eq!((start_x(ui, rect), end_x(ui, rect)), (30.0, 10.0));
+            assert_eq!(below(ui), RectAlign::BOTTOM_END);
+            let edge = ui.max_rect().right();
+            let label = horizontal(ui, |ui| ui.label("a").rect.max.x);
+            assert!((label - edge).abs() < 1.0, "a row starts at the right edge: {label} against {edge}");
+        });
+    }
+}

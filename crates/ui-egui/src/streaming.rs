@@ -632,11 +632,9 @@ fn ingest_choice(ui: &mut Ui, e: &mut Edit, svc: &'static Service, state: Option
                 choices.insert(0, crate::pick::Choice::new(current.to_string(), typed).enabled(false));
             }
             let current = current.to_string();
-            let picked = crate::pick::select(ui, "destination-ingest", tl!("Ingest server"), &current, choices, Some(260.0));
             // The address of the server picked, as the rows' names do not show it.
-            if !current.is_empty() {
-                picked.response.on_hover_text(current);
-            }
+            let tip = (!current.is_empty()).then(|| current.clone());
+            let picked = crate::pick::select_tip(ui, "destination-ingest", tl!("Ingest server"), &current, choices, Some(260.0), tip);
             if let Some(server) = picked.value {
                 e.server = server;
             }

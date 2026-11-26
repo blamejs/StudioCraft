@@ -542,7 +542,10 @@ fonts and title bar. The following table lists the code for each part.
 | Segmented control, Record and Go Live buttons with their timers, dock header | `segmented.rs`, `onair.rs` and `panel_header.rs` under `ui-egui/src/kit/`, which depend only on egui, `craft-ui` and `craft-menu` |
 | Menu row and output controls | `ui-egui/src/output_bar.rs`, with `craft-ui`'s `fit_toolbar` choosing what moves when the row is narrow |
 | Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header |
-| Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `craft-ui` `ResizeHandle`s |
+| Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `ResizeHandle`s from `ui-egui/src/resize.rs` |
+| Resize handle | `ui-egui/src/resize.rs`: a focusable divider with pointer, arrow-key and accessibility resizing that reports a movement for the caller to apply |
+| Dropdowns | `ui-egui/src/pick.rs`: `select` and `select_into` wrap the `craft-ui` select for the settings, properties, stream destinations and output bar |
+| Right-to-left layout | `ui-egui/src/flow.rs`: rows, trailing groups, columns, edges and popup alignment that follow the interface direction |
 | Dock commands | `dock.move` (Move Left and Move Right), `dock.float` (Undock), `dock.layout_save`, `dock.layout_apply` and `dock.layout_remove` |
 | Streaming window and its `stream.destination*` commands | `ui-egui/src/streaming.rs` |
 | Saved dock sizes, order, visibility, undocked windows and layouts | `config.toml`, with layouts under `dock_layouts` |

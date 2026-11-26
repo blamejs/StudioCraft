@@ -272,4 +272,119 @@ mod tests {
         assert_eq!(moved(&ctx, press(Key::ArrowLeft)), -8.0);
         assert_eq!(moved(&ctx, press(Key::ArrowDown)), 0.0, "an arrow across the axis does not move it");
     }
+
+    #[test]
+    fn arrows_are_physical_in_a_right_to_left_interface() {
+        let ctx = crate::testing::rtl_context();
+        for _ in 0..2 {
+            assert_eq!(moved(&ctx, vec![]), 0.0);
+        }
+        assert_eq!(moved(&ctx, press(Key::ArrowRight)), 8.0);
+        assert_eq!(moved(&ctx, press(Key::ArrowLeft)), -8.0);
+    }
+
+    fn screen() -> Rect {
+        Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))
+    }
+
+    /// One frame with `events`; `build` makes the handle from its id. Returns the movement.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, build: impl FnOnce(Id) -> ResizeHandle<'static>) -> f32 {
+        let raw = egui::RawInput { events, screen_rect: Some(screen()), ..Default::default() };
+        let mut delta = 0.0;
+        let mut build = Some(build);
+        let mut out = ctx.run_ui(raw, |ui| {
+            if let Some(build) = build.take() {
+                delta = build(Id::unique("divider")).show(ui).delta;
+            }
+        });
+        out.textures_delta.clear();
+        delta
+    }
+
+    fn divider(rect: Rect) -> impl FnOnce(Id) -> ResizeHandle<'static> {
+        move |id| ResizeHandle::new(id, SplitAxis::Horizontal, rect, "Divider", STYLE).value(100.0, 50.0..=200.0)
+    }
+
+    fn line() -> Rect {
+        Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(102.0, 300.0))
+    }
+
+    fn action(action: accesskit::Action, data: Option<accesskit::ActionData>) -> egui::Event {
+        egui::Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: Id::unique("divider").accesskit_id(),
+            data,
+        })
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Presses on the divider and drags by 30 points to the right in two moves; the total movement.
+    fn drag(ctx: &egui::Context, axis: SplitAxis, reversed: bool) -> f32 {
+        let make = move |id| ResizeHandle::new(id, axis, line(), "Divider", STYLE).reversed(reversed);
+        let start = egui::pos2(101.0, 150.0);
+        frame(ctx, vec![egui::Event::PointerMoved(start)], make);
+        frame(ctx, vec![button(start, true)], make);
+        let first = frame(ctx, vec![egui::Event::PointerMoved(egui::pos2(116.0, 150.0))], make);
+        let second = frame(ctx, vec![egui::Event::PointerMoved(egui::pos2(131.0, 150.0))], make);
+        frame(ctx, vec![button(egui::pos2(131.0, 150.0), false)], make);
+        first + second
+    }
+
+    #[test]
+    fn a_drag_reports_the_pointer_movement_along_the_axis() {
+        let total = drag(&crate::testing::context(), SplitAxis::Horizontal, false);
+        assert!(total > 0.0 && total <= 30.0, "{total}");
+        assert_eq!(drag(&crate::testing::context(), SplitAxis::Vertical, false), 0.0, "movement across the axis is not reported");
+    }
+
+    #[test]
+    fn a_drag_stays_physical_when_the_value_is_reversed() {
+        let forward = drag(&crate::testing::context(), SplitAxis::Horizontal, false);
+        let reversed = drag(&crate::testing::context(), SplitAxis::Horizontal, true);
+        assert_eq!(forward, reversed);
+    }
+
+    #[test]
+    fn accessibility_actions_step_the_value_and_reversed_flips_them() {
+        let ctx = crate::testing::context();
+        frame(&ctx, vec![], divider(line()));
+        assert_eq!(frame(&ctx, vec![action(accesskit::Action::Increment, None)], divider(line())), 8.0);
+        assert_eq!(frame(&ctx, vec![action(accesskit::Action::Decrement, None)], divider(line())), -8.0);
+        let reversed = |id| ResizeHandle::new(id, SplitAxis::Horizontal, line(), "Divider", STYLE).value(100.0, 50.0..=200.0).reversed(true);
+        assert_eq!(frame(&ctx, vec![action(accesskit::Action::Increment, None)], reversed), -8.0);
+    }
+
+    #[test]
+    fn a_set_value_moves_to_the_value_inside_the_range() {
+        let ctx = crate::testing::context();
+        frame(&ctx, vec![], divider(line()));
+        let set = |v: f64| action(accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(v)));
+        assert_eq!(frame(&ctx, vec![set(120.0)], divider(line())), 20.0);
+        assert_eq!(frame(&ctx, vec![set(500.0)], divider(line())), 100.0, "clamped to the top of the range");
+        assert_eq!(frame(&ctx, vec![set(-5.0)], divider(line())), -50.0, "clamped to the bottom of the range");
+        assert_eq!(frame(&ctx, vec![set(f64::NAN)], divider(line())), 0.0, "a value that is not a number is ignored");
+        let reversed = |id| ResizeHandle::new(id, SplitAxis::Horizontal, line(), "Divider", STYLE).value(100.0, 50.0..=200.0).reversed(true);
+        assert_eq!(frame(&ctx, vec![set(500.0)], reversed), -100.0, "a reversed value grows against the axis");
+    }
+
+    #[test]
+    fn a_divider_with_invalid_geometry_is_inert() {
+        let ctx = crate::testing::context();
+        let nan = Rect::from_min_max(egui::pos2(f32::NAN, 0.0), egui::pos2(102.0, 300.0));
+        let empty = Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(100.0, 300.0));
+        for rect in [nan, empty] {
+            frame(&ctx, vec![], divider(rect));
+            assert_eq!(frame(&ctx, vec![action(accesskit::Action::Increment, None)], divider(rect)), 0.0, "{rect:?}");
+        }
+        let margin = |id| ResizeHandle::new(id, SplitAxis::Horizontal, line(), "Divider", STYLE).hit_margin(5000.0);
+        frame(&ctx, vec![], margin);
+        assert_eq!(frame(&ctx, vec![action(accesskit::Action::Increment, None)], margin), 0.0, "a hit margin past the limit");
+        let range = |id| ResizeHandle::new(id, SplitAxis::Horizontal, line(), "Divider", STYLE).value(100.0, 200.0..=50.0);
+        frame(&ctx, vec![], range);
+        assert_eq!(frame(&ctx, vec![action(accesskit::Action::Increment, None)], range), 0.0, "an upside-down range");
+    }
 }
