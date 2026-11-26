@@ -2597,7 +2597,7 @@ fn settings_hold_shortcuts_but_not_the_menu() {
 }
 
 #[test]
-fn a_fired_command_waits_for_the_state_when_it_runs() {
+fn a_fired_command_is_dropped_by_the_state_when_it_runs() {
     use craft_ui::runtime::commands::FireSource;
     let mut a = app();
     for source in [FireSource::Key, FireSource::Menu, FireSource::Palette, FireSource::Pointer] {
@@ -2608,6 +2608,6 @@ fn a_fired_command_waits_for_the_state_when_it_runs() {
     a.settings = None;
     a.confirm_exit = true;
     for source in [FireSource::Key, FireSource::Menu, FireSource::Palette, FireSource::Pointer] {
-        assert!(a.fire_held(source), "{source:?} waits while a prompt is up");
+        assert!(a.fire_held(source), "{source:?} is dropped while a prompt is up");
     }
 }

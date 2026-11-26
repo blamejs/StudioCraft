@@ -99,6 +99,8 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.app.before_ui(ui.ctx(), frame);
         eframe::App::ui(&mut self.app, ui, frame);
     }
 

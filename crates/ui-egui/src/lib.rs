@@ -1679,9 +1679,10 @@ impl StudioApp {
         self.modal() || self.settings.is_some()
     }
 
-    /// Whether a command fired from `source` waits: a shortcut while a prompt or Settings holds
-    /// the window, any other source while a prompt does. The state is the one when the command
-    /// runs, so a pick fired in the frame that opened a prompt does not run against it.
+    /// Whether a command fired from `source` is dropped: a shortcut while a prompt or Settings
+    /// holds the window, any other source while a prompt does. The state is the one when the
+    /// command runs, so a pick fired in the frame that opened a prompt does not run against it.
+    /// A dropped command is not queued: the runtime has already consumed the chord or the pick.
     fn fire_held(&self, source: FireSource) -> bool {
         if source == FireSource::Key { self.shortcuts_held() } else { self.modal() }
     }
@@ -2637,6 +2638,13 @@ impl StudioApp {
     /// commands the last frame fired run, and the runtime gets the catalog, states and environment.
     pub fn before_input(&mut self, ctx: &egui::Context) {
         craft_ui::shell::embed::before_input(ctx, |out| self.frame_input(ctx, out));
+    }
+
+    /// Runs at the start of each pass of the root window, from the host's `App::ui`: the runtime
+    /// gets the root's native window, and the window is fitted to its monitor once.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn before_ui(&self, ctx: &egui::Context, frame: &eframe::Frame) {
+        craft_ui::shell::embed::before_ui(ctx, frame);
     }
 
     /// Install the interface fonts for the current interface language on `ctx`. After the first
