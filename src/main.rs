@@ -76,13 +76,15 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some(h) = &mut self.harness {
             h.inject(raw);
         }
         if let Some(c) = &mut self.control {
             c.inject(raw);
         }
+        // The commands the last frame fired run, and the runtime gets this frame's input.
+        self.app.before_input(ctx);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -228,8 +230,10 @@ fn run(args: Args, raw: Vec<std::ffi::OsString>) -> Result<(), String> {
         Box::new(move |cc| {
             studiocraft_ui_egui::theme::install(&cc.egui_ctx);
             let mut app = StudioApp::boot_with(store, cc.wgpu_render_state.clone(), problems, start);
-            // After boot, which sets the interface language from the saved settings.
-            app.install_fonts(&cc.egui_ctx);
+            // After boot, which sets the interface language from the saved settings. The window
+            // draws its own title bar where `titlebar::decide` gave it one, so the runtime gets no
+            // frame decision.
+            app.install_runtime(&cc.egui_ctx, None);
             app.set_update_checks(update_checks);
             app.set_title_bar(buttons);
             let picked = picked.get().map_or(&[][..], Vec::as_slice);

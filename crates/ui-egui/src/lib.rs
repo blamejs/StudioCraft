@@ -2600,6 +2600,42 @@ impl StudioApp {
         CloseDecision::Close
     }
 
+    /// Install the craft UI runtime on the window's `ctx`, with the interface fonts for the current
+    /// interface language and the root window's decided `frame` (`None` where the platform decides
+    /// none). Call it once, when the window is created and after boot has set the language.
+    pub fn install_runtime(&mut self, ctx: &egui::Context, frame: Option<craft_window::policy::Decision>) {
+        let lang = i18n::lang();
+        let fonts = fonts::ui_fonts(i18n::I18N.code(lang), fonts::CRAFT_FONTS);
+        let wake = ctx.clone();
+        let mut spec = craft_ui::InstallSpec::new(
+            craft_host::target::ShellInfo::default().backend(craft_host::target::Backend::from_env()),
+            Arc::new(craft_window::system::SystemWindows),
+        )
+        .app_id(BUNDLE_ID)
+        .system(craft_ui::runtime::env::SystemReader::start(move || wake.request_repaint()));
+        if let Some(decision) = frame {
+            spec = spec.frame(decision);
+        }
+        match craft_ui::shell::embed::install(ctx, spec, &fonts) {
+            Ok(_) => {}
+            Err(craft_ui::InstallError::AlreadyInstalled) => {
+                fonts.install(ctx);
+            }
+            Err(e) => {
+                log::error!("the craft UI runtime could not be installed: {e}");
+                fonts.install(ctx);
+            }
+        }
+        self.fonts_for = Some(lang);
+        craft_ui::runtime::frame::set_input(ctx, FrameInput::new(theme::root_env(i18n::direction())));
+    }
+
+    /// Hands the craft UI runtime the input of the next frame, from the host's raw-input hook: the
+    /// commands the last frame fired run, and the runtime gets the catalog, states and environment.
+    pub fn before_input(&mut self, ctx: &egui::Context) {
+        craft_ui::shell::embed::before_input(ctx, |out| self.frame_input(ctx, out));
+    }
+
     /// Install the interface fonts for the current interface language on `ctx`. After the first
     /// call, the window installs them again on the first frame after the language changes.
     pub fn install_fonts(&mut self, ctx: &egui::Context) {

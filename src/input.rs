@@ -82,7 +82,7 @@ pub fn key(trigger: Trigger) -> Vec<Vec<Event>> {
         Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers },
         Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers },
     ];
-    if trigger.double { vec![press.clone(), press] } else { vec![press] }
+    if trigger.is_double() { vec![press.clone(), press] } else { vec![press] }
 }
 
 /// Type `text` into the focused field.
