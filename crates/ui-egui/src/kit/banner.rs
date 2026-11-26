@@ -91,7 +91,7 @@ impl<'a> Banner<'a> {
 
     pub fn show(self, ui: &mut Ui) -> BannerResponse {
         let s = self.style;
-        let rtl = craft_ui::direction::is_rtl(ui);
+        let rtl = crate::flow::is_rtl(ui);
         let (rect, strip) = ui.allocate_exact_size(vec2(ui.available_width(), s.height), Sense::hover());
         let live = self.announce.to_owned();
         ui.ctx().accesskit_node_builder(strip.id, |node| {
@@ -261,8 +261,7 @@ mod tests {
 
     #[test]
     fn a_right_to_left_banner_puts_its_buttons_at_the_left() {
-        let ctx = egui::Context::default();
-        craft_ui::direction::apply(&ctx, craft_ui::direction::Direction::Rtl);
+        let ctx = crate::testing::rtl_context();
         let (r, _) = draw(&ctx, 800.0, vec![], "Paused.");
         let [more, resume] = [r.actions[0].rect, r.actions[1].rect];
         assert!(resume.left() >= r.rect.left() && resume.left() < r.rect.left() + 20.0, "{resume:?}");

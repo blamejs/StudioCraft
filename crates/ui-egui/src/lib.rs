@@ -13,6 +13,7 @@ pub mod commands;
 mod control;
 pub mod credits;
 mod docks;
+pub mod flow;
 mod follow;
 pub mod fonts;
 mod forms;
@@ -22,12 +23,16 @@ pub mod kit;
 mod logos;
 mod output_bar;
 mod pause_banner;
+mod pick;
 mod preview;
+mod resize;
 mod scopes;
 mod settings;
 pub mod store;
 mod streaming;
 pub mod strip;
+#[cfg(test)]
+mod testing;
 pub mod theme;
 mod title_bar;
 mod updates_ui;
@@ -37,10 +42,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use craft_keymap::egui::Dispatcher;
-use craft_keymap::{Active, CommandRef, Keymap};
+use craft_keymap::{CommandRef, Keymap, Overrides};
 use craft_menu::Gate;
-use craft_ui::layout::{ResizeHandle, ResizeHandleStyle, SplitAxis};
+use craft_ui::contract::Tracked;
+use craft_ui::runtime::commands::{AppCatalog, CommandGate, CommandInput, CommandStates, FirePhase};
+use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::shell::embed::CloseDecision;
 use egui::{Color32, RichText, Ui};
 use serde_json::{Value, json};
 use studiocraft_media::mix::MeterBallistics;
@@ -54,6 +61,7 @@ use studiocraft_studio::{CaptionBoard, OutputKind, Studio, UiAction, builtin_reg
 use crate::forms::{Browse, Filters, Properties};
 use crate::i18n::Msg;
 use crate::preview::{EditItem, Editor, Textures, View};
+use crate::resize::{ResizeHandle, ResizeHandleStyle, SplitAxis};
 use crate::settings::{Pick, SettingsWindow, Tab};
 use crate::store::{DEFAULT_NAME, Store, check_name};
 
@@ -193,7 +201,16 @@ pub struct StudioApp {
     studio: Studio,
     store: Store,
     keymap: Keymap,
-    dispatcher: Dispatcher,
+    /// The user's shortcuts as the runtime reads them; a new `Arc` only when they change.
+    overrides: Arc<Overrides>,
+    /// The command catalog the runtime fires shortcuts from; `None` when it could not be built.
+    catalog: Option<AppCatalog>,
+    /// The menu bar laid out for the window, moved only when a row changes.
+    menu_bar: Tracked<craft_menu::MenuBar>,
+    /// The enabled and checked state of each command, moved only when one changes.
+    command_states: Tracked<CommandStates>,
+    /// The window host the shell hands over, passed to the runtime with each frame.
+    host: Option<Arc<craft_host::Host>>,
     dialogs: Option<craft_dialogs::Dialogs<Then>>,
     render: Option<egui_wgpu::RenderState>,
     textures: Textures,
@@ -346,11 +363,16 @@ impl StudioApp {
             p.collection = studio.collection().name.clone();
         });
         let keymap = commands::keymap(store.prefs().hotkeys.clone());
+        let overrides = Arc::new(store.prefs().hotkeys.clone());
         let mut app = StudioApp {
             studio,
             store,
             keymap,
-            dispatcher: Dispatcher::new(),
+            overrides,
+            catalog: commands::app_catalog(1).ok(),
+            menu_bar: Tracked::default(),
+            command_states: Tracked::default(),
+            host: None,
             dialogs: None,
             render,
             textures: Textures::default(),
@@ -823,6 +845,9 @@ impl StudioApp {
                     }
                 }
                 self.keymap.set_overrides(a.overrides.clone());
+                if *self.overrides != a.overrides {
+                    self.overrides = Arc::new(a.overrides.clone());
+                }
                 self.store.update(|p| {
                     p.hotkeys = a.overrides;
                     p.check_updates = a.check_updates;
@@ -987,13 +1012,10 @@ impl StudioApp {
         }
         let mut open = true;
         egui::Window::new(tid!("view.scopes", "Scopes")).id(egui::Id::unique("scopes")).open(&mut open).default_width(520.0).show(ctx, |ui| {
-            craft_ui::ComboBox::from_id_salt("scope-kind").selected_text(tl!(kind.label())).show_ui(ui, |ui| {
-                for k in scopes::MENU_ORDER {
-                    if ui.selectable_label(k == kind, tl!(k.label())).clicked() && k != kind {
-                        acts.push(Act::run("scopes.kind", json!({"kind": k.name()})));
-                    }
-                }
-            });
+            let choices = scopes::MENU_ORDER.into_iter().map(|k| pick::Choice::new(k, tl!(k.label()))).collect();
+            if let Some(k) = pick::select(ui, "scope-kind", tid!("view.scopes", "Scopes"), &kind, choices, None).value {
+                acts.push(Act::run("scopes.kind", json!({"kind": k.name()})));
+            }
             let latest = s.latest.as_ref().filter(|p| p.kind == kind);
             match latest {
                 None if !has_gpu => {
@@ -1598,10 +1620,6 @@ impl StudioApp {
         if self.fonts_for.is_some_and(|l| l != i18n::lang()) {
             self.install_fonts(ctx);
         }
-        let dir = i18n::direction();
-        if craft_ui::direction::HasDirection::direction(ctx) != dir {
-            craft_ui::direction::apply(ctx, dir);
-        }
         // eframe calls `logic` before each drawn frame, and also while the window is hidden.
         if !std::mem::take(&mut self.ticked_in_logic) {
             self.tick_studio(ctx);
@@ -1633,40 +1651,77 @@ impl StudioApp {
         self.notices.retain(|(n, at)| {
             n.error && now.duration_since(*at) < Duration::from_secs(NOTICE_S * 3) || now.duration_since(*at) < Duration::from_secs(NOTICE_S)
         });
-        let modal = self.prompt.is_some() || self.confirm_exit || self.crash_prompt || self.settings.is_some();
-        if !modal {
-            let typing = ctx.egui_wants_keyboard_input();
-            let active = Active { panel: None, contexts: &[], typing };
-            let keymap = &self.keymap;
-            let dispatcher = &mut self.dispatcher;
-            let hits = ctx.input_mut(|i| dispatcher.dispatch(i, keymap, &active));
-            for h in hits {
-                let _ = self.perform(ctx, &h.command);
-            }
-        }
+        // Shortcuts reach the app as fired commands in `frame_input`.
     }
 
     /// The top row: the menu titles and the output bar, and the window buttons when the app draws
     /// the window frame.
     fn menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let laid = self.laid_menu();
-        let gate = Gate {
-            modal: self.prompt.is_some() || self.confirm_exit || self.crash_prompt,
-            recording_shortcut: false,
-            text_editing: ui.ctx().egui_wants_keyboard_input(),
-        };
-        let style = theme::bar_style(ui.style(), &theme::sizes(ui.ctx()));
-        let clicked = match self.title_bar.clone() {
-            Some(layout) => title_bar::strip(ui, &layout, |ui, room| self.top_row(ui, room, &laid, gate, style, acts)),
+        self.refresh_menu_bar();
+        let laid = self.menu_bar.clone();
+        // A modal prompt has the keys: the bar does not take F10 and Alt meanwhile.
+        let keyboard = !self.modal();
+        match self.title_bar.clone() {
+            Some(layout) => title_bar::strip(ui, &layout, |ui, room| self.top_row(ui, room, &laid, keyboard, acts)),
             None => {
                 let room = ui.available_width();
-                self.top_row(ui, room, &laid, gate, style, acts)
+                self.top_row(ui, room, &laid, keyboard, acts)
             }
-        };
-        let ctx = ui.ctx().clone();
-        for c in clicked {
-            let _ = self.perform(&ctx, &c);
         }
+    }
+
+    /// Whether a prompt or the Settings window holds the window: commands from keys and menus wait.
+    fn modal(&self) -> bool {
+        self.prompt.is_some() || self.confirm_exit || self.crash_prompt || self.settings.is_some()
+    }
+
+    /// Lays out the menu bar for this frame, and moves the tracked bar only when a row changed.
+    fn refresh_menu_bar(&mut self) {
+        let laid = self.laid_menu();
+        if *self.menu_bar != laid {
+            self.menu_bar.edit(|bar| *bar = laid);
+        }
+    }
+
+    /// The command states the runtime reads, moved only when one changed.
+    fn refresh_command_states(&mut self) {
+        let states = self.command_states();
+        if *self.command_states != states {
+            self.command_states.edit(|s| *s = states);
+        }
+    }
+
+    /// The input of the next frame for the craft UI runtime, from `embed::before_input`: the
+    /// commands the last frame fired (shortcuts and menu picks) run here, once each, then the
+    /// window hands over the root environment in the interface's direction, the command catalog
+    /// with the user's shortcuts and the commands' states, and the gate that holds commands while a
+    /// prompt is up or a text field has the keys.
+    pub fn frame_input(&mut self, ctx: &egui::Context, out: FrameOutput) -> FrameInput {
+        for fired in &out.fired {
+            // A held key's release ends nothing here: every command runs on its press and repeats.
+            if fired.phase != FirePhase::Release {
+                let _ = self.perform(ctx, &fired.command);
+            }
+        }
+        self.refresh_command_states();
+        let gate = Gate::default().modal(self.modal()).text_editing(ctx.egui_wants_keyboard_input());
+        let mut commands = CommandInput::new()
+            .overrides(self.overrides.clone())
+            .states(&self.command_states)
+            .gate(CommandGate::new(gate, |g: &Gate, c: &CommandRef| g.allows_command(c)));
+        if let Some(catalog) = &self.catalog {
+            commands = commands.catalog(catalog.clone());
+        }
+        let input = FrameInput::new(theme::root_env(i18n::direction())).commands(commands);
+        match &self.host {
+            Some(host) => input.host(host.clone()),
+            None => input,
+        }
+    }
+
+    /// Hands over the window host the shell built; the runtime receives it with each frame.
+    pub fn set_host(&mut self, host: Arc<craft_host::Host>) {
+        self.host = Some(host);
     }
 
     fn edit_items(&self) -> Vec<EditItem> {
@@ -2061,13 +2116,13 @@ impl StudioApp {
         let line = theme::palette(ui.ctx()).line;
         let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
         let panel = egui::Panel::bottom("status").exact_size(height).show_separator_line(false).frame(frame).show(ui, |ui| {
-            ui.with_layout(craft_ui::direction::row(ui), |ui| {
+            ui.with_layout(flow::row(ui), |ui| {
                 if let Some((text, error)) = notice {
                     let color = if error { ui.visuals().warn_fg_color } else { ui.visuals().text_color() };
                     // A message longer than the bar is cut off, so the whole text is on hover.
                     ui.colored_label(color, text.clone()).on_hover_text(text);
                 }
-                ui.with_layout(craft_ui::direction::trailing(ui), |ui| {
+                ui.with_layout(flow::trailing(ui), |ui| {
                     let fps = format!("{fps:.2}");
                     let ms = format!("{:.1}", stats.render_avg_ms);
                     ui.monospace(craft_i18n::fmt(tl!("{fps} fps  {ms} ms"), &[("fps", &fps), ("ms", &ms)]));
@@ -2277,14 +2332,11 @@ impl StudioApp {
                     }
                 });
                 ui.separator();
-                craft_ui::direction::horizontal(ui, |ui| {
+                flow::horizontal(ui, |ui| {
                     ui.strong(tl!("Credits"));
-                    ui.with_layout(craft_ui::direction::trailing(ui), |ui| {
-                        craft_ui::ComboBox::from_id_salt("credit-names").selected_text(tl!(mode.label())).show_ui(ui, |ui| {
-                            for m in credits::NameMode::ALL {
-                                ui.selectable_value(mode, m, tl!(m.label()));
-                            }
-                        });
+                    ui.with_layout(flow::trailing(ui), |ui| {
+                        let choices = credits::NameMode::ALL.into_iter().map(|m| pick::Choice::new(m, tl!(m.label()))).collect();
+                        pick::select_into(ui, "credit-names", tl!("Show"), mode, choices, None);
                         ui.label(tl!("Show"));
                     });
                 });
@@ -2322,18 +2374,6 @@ impl StudioApp {
             if !open {
                 self.licenses = None;
             }
-        }
-
-        // An update never starts while a recording, stream or replay buffer runs.
-        let idle = !self.outputs_running();
-        match updates_ui::show(&mut self.updates, ctx, idle) {
-            updates_ui::Asked::Nothing => {}
-            updates_ui::Asked::OpenUrl(url) => {
-                if let Err(e) = studiocraft_platform::shell::open_url(&url) {
-                    self.notify(e.to_string(), true);
-                }
-            }
-            updates_ui::Asked::Close => self.request_exit(ctx),
         }
 
         if let Some(p) = &mut self.prompt {
@@ -2435,7 +2475,7 @@ impl StudioApp {
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(palette.raised).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| {
-                craft_ui::direction::horizontal(ui, |ui| {
+                flow::horizontal(ui, |ui| {
                     ui.strong(tl!("Safe Mode"));
                     ui.label(tl!("No source is running and remote control is off. Leave Safe Mode to start them."));
                     leave = ui.button(tl!("Leave Safe Mode")).clicked();
@@ -2459,7 +2499,7 @@ impl StudioApp {
         let mut acts = Vec::new();
         let bar = theme::sizes(&ctx).bar_menu;
         let fill = theme::palette(&ctx).raised;
-        let (left, right) = if craft_ui::direction::is_rtl(&ctx) { (0, 4) } else { (4, 0) };
+        let (left, right) = if flow::is_rtl_root(&ctx) { (0, 4) } else { (4, 0) };
         let top = egui::Panel::top("menu")
             .exact_size(bar)
             .show_separator_line(false)
@@ -2475,6 +2515,7 @@ impl StudioApp {
         let background = theme::palette(&ctx).background;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(background)).show(ui, |ui| self.central(ui, &mut acts));
         self.windows(&ctx, &mut acts);
+        self.update_dialogs(ui);
         theme::paint_focus_ring(&ctx);
         if self.title_bar.is_some() {
             title_bar::resize_zones(ui);
@@ -2484,6 +2525,22 @@ impl StudioApp {
         }
         // Live video: draw continuously, also while the window is in the background.
         ctx.request_repaint();
+    }
+
+    /// The update prompt and the result of Help › Check for Updates, and what they asked for.
+    fn update_dialogs(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        // An update never starts while a recording, stream or replay buffer runs.
+        let idle = !self.outputs_running();
+        match updates_ui::show(&mut self.updates, ui, idle) {
+            updates_ui::Asked::Nothing => {}
+            updates_ui::Asked::OpenUrl(url) => {
+                if let Err(e) = studiocraft_platform::shell::open_url(&url) {
+                    self.notify(e.to_string(), true);
+                }
+            }
+            updates_ui::Asked::Close => self.request_exit(&ctx),
+        }
     }
 
     /// Tick the studio, show its notices and check the window's device.
@@ -2525,18 +2582,22 @@ impl StudioApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.tick_studio(ctx);
         self.ticked_in_logic = true;
-        if ctx.input(|i| i.viewport().close_requested()) {
-            let busy = self.outputs_running();
-            if busy && !self.exit_confirmed {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_exit = true;
-            } else if !self.save_all() && !self.close_despite_failed_save {
-                // The window stays open with the save error shown; closing again closes it.
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.close_despite_failed_save = true;
-            }
+        craft_ui::shell::embed::logic(ctx, || self.close_decision());
+    }
+
+    /// Whether the window may close now that it was asked to. While an output runs, the window
+    /// stays open and asks first. When saving fails, the window stays open with the save error
+    /// shown, and closing again closes it.
+    pub fn close_decision(&mut self) -> CloseDecision {
+        if self.outputs_running() && !self.exit_confirmed {
+            self.confirm_exit = true;
+            return CloseDecision::Hold;
         }
-        craft_quit::on_close_request(ctx);
+        if !self.save_all() && !self.close_despite_failed_save {
+            self.close_despite_failed_save = true;
+            return CloseDecision::Hold;
+        }
+        CloseDecision::Close
     }
 
     /// Install the interface fonts for the current interface language on `ctx`. After the first
@@ -2550,7 +2611,7 @@ impl StudioApp {
     /// Give the app the native file dialogs (a window exists).
     pub fn attach_dialogs(&mut self, ctx: &egui::Context) {
         let c = ctx.clone();
-        self.dialogs = Some(craft_dialogs::Dialogs::new(Arc::new(move || c.request_repaint())));
+        self.dialogs = Some(craft_dialogs::Dialogs::new(craft_host::Wake::new(move || c.request_repaint())));
     }
 
     /// Show the queued file dialog, at the end of a frame.

@@ -25,6 +25,7 @@ eframe = { workspace = true, features = ["wgpu", "x11", "wayland"] }
 wgpu = { workspace = true }
 craft-ui = { workspace = true }
 craft-menu = { workspace = true }
+craft-host = { workspace = true }
 craft-keymap = { workspace = true }
 craft-settings = { workspace = true }
 craft-dialogs = { workspace = true }
@@ -49,6 +50,8 @@ craft-i18n = { workspace = true }
 craft-fonts-build = { workspace = true, features = ["subset"] }
 
 [dev-dependencies]
+# `craft_ui::testing::install_spec`: the runtime install the tests run frames on.
+craft-ui = { workspace = true, features = ["testing"] }
 egui = { workspace = true, features = ["default_fonts"] }
 # The noop backend lists an adapter without a GPU in the adapter selection tests.
 wgpu = { workspace = true, features = ["noop"] }

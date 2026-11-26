@@ -130,7 +130,7 @@ fn colors(s: &OnAirStyle, glyph: Glyph, state: OnAirState, pressed: bool, hovere
 
 /// Corners of `radius`, square on the end side when `end` and on the start side when `start`.
 fn corners(ui: &Ui, radius: u8, start: bool, end: bool) -> CornerRadius {
-    let (left, right) = if craft_ui::direction::is_rtl(ui) { (end, start) } else { (start, end) };
+    let (left, right) = if crate::flow::is_rtl(ui) { (end, start) } else { (start, end) };
     let side = |square: bool| if square { 0 } else { radius };
     CornerRadius { nw: side(left), sw: side(left), ne: side(right), se: side(right) }
 }
@@ -251,7 +251,7 @@ impl<'a> MenuArrow<'a> {
         if let Some(line) = outline {
             painter.rect_stroke(rect, radius, Stroke::new(1.0, line), StrokeKind::Inside);
         }
-        let start = if craft_ui::direction::is_rtl(ui) { rect.right() - 0.5 } else { rect.left() + 0.5 };
+        let start = if crate::flow::is_rtl(ui) { rect.right() - 0.5 } else { rect.left() + 0.5 };
         let divider = outline.unwrap_or_else(|| fg.gamma_multiply(0.4));
         painter.line_segment([pos2(start, rect.top() + 5.0), pos2(start, rect.bottom() - 5.0)], Stroke::new(1.0, divider));
         let c = rect.center();

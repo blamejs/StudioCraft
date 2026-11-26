@@ -1,11 +1,18 @@
-//! Small icons drawn with shapes, on craft-ui's icon buttons.
+//! Small icons drawn with shapes, as glyphs on the framework's icon buttons.
 
 use std::f32::consts::{PI, TAU};
 
-use craft_ui::buttons::{ButtonVisuals, IconButton, IconButtonStyle};
-use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::primitives::{Glyph, IconSpec};
+use craft_ui::style::{StyleColor, UiTokens};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How much larger than the glyph square the drawings are laid out: they were drawn for the whole
+/// button and keep their size on the framework's glyph square.
+const REACH: f32 = 1.4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui::contract::MemoProps)]
 pub enum Icon {
     Plus,
     Minus,
@@ -27,38 +34,53 @@ pub enum Icon {
     Close,
 }
 
-/// Button colors from the current egui theme.
-pub fn style(ui: &Ui) -> IconButtonStyle {
-    let w = &ui.visuals().widgets;
-    let v = |s: &egui::style::WidgetVisuals| ButtonVisuals { fill: s.weak_bg_fill, stroke: s.bg_stroke, icon: s.fg_stroke.color };
-    IconButtonStyle {
-        normal: v(&w.inactive),
-        hovered: v(&w.hovered),
-        pressed: Some(v(&w.active)),
-        selected: ButtonVisuals { fill: ui.visuals().selection.bg_fill, stroke: Stroke::NONE, icon: ui.visuals().selection.stroke.color },
-        corner_radius: CornerRadius::same(3),
-        focus_stroke: Stroke::new(1.0, ui.visuals().selection.stroke.color),
+impl Glyph for Icon {
+    fn paint(&self, painter: &Painter, _: &UiTokens, rect: Rect, color: Color32, _: bool) {
+        paint(painter, *self, rect.scale_from_center(REACH), color);
     }
 }
 
-/// An icon button with its own size and, unless transparent, its own icon color.
+/// An icon button centered in a `size` area, named and tipped `tip`. A `tint` other than
+/// transparent colors the icon; otherwise it takes the button's ink.
 pub fn sized(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, size: egui::Vec2, tint: Color32) -> bool {
     response(ui, icon, tip, enabled, size, tint).clicked()
 }
 
 /// An icon button's response, for callers that need its rectangle as well as the click.
 pub(crate) fn response(ui: &mut Ui, icon: Icon, tip: &str, enabled: bool, size: egui::Vec2, tint: Color32) -> egui::Response {
-    let st = style(ui);
-    ui.add_enabled_ui(enabled, |ui| {
-        IconButton::new(tip, size, &st)
-            .show(ui, |ui, rect, color| {
-                let color = if tint == Color32::TRANSPARENT { color } else { tint };
-                let color = if ui.is_enabled() { color } else { color.gamma_multiply(0.4) };
-                paint(ui, icon, rect, color);
-            })
-            .on_hover_text(tip)
+    ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+        let glyph: &'static Icon = icon.as_static();
+        let mut spec = IconSpec::glyph(glyph);
+        if tint != Color32::TRANSPARENT {
+            spec = spec.color(StyleColor(tint));
+        }
+        IconButton::new(spec).label(tip.to_owned()).tooltip(tip.to_owned()).enabled(enabled).show(ui).response
     })
     .inner
+}
+
+impl Icon {
+    /// The icon as a `'static` value, which a glyph spec holds.
+    fn as_static(self) -> &'static Icon {
+        match self {
+            Icon::Plus => &Icon::Plus,
+            Icon::Minus => &Icon::Minus,
+            Icon::Up => &Icon::Up,
+            Icon::Down => &Icon::Down,
+            Icon::Gear => &Icon::Gear,
+            Icon::Lock => &Icon::Lock,
+            Icon::Unlock => &Icon::Unlock,
+            Icon::Speaker => &Icon::Speaker,
+            Icon::Muted => &Icon::Muted,
+            Icon::Eye => &Icon::Eye,
+            Icon::EyeOff => &Icon::EyeOff,
+            Icon::Transition => &Icon::Transition,
+            Icon::Minimize => &Icon::Minimize,
+            Icon::Maximize => &Icon::Maximize,
+            Icon::Restore => &Icon::Restore,
+            Icon::Close => &Icon::Close,
+        }
+    }
 }
 
 /// An icon button that opens a menu below it.
@@ -86,8 +108,7 @@ fn arc(c: Pos2, r: f32, from: f32, to: f32, n: usize) -> Vec<Pos2> {
 }
 
 /// Draw `icon` centered in `rect`.
-pub fn paint(ui: &Ui, icon: Icon, rect: Rect, color: Color32) {
-    let p = ui.painter();
+pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let c = rect.center();
     let s = rect.height().min(rect.width()) * 0.32;
     let line = Stroke::new(1.6, color);

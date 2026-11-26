@@ -19,6 +19,7 @@ use studiocraft_render::device::{Candidate, Preference};
 
 use crate::hardware;
 use crate::i18n::{self, I18N, Msg};
+use crate::pick::{self, Choice};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -447,14 +448,20 @@ impl SettingsWindow {
     /// The video encoder list of [`listed_encoders`]; the ones the ffmpeg program does not list
     /// are shown disabled.
     fn encoder_combo(ui: &mut Ui, id: &str, registry: &Registry, offered: &[String], value: &mut String, streaming: bool) {
-        let name = registry.encoder(value).map_or_else(|_| value.clone(), |e| tl!(e.name()).to_string());
-        craft_ui::ComboBox::from_id_salt(id).selected_text(name).width(260.0).show_ui(ui, |ui| {
-            for (e, available) in listed_encoders(registry, offered, streaming) {
+        let mut choices: Vec<_> = listed_encoders(registry, offered, streaming)
+            .into_iter()
+            .map(|(e, available)| {
                 let name = tl!(e.name());
                 let text = if available { name.to_string() } else { craft_i18n::fmt(tl!("{encoder} (not in this ffmpeg)"), &[("encoder", name)]) };
-                ui.add_enabled_ui(available, |ui| ui.selectable_value(value, e.id().to_string(), text));
-            }
-        });
+                Choice::new(e.id().to_string(), text).enabled(available)
+            })
+            .collect();
+        if !choices.iter().any(|c| c.value == *value) {
+            // An encoder the list does not hold shows by its name and cannot be picked again.
+            let name = registry.encoder(value).map_or_else(|_| value.clone(), |e| tl!(e.name()).to_string());
+            choices.push(Choice::new(value.clone(), name).enabled(false));
+        }
+        pick::select_into(ui, id, tl!("Video encoder"), value, choices, Some(260.0));
     }
 
     /// A grid row with the settings of the video encoder `encoder`, when it has any. Its values
@@ -476,11 +483,12 @@ impl SettingsWindow {
     fn general(&mut self, ui: &mut Ui) {
         egui::Grid::new("general-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(tl!("Language"));
-            craft_ui::ComboBox::from_id_salt("language").selected_text(language_name(&self.language)).width(260.0).show_ui(ui, |ui| {
-                for code in std::iter::once(i18n::AUTO).chain(i18n::languages()) {
-                    ui.selectable_value(&mut self.language, code.to_string(), language_name(code));
-                }
-            });
+            let mut choices: Vec<_> =
+                std::iter::once(i18n::AUTO).chain(i18n::languages()).map(|code| Choice::new(code.to_string(), language_name(code))).collect();
+            if !choices.iter().any(|c| c.value == self.language) {
+                choices.push(Choice::new(self.language.clone(), language_name(&self.language)).enabled(false));
+            }
+            pick::select_into(ui, "language", tl!("Language"), &mut self.language, choices, Some(260.0));
             ui.end_row();
             ui.label(tl!("Updates"));
             ui.checkbox(&mut self.check_updates, tl!("Check for updates at start"));
@@ -526,11 +534,11 @@ impl SettingsWindow {
             ui.add(egui::DragValue::new(&mut s.video_bitrate_kbps).range(100..=200_000).speed(50.0).suffix(format!(" {}", tl!("kbps"))));
             ui.end_row();
             ui.label(tl!("Audio bitrate"));
-            craft_ui::ComboBox::from_id_salt("audio-kbps").selected_text(kbps(s.audio_bitrate_kbps)).show_ui(ui, |ui| {
-                for k in AUDIO_KBPS {
-                    ui.selectable_value(&mut s.audio_bitrate_kbps, k, kbps(k));
-                }
-            });
+            let mut choices: Vec<_> = AUDIO_KBPS.into_iter().map(|k| Choice::new(k, kbps(k))).collect();
+            if !AUDIO_KBPS.contains(&s.audio_bitrate_kbps) {
+                choices.push(Choice::new(s.audio_bitrate_kbps, kbps(s.audio_bitrate_kbps)).enabled(false));
+            }
+            pick::select_into(ui, "audio-kbps", tl!("Audio bitrate"), &mut s.audio_bitrate_kbps, choices, None);
             ui.end_row();
             ui.label(tl!("Video encoder"));
             Self::encoder_combo(ui, "stream-encoder", registry, &self.offered, &mut s.video_encoder, true);
@@ -609,11 +617,12 @@ impl SettingsWindow {
             ui.end_row();
             ui.label(tl!("Picture size"));
             let label = |f: FitMode| tl!(fit_label(f));
-            craft_ui::ComboBox::from_id_salt("pause-fit").selected_text(label(p.fit)).width(220.0).show_ui(ui, |ui| {
-                for f in [FitMode::Fit, FitMode::Fill, FitMode::Stretch] {
-                    ui.selectable_value(&mut p.fit, f, label(f));
-                }
-            });
+            let fits = [FitMode::Fit, FitMode::Fill, FitMode::Stretch];
+            let mut choices: Vec<_> = fits.into_iter().map(|f| Choice::new(f, label(f))).collect();
+            if !fits.contains(&p.fit) {
+                choices.push(Choice::new(p.fit, label(p.fit)).enabled(false));
+            }
+            pick::select_into(ui, "pause-fit", tl!("Picture size"), &mut p.fit, choices, Some(220.0));
             ui.end_row();
             ui.label(tl!("Background"));
             color_button(ui, &mut p.background);
@@ -634,22 +643,16 @@ impl SettingsWindow {
             ui.end_row();
             ui.label(tl!("At zero"));
             let label = |z: PauseAtZero| tl!(at_zero_label(z));
-            craft_ui::ComboBox::from_id_salt("pause-at-zero").selected_text(label(p.at_zero)).width(220.0).show_ui(ui, |ui| {
-                for z in PauseAtZero::ALL {
-                    ui.selectable_value(&mut p.at_zero, z, label(z));
-                }
-            });
+            let choices = PauseAtZero::ALL.into_iter().map(|z| Choice::new(z, label(z))).collect();
+            pick::select_into(ui, "pause-at-zero", tl!("At zero"), &mut p.at_zero, choices, Some(220.0));
             ui.end_row();
             ui.label(tl!("Text at zero"));
             ui.add(egui::TextEdit::singleline(&mut p.zero_text).char_limit(PauseSettings::MAX_TEXT).desired_width(240.0));
             ui.end_row();
             ui.label(tl!("Text position"));
             let label = |a: PauseAnchor| tl!(anchor_label(a));
-            craft_ui::ComboBox::from_id_salt("pause-anchor").selected_text(label(p.anchor)).width(220.0).show_ui(ui, |ui| {
-                for a in PauseAnchor::ALL {
-                    ui.selectable_value(&mut p.anchor, a, label(a));
-                }
-            });
+            let choices = PauseAnchor::ALL.into_iter().map(|a| Choice::new(a, label(a))).collect();
+            pick::select_into(ui, "pause-anchor", tl!("Text position"), &mut p.anchor, choices, Some(220.0));
             ui.end_row();
             ui.label(tl!("Text size"));
             ui.add(egui::DragValue::new(&mut p.size_pct).range(PauseSettings::SIZE_PCT).suffix(format!(" {}", tl!("% of the canvas height"))));
@@ -684,19 +687,13 @@ impl SettingsWindow {
             });
             ui.end_row();
             ui.label(tl!("Format"));
-            craft_ui::ComboBox::from_id_salt("format").selected_text(o.format.extension().to_uppercase()).show_ui(ui, |ui| {
-                for f in RecordingFormat::ALL {
-                    ui.selectable_value(&mut o.format, f, f.extension().to_uppercase());
-                }
-            });
+            let choices = RecordingFormat::ALL.into_iter().map(|f| Choice::new(f, f.extension().to_uppercase())).collect();
+            pick::select_into(ui, "format", tl!("Format"), &mut o.format, choices, None);
             ui.end_row();
             ui.label(tl!("Quality"));
             let label = |q: RecordingQuality| tl!(quality_label(q));
-            craft_ui::ComboBox::from_id_salt("quality").selected_text(label(o.quality)).width(260.0).show_ui(ui, |ui| {
-                for q in RecordingQuality::ALL {
-                    ui.selectable_value(&mut o.quality, q, label(q));
-                }
-            });
+            let choices = RecordingQuality::ALL.into_iter().map(|q| Choice::new(q, label(q))).collect();
+            pick::select_into(ui, "quality", tl!("Quality"), &mut o.quality, choices, Some(260.0));
             ui.end_row();
             ui.label(tl!("Video encoder"));
             Self::encoder_combo(ui, "record-encoder", registry, &self.offered, &mut o.video_encoder, false);
@@ -741,11 +738,8 @@ impl SettingsWindow {
             egui::Grid::new("audio-tracks-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label(tl!("Write them while"));
                 let label = |w: AudioTracksWhen| tl!(when_label(w));
-                craft_ui::ComboBox::from_id_salt("audio-tracks-when").selected_text(label(t.when)).width(260.0).show_ui(ui, |ui| {
-                    for w in AudioTracksWhen::ALL {
-                        ui.selectable_value(&mut t.when, w, label(w));
-                    }
-                });
+                let choices = AudioTracksWhen::ALL.into_iter().map(|w| Choice::new(w, label(w))).collect();
+                pick::select_into(ui, "audio-tracks-when", tl!("Write them while"), &mut t.when, choices, Some(260.0));
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut t.include_program, tl!("Include the program mix"));
@@ -758,11 +752,8 @@ impl SettingsWindow {
                 ui.end_row();
                 ui.label(tl!("After a take"));
                 let label = |a: AfterStop| tl!(after_stop_label(a));
-                craft_ui::ComboBox::from_id_salt("audio-tracks-after-stop").selected_text(label(t.after_stop)).width(260.0).show_ui(ui, |ui| {
-                    for a in AfterStop::ALL {
-                        ui.selectable_value(&mut t.after_stop, a, label(a));
-                    }
-                });
+                let choices = AfterStop::ALL.into_iter().map(|a| Choice::new(a, label(a))).collect();
+                pick::select_into(ui, "audio-tracks-after-stop", tl!("After a take"), &mut t.after_stop, choices, Some(260.0));
                 ui.end_row();
                 ui.label(tl!("Audio editor"));
                 ui.horizontal(|ui| {
@@ -789,12 +780,13 @@ impl SettingsWindow {
         let listed = &self.output_devices;
         egui::Grid::new("audio-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(tl!("Monitoring device"));
-            craft_ui::ComboBox::from_id_salt("monitoring-device").selected_text(device_name(device, listed)).width(320.0).show_ui(ui, |ui| {
-                ui.selectable_value(device, DEFAULT_AUDIO_DEVICE.to_string(), tl!("Default"));
-                for d in listed {
-                    ui.selectable_value(device, d.id.clone(), &d.name);
-                }
-            });
+            let mut choices = vec![Choice::new(DEFAULT_AUDIO_DEVICE.to_string(), tl!("Default"))];
+            choices.extend(listed.iter().map(|d| Choice::new(d.id.clone(), d.name.clone())));
+            if !choices.iter().any(|c| c.value == *device) {
+                // A saved device that is not connected now shows by its name and cannot be picked again.
+                choices.push(Choice::new(device.clone(), device_name(device, listed)).enabled(false));
+            }
+            pick::select_into(ui, "monitoring-device", tl!("Monitoring device"), device, choices, Some(320.0));
             ui.end_row();
         });
         ui.add_space(8.0);
@@ -817,13 +809,14 @@ impl SettingsWindow {
                 ui.add(egui::DragValue::new(w).range(16..=8192));
                 ui.label("×");
                 ui.add(egui::DragValue::new(h).range(16..=8192));
-                craft_ui::ComboBox::from_id_salt(id).selected_text(tl!("Presets")).show_ui(ui, |ui| {
-                    for (pw, ph) in SIZES {
-                        if ui.selectable_label(*w == pw && *h == ph, format!("{pw} × {ph}")).clicked() {
-                            (*w, *h) = (pw, ph);
-                        }
-                    }
-                });
+                let current = SIZES.iter().position(|&(pw, ph)| *w == pw && *h == ph);
+                let mut choices = vec![Choice::new(None, tl!("Presets")).enabled(false)];
+                choices.extend(SIZES.iter().enumerate().map(|(i, (pw, ph))| Choice::new(Some(i), format!("{pw} × {ph}")).closed(tl!("Presets"))));
+                if let Some(Some(i)) = pick::select(ui, id, tl!("Presets"), &current, choices, None).value
+                    && let Some(&(pw, ph)) = SIZES.get(i)
+                {
+                    (*w, *h) = (pw, ph);
+                }
             });
         };
         egui::Grid::new("video-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -844,18 +837,20 @@ impl SettingsWindow {
             if !choices.is_empty() {
                 ui.label(tl!("Match display"));
                 let picked = &mut self.canvas_display;
-                craft_ui::ComboBox::from_id_salt("match-display").selected_text(tl!("Choose a display")).show_ui(ui, |ui| {
-                    for (name, (w, h), display) in &choices {
-                        let fits = crate::canvas_for((*w, *h)).is_ok();
-                        let on = v.base_width == *w && v.base_height == *h;
-                        let (width, height) = (w.to_string(), h.to_string());
-                        let label = craft_i18n::fmt(tl!("{name}: {width} × {height}"), &[("name", name), ("width", &width), ("height", &height)]);
-                        if ui.add_enabled(fits, egui::Button::selectable(on, label)).clicked() {
-                            (v.base_width, v.base_height) = (*w, *h);
-                            *picked = Some(display.cloned());
-                        }
-                    }
-                });
+                let current = choices.iter().position(|(_, (w, h), _)| v.base_width == *w && v.base_height == *h);
+                let mut rows = vec![Choice::new(None, tl!("Choose a display")).enabled(false)];
+                rows.extend(choices.iter().enumerate().map(|(i, (name, (w, h), _))| {
+                    let fits = crate::canvas_for((*w, *h)).is_ok();
+                    let (width, height) = (w.to_string(), h.to_string());
+                    let label = craft_i18n::fmt(tl!("{name}: {width} × {height}"), &[("name", name), ("width", &width), ("height", &height)]);
+                    Choice::new(Some(i), label).enabled(fits).closed(tl!("Choose a display"))
+                }));
+                if let Some(Some(i)) = pick::select(ui, "match-display", tl!("Match display"), &current, rows, None).value
+                    && let Some((_, (w, h), display)) = choices.get(i)
+                {
+                    (v.base_width, v.base_height) = (*w, *h);
+                    *picked = Some(display.cloned());
+                }
                 ui.end_row();
             }
             follow_canvas(before, v);
@@ -864,27 +859,25 @@ impl SettingsWindow {
             ui.end_row();
             ui.label(tl!("Output scale"));
             let scale = v.output_scale();
-            let current = scale.map_or_else(|| tl!("Custom").to_string(), |s| scale_label(v, s));
-            craft_ui::ComboBox::from_id_salt("output-scale").selected_text(current).show_ui(ui, |ui| {
-                for s in studiocraft_model::OUTPUT_SCALES {
-                    if ui.selectable_label(scale == Some(s), scale_label(v, s)).clicked() {
-                        (v.output_width, v.output_height) = v.scaled_output(s);
-                    }
-                }
-            });
+            let scales = studiocraft_model::OUTPUT_SCALES;
+            let current = scales.iter().position(|s| scale == Some(*s));
+            let mut choices = vec![Choice::new(None, tl!("Custom")).enabled(false)];
+            choices.extend(scales.iter().enumerate().map(|(i, s)| Choice::new(Some(i), scale_label(v, *s))));
+            if let Some(Some(i)) = pick::select(ui, "output-scale", tl!("Output scale"), &current, choices, None).value
+                && let Some(s) = scales.get(i)
+            {
+                (v.output_width, v.output_height) = v.scaled_output(*s);
+            }
             ui.end_row();
             ui.label(tl!("Frames per second"));
-            let current = FPS
-                .iter()
-                .find(|(_, n, d)| *n == v.fps_num && *d == v.fps_den)
-                .map_or_else(|| format!("{:.2}", v.fps()), |(l, _, _)| (*l).to_string());
-            craft_ui::ComboBox::from_id_salt("fps").selected_text(current).show_ui(ui, |ui| {
-                for (label, n, d) in FPS {
-                    if ui.selectable_label(v.fps_num == n && v.fps_den == d, label).clicked() {
-                        (v.fps_num, v.fps_den) = (n, d);
-                    }
-                }
-            });
+            let current = FPS.iter().position(|(_, n, d)| *n == v.fps_num && *d == v.fps_den);
+            let mut choices = vec![Choice::new(None, format!("{:.2}", v.fps())).enabled(false)];
+            choices.extend(FPS.iter().enumerate().map(|(i, (label, _, _))| Choice::new(Some(i), *label)));
+            if let Some(Some(i)) = pick::select(ui, "fps", tl!("Frames per second"), &current, choices, None).value
+                && let Some(&(_, n, d)) = FPS.get(i)
+            {
+                (v.fps_num, v.fps_den) = (n, d);
+            }
             ui.end_row();
         });
         ui.add_space(8.0);
@@ -904,16 +897,12 @@ impl SettingsWindow {
         egui::Grid::new("hardware-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(tl!("Graphics adapter"));
             ui.vertical(|ui| {
-                craft_ui::ComboBox::from_id_salt("graphics-adapter").selected_text(hardware::label(chosen, listed)).width(320.0).show_ui(ui, |ui| {
-                    let mut choices = hardware::choices(listed);
-                    if !choices.contains(chosen) {
-                        choices.push(chosen.clone());
-                    }
-                    for c in choices {
-                        let text = hardware::label(&c, listed);
-                        ui.selectable_value(chosen, c, text);
-                    }
-                });
+                let mut values = hardware::choices(listed);
+                if !values.contains(chosen) {
+                    values.push(chosen.clone());
+                }
+                let choices = values.into_iter().map(|c| Choice::new(c.clone(), hardware::label(&c, listed))).collect();
+                pick::select_into(ui, "graphics-adapter", tl!("Graphics adapter"), chosen, choices, Some(320.0));
                 ui.label(RichText::new(tl!("Takes effect the next time StudioCraft starts.")).small().weak());
             });
             ui.end_row();
@@ -924,12 +913,17 @@ impl SettingsWindow {
             }
             ui.label(tl!("Hardware encoder"));
             ui.vertical(|ui| {
-                craft_ui::ComboBox::from_id_salt("hardware-encoder").selected_text(hardware_choice_label(encoder, offered)).width(320.0).show_ui(ui, |ui| {
-                    for id in hardware_encoder_choices(offered, encoder) {
+                let mut choices: Vec<_> = hardware_encoder_choices(offered, encoder)
+                    .into_iter()
+                    .map(|id| {
                         let text = hardware_choice_label(&id, offered);
-                        ui.selectable_value(encoder, id, text);
-                    }
-                });
+                        Choice::new(id, text)
+                    })
+                    .collect();
+                if !choices.iter().any(|c| c.value == *encoder) {
+                    choices.push(Choice::new(encoder.clone(), hardware_choice_label(encoder, offered)).enabled(false));
+                }
+                pick::select_into(ui, "hardware-encoder", tl!("Hardware encoder"), encoder, choices, Some(320.0));
                 ui.label(
                     RichText::new(tl!(
                         "Used by recordings and streams whose encoder is Hardware. Automatic tests each hardware encoder with one frame and uses x264 when none works."

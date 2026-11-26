@@ -8,8 +8,8 @@
 //! menu titles move into the menu bar's overflow menu.
 
 use craft_keymap::CommandRef;
-use craft_menu::{BarStyle, Gate, MenuBar, MenuBarUi};
-use craft_ui::direction;
+use craft_menu::{MenuBar, MenuBarUi};
+use craft_ui::contract::Tracked;
 use egui::{Rect, TextStyle, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use studiocraft_model::SettingsSchema;
@@ -18,6 +18,7 @@ use studiocraft_studio::{OutputKind, OutputState, Studio};
 use crate::icons::{self, Icon};
 use crate::kit::onair::{Glyph, MenuArrow, OnAirButton, OnAirState, OnAirStyle};
 use crate::kit::segmented::{Segmented, SegmentedStyle};
+use crate::flow as direction;
 use crate::{Act, StudioApp, forms, i18n, theme};
 
 /// The space between groups of the bar.
@@ -112,27 +113,27 @@ pub fn fit(room: f32, menus: f32, w: &Widths) -> Fit {
     if at == Place::Inline {
         // The transitions are the one group that can move into an overflow button; the rest of
         // the bar is one group that stays.
-        let fixed = w.outputs(Place::Hidden, false);
-        let toolbar = craft_ui::layout::fit_toolbar(&[fixed.max(1.0), w.transitions], (room - menus).max(0.0), GROUP_GAP, w.overflow.max(1.0));
-        match toolbar {
-            Some(t) if t.overflow.is_empty() => return done(Place::Inline, false),
-            Some(t) if t.overflow == [1] => return done(Place::Overflow, false),
-            _ => at = Place::Overflow,
+        let fixed = w.outputs(Place::Hidden, false).max(1.0);
+        let left = (room - menus).max(0.0);
+        if fixed + GROUP_GAP + w.transitions <= left {
+            return done(Place::Inline, false);
         }
+        if fixed + GROUP_GAP + w.overflow.max(1.0) <= left {
+            return done(Place::Overflow, false);
+        }
+        at = Place::Overflow;
     } else if menus + w.outputs(at, false) <= room {
         return done(at, false);
     }
     done(at, true)
 }
 
-/// The width the menu titles of `bar` take with `style`.
-pub fn menu_width(ui: &Ui, bar: &MenuBar, style: &BarStyle) -> f32 {
+/// The width the menu titles of `bar` take, each with the button padding on both sides.
+pub fn menu_width(ui: &Ui, bar: &MenuBar) -> f32 {
     let font = TextStyle::Button.resolve(ui.style());
-    let titles: f32 = bar
-        .menus
-        .iter()
-        .map(|m| ui.painter().layout_no_wrap(m.title.clone(), font.clone(), style.title_color).size().x + 2.0 * style.title_padding.x)
-        .sum();
+    let pad = ui.spacing().button_padding.x;
+    let color = ui.visuals().text_color();
+    let titles: f32 = bar.menus.iter().map(|m| ui.painter().layout_no_wrap(m.title.clone(), font.clone(), color).size().x + 2.0 * pad).sum();
     titles + 0.5
 }
 
@@ -338,9 +339,10 @@ fn transition_panel(ui: &mut Ui, studio: &Studio, schema: &SettingsSchema, field
 }
 
 impl StudioApp {
-    /// The top row, `room` points wide: the menu titles and the output bar. Returns the menu
-    /// commands chosen this frame.
-    pub(crate) fn top_row(&mut self, ui: &mut Ui, room: f32, laid: &MenuBar, gate: Gate, style: BarStyle, acts: &mut Vec<Act>) -> Vec<CommandRef> {
+    /// The top row, `room` points wide: the menu titles and the output bar. The menus pick their
+    /// commands into the frame's output, where [`StudioApp::frame_input`] runs them; `keyboard`
+    /// says whether the bar takes F10 and Alt.
+    pub(crate) fn top_row(&mut self, ui: &mut Ui, room: f32, laid: &Tracked<MenuBar>, keyboard: bool, acts: &mut Vec<Act>) {
         let ctx = ui.ctx().clone();
         let sizes = theme::sizes(&ctx);
         let palette = theme::palette(&ctx);
@@ -381,18 +383,19 @@ impl StudioApp {
                 _ => estimate,
             };
         }
-        let fit = fit(room, menu_width(ui, laid, &style), &widths);
+        let fit = fit(room, menu_width(ui, laid), &widths);
 
         let mut parts = Vec::new();
         let mut transitions_drawn = None;
         let height = ui.available_height();
-        let clicked = ui
-            .allocate_ui_with_layout(vec2(room, height), direction::row(ui), |ui| {
+        let row = direction::row(ui);
+        ui.allocate_ui_with_layout(vec2(room, height), row, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let top = ui.max_rect().top();
                 let start = direction::start_x(ui, ui.cursor());
-                let clicked = MenuBarUi::new(laid).gate(gate).style(style).label(&i18n::menu_text).shrink_to_fit(fit.menus).show(ui);
-                let end = direction::start_x(ui, ui.cursor());
+                // The bar folds the titles that do not fit its `fit.menus` room into its overflow menu.
+                let titles = ui.allocate_ui_with_layout(vec2(fit.menus, height), direction::row(ui), |ui| MenuBarUi::new(laid).keyboard(keyboard).show(ui));
+                let end = if titles.inner.titles.width() > 0.0 { direction::end_x(ui, titles.inner.titles) } else { start };
                 parts.push(("menus", Rect::from_min_max(pos2(start.min(end), top), pos2(start.max(end), top + height))));
                 ui.add_space((room - (end - start).abs() - fit.outputs).max(0.0));
                 let mut first = true;
@@ -418,14 +421,16 @@ impl StudioApp {
                             ui.spacing_mut().item_spacing.x = spacing;
                             let t = &studio.collection().transition;
                             let current = studio.registry().transition(&t.kind).ok();
-                            let name = current.as_ref().map_or(t.kind.as_str(), |p| tl!(p.name()));
-                            let r = craft_ui::ComboBox::from_id_salt("transition-kind").selected_text(name).width(combo).show_ui(ui, |ui| {
-                                for p in studio.registry().transitions() {
-                                    if ui.selectable_label(p.id() == t.kind, tl!(p.name())).clicked() && p.id() != t.kind {
-                                        acts.push(Act::run("transition.set", json!({"kind": p.id()})));
-                                    }
-                                }
-                            });
+                            let mut choices: Vec<_> =
+                                studio.registry().transitions().into_iter().map(|p| crate::pick::Choice::new(p.id().to_string(), tl!(p.name()))).collect();
+                            if current.is_none() {
+                                // A transition this build does not have shows by its id and cannot be picked again.
+                                choices.push(crate::pick::Choice::new(t.kind.clone(), t.kind.clone()).enabled(false));
+                            }
+                            let r = crate::pick::select(ui, "transition-kind", tl!("Transition"), &t.kind, choices, Some(combo));
+                            if let Some(kind) = r.value {
+                                acts.push(Act::run("transition.set", json!({"kind": kind})));
+                            }
                             parts.push(("transition", r.response.on_hover_text(tl!("Transition")).rect));
                             parts.push(("duration", duration_field(ui, studio, sizes.field_number, sizes.control_md, acts).rect));
                             if !schema.fields.is_empty() {
@@ -474,15 +479,12 @@ impl StudioApp {
                         }
                     });
                 }
-                clicked
-            })
-            .inner;
+            });
         self.output_bar.fit = Some(fit);
         self.output_bar.parts = parts;
         if let Some(w) = transitions_drawn {
             self.output_bar.transitions_drawn = Some((estimate, w));
         }
-        clicked
     }
 }
 

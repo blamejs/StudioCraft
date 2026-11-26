@@ -167,7 +167,8 @@ fn every_label_drawn_in_the_pseudo_locale_went_through_translation() {
                     out.push(label.clone());
                     labels(children, out);
                 }
-                Node::Separator | Node::Standard { .. } => {}
+                Node::Heading(label) => out.push(label.clone()),
+                _ => {}
             }
         }
     }

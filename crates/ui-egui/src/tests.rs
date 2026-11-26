@@ -15,14 +15,12 @@ fn wait_shown(a: &StudioApp, source: SourceId) {
 
 fn frame(app: &mut StudioApp, ctx: &egui::Context, events: Vec<Event>) {
     let raw = RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..RawInput::default() };
-    let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-    out.textures_delta.clear();
+    crate::testing::app_frame(app, ctx, raw);
 }
 
 fn frame_at(app: &mut StudioApp, ctx: &egui::Context, size: egui::Vec2) {
     let raw = RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..RawInput::default() };
-    let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-    out.textures_delta.clear();
+    crate::testing::app_frame(app, ctx, raw);
 }
 
 /// The output bar's parts as `ui.inspect` reports them: name, left, top, right, bottom.
@@ -74,7 +72,7 @@ fn running(a: &StudioApp, source: SourceId) -> bool {
 #[test]
 fn safe_mode_runs_no_source_until_the_banner_leaves_it() {
     let mut a = StudioApp::boot_with(Store::memory(), None, Vec::new(), SafeStart::Safe);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let sources: Vec<SourceId> = a.studio().collection().sources.iter().map(|s| s.id).collect();
     assert!(!sources.is_empty());
     frame(&mut a, &ctx, vec![]);
@@ -92,7 +90,7 @@ fn safe_mode_runs_no_source_until_the_banner_leaves_it() {
 #[test]
 fn after_an_unclean_shutdown_the_window_asks_and_esc_keeps_safe_mode() {
     let mut a = StudioApp::boot_with(Store::memory(), None, Vec::new(), SafeStart::Ask);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let source = a.studio().collection().sources.first().map(|s| s.id).unwrap();
     frame(&mut a, &ctx, vec![]);
     assert_eq!(a.hud()["ui"]["crash_prompt"], json!(true));
@@ -123,7 +121,7 @@ fn a_normal_start_is_not_in_safe_mode() {
 #[test]
 fn frames_draw_in_both_modes() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for _ in 0..3 {
         frame(&mut a, &ctx, vec![]);
     }
@@ -143,7 +141,7 @@ fn frames_draw_in_both_modes() {
 #[test]
 fn a_frame_drawn_in_two_passes_counts_once() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     let before = a.frames();
     let mut passes = 0;
@@ -165,7 +163,7 @@ fn a_frame_drawn_in_two_passes_counts_once() {
 #[test]
 fn view_scopes_opens_the_window_and_its_scope_is_a_command() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert_eq!(a.hud()["ui"]["scopes"], json!({"open": false, "kind": "waveform", "computed": 0, "dropped": 0, "skipped": 0}));
     assert_eq!(run(&mut a, &ctx, "view.scopes", json!({})), Ok(json!({"on": true})));
     assert!(a.scopes.is_some(), "the scopes thread runs while the window is open");
@@ -192,7 +190,7 @@ fn the_scopes_window_shows_the_picture_the_thread_computed() {
     use studiocraft_media::pool::Pool;
     use studiocraft_media::video::{FramePool, PixelFormat, VideoFrame};
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "view.scopes", json!({})).unwrap();
     let pool: Arc<FramePool> = Pool::new(2, VideoFrame::default);
     let mut f = pool.take();
@@ -216,7 +214,7 @@ fn the_menu_strip_is_the_title_bar_when_the_app_draws_the_frame() {
     assert!(!a.draws_title_bar(), "the desktop draws the frame by default");
     a.set_title_bar(Some(craft_window::Layout { left: vec![craft_window::Button::Close], right: vec![craft_window::Button::Minimize] }));
     assert!(a.draws_title_bar());
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for _ in 0..3 {
         frame(&mut a, &ctx, vec![]);
     }
@@ -229,7 +227,7 @@ fn the_menu_strip_is_the_title_bar_when_the_app_draws_the_frame() {
 #[test]
 fn answer_dialog_presses_the_exit_confirmation_buttons() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.confirm_exit = true;
     assert!(a.answer_dialog(&ctx, true, Some("x")).is_err_and(|e| e.contains("no `text`")));
     assert!(a.confirming_exit(), "a refused answer leaves the confirmation open");
@@ -294,7 +292,7 @@ fn a_lost_window_device_does_not_start_the_app_again_when_saving_fails() {
     std::fs::write(&blocked, b"not a folder").unwrap();
     let (store, _) = Store::open(Location::Dir(blocked.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let gpu = window_gpu(wgpu::DeviceType::DiscreteGpu);
     a.studio.set_gpu(Some(gpu.clone()));
     a.set_window_gpu(Preference::Auto, Vec::new(), true);
@@ -311,7 +309,7 @@ fn a_lost_window_device_does_not_start_the_app_again_when_saving_fails() {
 fn a_device_loss_is_seen_while_the_window_is_hidden() {
     use studiocraft_render::device::Preference;
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let gpu = window_gpu(wgpu::DeviceType::DiscreteGpu);
     a.studio.set_gpu(Some(gpu.clone()));
     a.set_window_gpu(Preference::Auto, Vec::new(), true);
@@ -342,7 +340,7 @@ fn window_gpu(device_type: wgpu::DeviceType) -> Gpu {
 fn a_lost_window_device_starts_the_app_again_unless_that_would_end_the_same_way() {
     use studiocraft_render::device::Preference;
     use wgpu::DeviceType::{Cpu, DiscreteGpu};
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let now = crate::hardware::now_secs();
     // (adapter drawn on, preference opened with, earlier losses, may start itself) -> starts again
     for (kind, opened_with, earlier, may, again) in [
@@ -378,7 +376,7 @@ fn a_lost_window_device_starts_the_app_again_unless_that_would_end_the_same_way(
 #[test]
 fn scene_shortcuts_switch_scenes() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "scene.add", json!({"name": "Second"})).unwrap();
     run(&mut a, &ctx, "scene.select", json!({"scene": "Scene"})).unwrap();
     frame(&mut a, &ctx, vec![]);
@@ -393,7 +391,7 @@ fn scene_shortcuts_switch_scenes() {
 #[test]
 fn undo_shortcut_undoes_the_last_change() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "scene.add", json!({"name": "Extra"})).unwrap();
     a.studio.seal_history();
     frame(&mut a, &ctx, vec![]);
@@ -404,7 +402,7 @@ fn undo_shortcut_undoes_the_last_change() {
 #[test]
 fn collections_are_made_switched_renamed_and_removed() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "scene.add", json!({"name": "Only in the first"})).unwrap();
     a.named(Named::NewCollection, "Second").unwrap();
     assert_eq!(a.studio().collection().name, "Second");
@@ -426,7 +424,7 @@ fn a_failed_save_keeps_the_current_collection_open() {
     let dir = temp_dir("save-fails");
     let (store, _) = Store::open(craft_settings::Location::Dir(dir.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.named(Named::NewCollection, "Second").unwrap();
     run(&mut a, &ctx, "collection.switch", json!({"name": DEFAULT_NAME})).unwrap();
     run(&mut a, &ctx, "scene.add", json!({"name": "Unsaved"})).unwrap();
@@ -458,7 +456,7 @@ fn a_failed_profile_save_keeps_the_current_profile_open() {
     let dir = temp_dir("profile-save-fails");
     let (store, _) = Store::open(craft_settings::Location::Dir(dir.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.named(Named::NewProfile, "Second").unwrap();
     run(&mut a, &ctx, "profile.switch", json!({"name": DEFAULT_NAME})).unwrap();
     // A folder where the profile's file goes makes every save of it fail.
@@ -563,7 +561,7 @@ fn importing_a_collection_adds_and_selects_it() {
     studiocraft_studio::files::write_collection_file(&path, &c).unwrap();
 
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let r = run(&mut a, &ctx, "collection.import", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(r, json!({"name": "Show"}));
     assert_eq!(a.studio().collection().name, "Show");
@@ -588,7 +586,7 @@ fn exporting_writes_a_file_that_reads_back() {
     let dir = temp_dir("export");
     let path = dir.join("out.json");
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "scene.add", json!({"name": "Exported scene"})).unwrap();
     let r = run(&mut a, &ctx, "collection.export", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(r["path"], json!(path.to_string_lossy()));
@@ -602,7 +600,7 @@ fn exporting_writes_a_file_that_reads_back() {
 #[test]
 fn collection_files_without_a_path_or_dialog_are_errors() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for id in ["collection.import", "collection.export"] {
         let e = run(&mut a, &ctx, id, json!({})).unwrap_err();
         assert!(e.contains("needs `path`"), "{id}: {e}");
@@ -615,7 +613,7 @@ fn collection_files_without_a_path_or_dialog_are_errors() {
 #[test]
 fn profiles_keep_their_own_settings() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.named(Named::DuplicateProfile, "Stream").unwrap();
     let mut p = a.studio().profile().clone();
     p.stream.primary_mut().server = "rtmp://example.invalid/live".into();
@@ -630,7 +628,7 @@ fn profiles_keep_their_own_settings() {
 #[test]
 fn available_encoders_lists_the_built_in_ones_without_ffmpeg() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let dir = temp_dir("no-ffmpeg");
     let mut p = a.studio().profile().clone();
     p.output.ffmpeg_path = dir.join("ffmpeg-missing").to_string_lossy().into_owned();
@@ -654,7 +652,7 @@ fn available_encoders_lists_the_built_in_ones_without_ffmpeg() {
 #[test]
 fn dock_and_view_toggles_flip_the_preferences() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert_eq!(run(&mut a, &ctx, "dock.mixer", json!({})).unwrap(), json!({"on": false}));
     assert!(!a.store().prefs().docks.mixer);
     run(&mut a, &ctx, "dock.reset", json!({})).unwrap();
@@ -667,7 +665,7 @@ fn dock_and_view_toggles_flip_the_preferences() {
 fn the_output_bar_fits_the_menu_row_at_each_window_size() {
     for (w, h, transitions) in [(1280.0, 800.0, Some("inline")), (1024.0, 640.0, None), (760.0, 480.0, Some("overflow"))] {
         let mut a = app();
-        let ctx = egui::Context::default();
+        let ctx = crate::testing::context();
         for _ in 0..3 {
             frame_at(&mut a, &ctx, egui::vec2(w, h));
         }
@@ -709,7 +707,7 @@ fn the_output_bar_fits_the_menu_row_at_each_window_size() {
 #[test]
 fn the_docks_menu_shows_and_hides_the_output_bar_groups() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let names = |a: &StudioApp| bar_parts(a, &ctx).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
     frame(&mut a, &ctx, vec![]);
     assert_eq!(run(&mut a, &ctx, "dock.transitions", json!({})).unwrap(), json!({"on": false}));
@@ -734,7 +732,7 @@ fn the_docks_menu_shows_and_hides_the_output_bar_groups() {
 #[test]
 fn the_application_audio_dock_reads_its_lanes_again_when_the_collection_changes() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let names = |a: &StudioApp| -> Vec<String> { a.lanes.lanes().map(|l| l.lanes.iter().map(|l| l.name.clone()).collect()).unwrap_or_default() };
     let now = std::time::Instant::now();
     a.lanes.refresh(&a.studio, now);
@@ -748,7 +746,7 @@ fn the_application_audio_dock_reads_its_lanes_again_when_the_collection_changes(
 #[test]
 fn the_application_audio_dock_is_hidden_until_the_docks_menu_shows_it() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let docks = |a: &mut StudioApp| -> Vec<Value> {
         a.ui_inspect(&ctx)["docks"].as_array().cloned().unwrap_or_default().into_iter().map(|d| d["dock"].clone()).collect()
     };
@@ -781,14 +779,13 @@ fn drag(from: egui::Pos2, to: egui::Pos2) -> [Vec<Event>; 4] {
 
 fn frame_with(app: &mut StudioApp, ctx: &egui::Context, size: egui::Vec2, events: Vec<Event>) {
     let raw = RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..RawInput::default() };
-    let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-    out.textures_delta.clear();
+    crate::testing::app_frame(app, ctx, raw);
 }
 
 #[test]
 fn the_dock_strip_is_200_tall_at_1280_and_the_canvas_takes_the_rest() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for _ in 0..3 {
         frame_at(&mut a, &ctx, egui::vec2(1280.0, 800.0));
     }
@@ -811,7 +808,7 @@ fn the_dock_strip_is_200_tall_at_1280_and_the_canvas_takes_the_rest() {
 #[test]
 fn every_header_action_is_visible_at_760_by_480() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Back"})).unwrap();
     for _ in 0..3 {
         frame_at(&mut a, &ctx, egui::vec2(760.0, 480.0));
@@ -843,7 +840,7 @@ fn every_header_action_is_visible_at_760_by_480() {
 #[test]
 fn dragging_the_strip_edge_and_a_divider_saves_the_sizes_and_reset_clears_them() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     for _ in 0..2 {
         frame_at(&mut a, &ctx, size);
@@ -883,7 +880,7 @@ fn dock_order(a: &StudioApp, ctx: &egui::Context) -> Vec<String> {
 #[test]
 fn dock_move_rearranges_the_strip_and_reset_puts_it_back() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     frame_at(&mut a, &ctx, size);
     let r = run(&mut a, &ctx, "dock.move", json!({"dock": "mixer", "to": "left"})).unwrap();
@@ -920,7 +917,7 @@ fn right_click(at: egui::Pos2) -> [Vec<Event>; 3] {
 #[test]
 fn a_right_click_on_a_dock_title_opens_the_dock_menu() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     for _ in 0..2 {
         frame_at(&mut a, &ctx, size);
@@ -947,7 +944,7 @@ fn names(v: &Value) -> Vec<String> {
 #[test]
 fn a_saved_dock_layout_puts_every_dock_back_as_it_was() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     run(&mut a, &ctx, "dock.mixer", json!({})).unwrap();
     run(&mut a, &ctx, "dock.move", json!({"dock": "scenes", "to": "right"})).unwrap();
@@ -1025,7 +1022,7 @@ fn a_saved_dock_layout_puts_every_dock_back_as_it_was() {
 #[test]
 fn dock_float_moves_a_dock_into_a_window_and_back() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     frame_at(&mut a, &ctx, size);
     let r = run(&mut a, &ctx, "dock.float", json!({"dock": "scenes", "floating": true})).unwrap();
@@ -1070,7 +1067,7 @@ fn dock_float_moves_a_dock_into_a_window_and_back() {
 #[test]
 fn every_dock_can_float_and_reset_puts_them_back() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     for dock in ["scenes", "sources", "mixer"] {
         run(&mut a, &ctx, "dock.float", json!({"dock": dock, "floating": true})).unwrap();
@@ -1092,7 +1089,7 @@ fn every_dock_can_float_and_reset_puts_them_back() {
 #[test]
 fn dragging_a_floating_dock_by_its_header_moves_its_window_and_saves_the_place() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     run(&mut a, &ctx, "dock.float", json!({"dock": "mixer", "floating": true})).unwrap();
     for _ in 0..2 {
@@ -1131,7 +1128,7 @@ fn dragging_a_floating_dock_by_its_header_moves_its_window_and_saves_the_place()
     let mut b = app();
     let docks = a.store().prefs().docks;
     b.store.update(|p| p.docks = docks);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for _ in 0..2 {
         frame_at(&mut b, &ctx, size);
     }
@@ -1141,7 +1138,7 @@ fn dragging_a_floating_dock_by_its_header_moves_its_window_and_saves_the_place()
 #[test]
 fn a_smaller_main_window_does_not_change_a_floating_dock_s_saved_place() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.store.update(|p| {
         p.docks.floating[2] = true;
         p.docks.place_window(2, [900.0, 500.0], [300.0, 200.0]);
@@ -1167,7 +1164,7 @@ fn a_smaller_main_window_does_not_change_a_floating_dock_s_saved_place() {
     let mut b = app();
     let docks = a.store().prefs().docks;
     b.store.update(|p| p.docks = docks);
-    let ctx_b = egui::Context::default();
+    let ctx_b = crate::testing::context();
     for _ in 0..3 {
         frame_at(&mut b, &ctx_b, small);
     }
@@ -1207,7 +1204,7 @@ fn a_smaller_main_window_does_not_change_a_floating_dock_s_saved_place() {
 #[test]
 fn dragging_a_floating_dock_s_corner_resizes_it_and_saves_the_size() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     a.store.update(|p| {
         p.docks.floating[0] = true;
@@ -1255,7 +1252,7 @@ fn dragging_a_floating_dock_s_corner_resizes_it_and_saves_the_size() {
 #[test]
 fn a_floating_dock_opens_at_its_saved_size_and_keeps_it() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     a.store.update(|p| {
         p.docks.floating[1] = true;
@@ -1285,7 +1282,7 @@ fn a_floating_dock_opens_at_its_saved_size_and_keeps_it() {
 #[test]
 fn a_press_on_a_header_action_under_the_strip_edge_runs_the_action() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let size = egui::vec2(1280.0, 800.0);
     for _ in 0..2 {
         frame_at(&mut a, &ctx, size);
@@ -1317,7 +1314,7 @@ fn a_press_on_a_header_action_under_the_strip_edge_runs_the_action() {
 #[test]
 fn a_hidden_dock_gives_its_width_to_the_others() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "dock.sources", json!({})).unwrap();
     for _ in 0..2 {
         frame_at(&mut a, &ctx, egui::vec2(1280.0, 800.0));
@@ -1338,7 +1335,7 @@ fn a_hidden_dock_gives_its_width_to_the_others() {
 #[test]
 fn the_output_bar_runs_the_output_commands() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     let mode = |a: &StudioApp| bar_parts(a, &ctx).into_iter().find(|(n, _)| n == "mode").map(|(_, r)| r).unwrap_or([0.0; 4]);
     let click = |at: egui::Pos2| {
@@ -1359,7 +1356,7 @@ fn the_output_bar_runs_the_output_commands() {
 #[test]
 fn selection_commands_need_a_selection() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert!(run(&mut a, &ctx, "selection.fit", json!({})).is_err());
     let r = run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Back"})).unwrap();
     let item = ItemId(r["item"].as_u64().unwrap());
@@ -1379,7 +1376,7 @@ fn selection_commands_need_a_selection() {
 #[test]
 fn flips_mirror_the_selection_keep_its_fit_and_undo_one_at_a_time() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert!(run(&mut a, &ctx, "selection.flip_horizontal", json!({})).is_err(), "a flip needs a selection");
     run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let source = a.studio().collection().scenes[0].items[0].source;
@@ -1420,7 +1417,7 @@ fn flips_mirror_the_selection_keep_its_fit_and_undo_one_at_a_time() {
 #[test]
 fn selection_commands_start_their_own_undo_step_after_a_transform() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = a.studio().collection().scenes[0].items[0].id;
     let source = a.studio().collection().scenes[0].items[0].source;
@@ -1445,7 +1442,7 @@ fn selection_commands_start_their_own_undo_step_after_a_transform() {
 #[test]
 fn adding_a_source_opens_its_properties() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.act(&ctx, Act::AddSource { kind: "text".into() });
     let hud = a.hud();
     assert_eq!(hud["ui"]["properties_open"].as_array().map(Vec::len), Some(1));
@@ -1457,7 +1454,7 @@ fn adding_a_source_opens_its_properties() {
 #[test]
 fn unknown_commands_and_links_are_errors() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert!(run(&mut a, &ctx, "nope.nothing", json!({})).is_err());
     assert!(run(&mut a, &ctx, "app.links", json!({"link": "elsewhere"})).is_err());
     assert!(run(&mut a, &ctx, "help.unknown", json!({})).unwrap_err().contains("unknown command"));
@@ -1467,7 +1464,7 @@ fn unknown_commands_and_links_are_errors() {
 #[test]
 fn about_draws_credits_and_opens_the_licenses() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert_eq!(a.hud()["ui"]["about_open"], json!(false));
     run(&mut a, &ctx, "app.about", json!({})).unwrap();
     for mode in credits::NameMode::ALL {
@@ -1492,7 +1489,7 @@ fn about_draws_credits_and_opens_the_licenses() {
 #[test]
 fn link_queries_run_in_the_engine() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let all = run(&mut a, &ctx, "app.links", json!({})).unwrap();
     assert_eq!(all, studiocraft_engine::links::all());
     let one = run(&mut a, &ctx, "app.links", json!({"link": "issues"})).unwrap();
@@ -1533,8 +1530,7 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
 /// One frame with `events`; the texts it draws.
 fn frame_texts(app: &mut StudioApp, ctx: &egui::Context, events: Vec<Event>) -> Vec<(String, egui::Rect)> {
     let raw = RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..RawInput::default() };
-    let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-    out.textures_delta.clear();
+    let out = crate::testing::app_frame(app, ctx, raw);
     texts(&out)
 }
 
@@ -1553,7 +1549,7 @@ fn click_text(app: &mut StudioApp, ctx: &egui::Context, shown: &[(String, egui::
 fn the_output_tab_sets_the_recording_encoder_s_preset() {
     let mut a = app();
     a.set_language("en");
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.open_settings(crate::settings::Tab::Output);
     frame_texts(&mut a, &ctx, vec![]);
     let shown = frame_texts(&mut a, &ctx, vec![]);
@@ -1572,7 +1568,7 @@ fn the_output_tab_sets_the_recording_encoder_s_preset() {
 fn the_fonts_are_installed_again_after_the_language_changes() {
     let mut a = app();
     a.set_language("en");
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     assert_eq!(a.fonts_for, None, "a frame installs no fonts before install_fonts");
     a.install_fonts(&ctx);
@@ -1587,10 +1583,10 @@ fn the_fonts_are_installed_again_after_the_language_changes() {
 
 #[test]
 fn arabic_and_hebrew_run_the_window_right_to_left() {
-    use craft_ui::direction::is_rtl;
+    use crate::flow::is_rtl_root as is_rtl;
     let mut a = app();
     a.set_language("en");
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     assert!(!is_rtl(&ctx));
     let menus = |a: &StudioApp| bar_parts(a, &ctx).into_iter().find(|(n, _)| n == "menus").map(|(_, r)| r);
@@ -1620,15 +1616,14 @@ fn frame_on_display(app: &mut StudioApp, ctx: &egui::Context, points: egui::Vec2
         viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(),
         ..RawInput::default()
     };
-    let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-    out.textures_delta.clear();
+    crate::testing::app_frame(app, ctx, raw);
 }
 
 #[test]
 fn the_canvas_takes_the_size_of_the_display_the_window_is_on() {
     let mut a = app();
     a.displays = follow::Watch::new(Arc::new(Vec::new));
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     let e = run(&mut a, &ctx, "video.canvas_from_display", json!({})).unwrap_err();
     assert!(e.contains("not known"), "{e}");
@@ -1680,7 +1675,7 @@ fn the_canvas_takes_the_size_of_the_display_the_window_is_on() {
 #[test]
 fn a_filled_source_and_a_scaled_output_follow_a_new_canvas() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let source = a.studio().collection().scenes[0].items[0].source;
     wait_shown(&a, source);
@@ -1720,7 +1715,7 @@ fn a_canvas_size_that_cant_be_saved_is_an_error() {
     let profiles = dir.join("profiles");
     let _ = std::fs::remove_dir_all(&profiles);
     std::fs::write(&profiles, b"").unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "source.add", json!({"kind": "image", "name": "Logo", "transform": {"position": {"x": 960.0, "y": 540.0}}})).unwrap();
     a.studio.mark_saved();
     let old = a.studio().canvas();
@@ -1751,7 +1746,7 @@ fn a_display_size_the_canvas_had_follows_the_display_only_once_saved() {
     let profiles = dir.join("profiles");
     let _ = std::fs::remove_dir_all(&profiles);
     std::fs::write(&profiles, b"").unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let r = run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"}));
     let followed = a.followed_display().is_some();
     std::fs::remove_file(&profiles).unwrap();
@@ -1800,7 +1795,7 @@ fn a_canvas_size_from_settings_that_cant_be_saved_is_taken_back() {
     let profiles = dir.join("profiles");
     let _ = std::fs::remove_dir_all(&profiles);
     std::fs::write(&profiles, b"").unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "source.add", json!({"kind": "image", "name": "Logo", "transform": {"position": {"x": 960.0, "y": 540.0}}})).unwrap();
     a.studio.mark_saved();
     a.open_settings(crate::settings::Tab::Video);
@@ -1828,7 +1823,7 @@ fn a_canvas_size_from_settings_that_cant_be_saved_is_taken_back() {
 #[test]
 fn the_canvas_from_a_display_refuses_bad_parameters() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame(&mut a, &ctx, vec![]);
     let e = run(&mut a, &ctx, "video.canvas_from_display", json!({"display": 3})).unwrap_err();
     assert!(e.contains("display id"), "{e}");
@@ -1869,7 +1864,7 @@ fn canvas_link(a: &StudioApp) -> (String, String, u32, u32) {
 fn the_canvas_follows_the_display_it_came_from() {
     let mut a = app();
     let shown = listed(&mut a, vec![screen("1", "Main", 1920, 1080), screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let r = run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     assert_eq!(r["follows"], json!("2"));
     assert_eq!(canvas_link(&a), (DEFAULT_NAME.to_string(), "2".to_string(), 2560, 1440));
@@ -1926,7 +1921,7 @@ fn the_canvas_follows_the_display_it_came_from() {
 fn an_open_settings_window_shows_the_followed_size_unless_another_was_typed() {
     let mut a = app();
     let shown = listed(&mut a, vec![screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     a.open_settings(crate::settings::Tab::Video);
     let draft = |a: &StudioApp| {
@@ -1954,7 +1949,7 @@ fn a_followed_size_that_cant_be_saved_is_saved_at_a_later_look() {
     let (store, _) = Store::open(craft_settings::Location::Dir(dir.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
     let shown = listed(&mut a, vec![screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     // A file where the profiles folder goes makes the save fail.
     let profiles = dir.join("profiles");
@@ -1992,7 +1987,7 @@ fn a_followed_size_that_cant_be_saved_is_shown_again_after_a_save_worked() {
     let (store, _) = Store::open(craft_settings::Location::Dir(dir.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
     let shown = listed(&mut a, vec![screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     let profiles = dir.join("profiles");
     let _ = std::fs::remove_dir_all(&profiles);
@@ -2024,7 +2019,7 @@ fn each_followed_size_that_cant_be_saved_is_shown() {
     let (store, _) = Store::open(craft_settings::Location::Dir(dir.clone()));
     let mut a = StudioApp::boot(store, None, Vec::new());
     let shown = listed(&mut a, vec![screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     let profiles = dir.join("profiles");
     let _ = std::fs::remove_dir_all(&profiles);
@@ -2049,7 +2044,7 @@ fn each_followed_size_that_cant_be_saved_is_shown() {
 fn a_canvas_set_another_way_follows_no_display() {
     let mut a = app();
     let shown = listed(&mut a, vec![screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     let mut p = a.studio().profile().clone();
     (p.video.base_width, p.video.base_height) = (1280, 720);
@@ -2066,7 +2061,7 @@ fn a_canvas_set_another_way_follows_no_display() {
 fn the_display_the_window_is_on_is_followed_when_its_size_tells_it_apart() {
     let mut a = app();
     let shown = listed(&mut a, vec![screen("1", "Main", 1920, 1080), screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     frame_on_display(&mut a, &ctx, egui::vec2(1280.0, 720.0), 2.0);
     let r = run(&mut a, &ctx, "video.canvas_from_display", json!({})).unwrap();
     assert_eq!(r["follows"], json!("2"));
@@ -2081,7 +2076,7 @@ fn the_display_the_window_is_on_is_followed_when_its_size_tells_it_apart() {
 fn only_the_profile_whose_canvas_came_from_a_display_follows_it() {
     let mut a = app();
     let shown = listed(&mut a, vec![screen("1", "Main", 1280, 720), screen("2", "Side", 2560, 1440)]);
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     a.named(Named::RenameProfile, "Show").unwrap();
     assert_eq!(canvas_link(&a).0, "Show", "a renamed profile still follows");
@@ -2178,7 +2173,7 @@ fn a_slow_display_listing_does_not_hold_up_the_window() {
         }
         theirs.lock().unwrap().clone()
     }));
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     run(&mut a, &ctx, "video.canvas_from_display", json!({"display": "2"})).unwrap();
     slow.store(true, Ordering::Release);
     shown.lock().unwrap()[0] = screen("2", "Side", 3840, 2160);
@@ -2227,7 +2222,7 @@ fn display_sizes_are_checked() {
 fn window_command_errors_are_shown_translated_and_returned_in_english() {
     let mut a = app();
     a.set_language("de");
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let e = run(&mut a, &ctx, "dock.layout_apply", json!({"name": "Talk"})).unwrap_err();
     assert_eq!(e, "there is no dock layout named `Talk`");
     let Some((note, _)) = a.notices.back() else { panic!("no notice") };
@@ -2253,7 +2248,7 @@ fn window_command_errors_are_shown_translated_and_returned_in_english() {
 #[test]
 fn pause_or_resume_pauses_the_program_and_the_status_bar_shows_the_countdown() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     assert_eq!(a.item_state("pause.toggle").checked, Some(false));
     assert!(!a.item_state("pause.extend").enabled, "there is nothing to add time to");
     assert!(a.keymap.catalog().iter().any(|b| b.command == CommandRef::new("pause.toggle")), "Pause or Resume Program takes a shortcut");
@@ -2272,7 +2267,7 @@ fn pause_or_resume_pauses_the_program_and_the_status_bar_shows_the_countdown() {
 #[test]
 fn the_profile_is_not_switched_or_removed_while_the_program_is_paused() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     a.named(Named::NewProfile, "Second").unwrap();
     run(&mut a, &ctx, "pause.toggle", json!({})).unwrap();
     let e = run(&mut a, &ctx, "profile.switch", json!({"name": DEFAULT_NAME})).unwrap_err();
@@ -2333,7 +2328,7 @@ fn click_at(at: egui::Pos2) -> Vec<Event> {
 #[test]
 fn the_file_menu_pauses_and_resumes_the_program() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let items = file_items(&a);
     let pause = ("Pause Program".to_string(), CommandRef::new("pause.start"));
     let resume = ("Resume Program".to_string(), CommandRef::new("pause.stop"));
@@ -2354,7 +2349,7 @@ fn the_file_menu_pauses_and_resumes_the_program() {
 #[test]
 fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for _ in 0..2 {
         frame(&mut a, &ctx, vec![]);
     }
@@ -2382,7 +2377,7 @@ fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
 #[test]
 fn the_pause_menu_starts_a_countdown_and_opens_the_pause_screen_settings() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     for (_, cmd) in crate::output_bar::pause_menu().into_iter().filter(|(_, c)| c.id == "pause.start") {
         a.perform(&ctx, &cmd).unwrap();
         let want = cmd.params["countdown_s"].as_u64().unwrap_or(u64::MAX) * 1000;
@@ -2405,7 +2400,7 @@ fn the_pause_menu_starts_a_countdown_and_opens_the_pause_screen_settings() {
 #[test]
 fn a_cameras_microphone_is_added_once_found_and_the_window_runs_while_it_is_looked_for() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let (found, wait) = std::sync::mpsc::sync_channel::<Option<studiocraft_platform::audio::DeviceInfo>>(1);
     let wait = std::sync::Mutex::new(wait);
     let asked = Arc::new(std::sync::Mutex::new(None));
@@ -2469,7 +2464,7 @@ fn a_cameras_microphone_is_added_once_found_and_the_window_runs_while_it_is_look
 #[test]
 fn a_cameras_microphone_added_to_another_scene_keeps_the_selection() {
     let mut a = app();
-    let ctx = egui::Context::default();
+    let ctx = crate::testing::context();
     let (found, wait) = std::sync::mpsc::sync_channel::<Option<studiocraft_platform::audio::DeviceInfo>>(1);
     let wait = std::sync::Mutex::new(wait);
     a.find_camera_mic = Arc::new(move |_: &str| wait.lock().unwrap().recv().ok().flatten());

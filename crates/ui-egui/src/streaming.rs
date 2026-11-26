@@ -486,7 +486,7 @@ fn row(
         if ui.checkbox(&mut on, RichText::new(title).strong()).on_hover_text(tl!("Send to this destination when the stream starts")).changed() {
             acts.push(Act::run("stream.destination_set", json!({"id": d.id, "enabled": on})));
         }
-        ui.with_layout(craft_ui::direction::trailing(ui), |ui| {
+        ui.with_layout(crate::flow::trailing(ui), |ui| {
             let editing = panel.editing.as_ref().is_some_and(|e| e.id == d.id);
             let can_remove = !(view.running && live.is_some_and(sending));
             let remove = ui.add_enabled(can_remove, egui::Button::new(tl!("Remove")));
@@ -626,16 +626,18 @@ fn ingest_choice(ui: &mut Ui, e: &mut Edit, svc: &'static Service, state: Option
             let current = e.server.trim();
             let chosen = ingest_choices(svc, list).find(|(_, server)| *server == current).map(|(name, _)| name.to_string());
             let typed = if current.is_empty() { tl!("Choose a server") } else { tl!("Typed server") };
-            let shown = chosen.unwrap_or_else(|| typed.to_string());
-            let mut pick = None;
-            craft_ui::ComboBox::from_id_salt("destination-ingest").selected_text(shown).width(260.0).show_ui(ui, |ui| {
-                for (name, server) in ingest_choices(svc, list) {
-                    if ui.selectable_label(server == current, name).on_hover_text(server).clicked() {
-                        pick = Some(server.to_string());
-                    }
-                }
-            });
-            if let Some(server) = pick {
+            let mut choices: Vec<_> = ingest_choices(svc, list).map(|(name, server)| crate::pick::Choice::new(server.to_string(), name)).collect();
+            if chosen.is_none() {
+                // A typed or empty server is not on the list: it shows as such and cannot be picked.
+                choices.insert(0, crate::pick::Choice::new(current.to_string(), typed).enabled(false));
+            }
+            let current = current.to_string();
+            let picked = crate::pick::select(ui, "destination-ingest", tl!("Ingest server"), &current, choices, Some(260.0));
+            // The address of the server picked, as the rows' names do not show it.
+            if !current.is_empty() {
+                picked.response.on_hover_text(current);
+            }
+            if let Some(server) = picked.value {
                 e.server = server;
             }
         }
@@ -675,16 +677,15 @@ fn details(ui: &mut Ui, e: &mut Edit, view: &View, logos: &mut Logos, acts: &mut
         details_logo(ui, e, logos, acts);
         egui::Grid::new("destination-details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tl!("Service"));
-            craft_ui::ComboBox::from_id_salt("destination-service").selected_text(service_name(&e.service)).width(260.0).show_ui(ui, |ui| {
-                if ui.selectable_label(e.service.is_empty(), tl!("Custom server")).clicked() && !e.service.is_empty() {
-                    e.set_service("");
-                }
-                for svc in SERVICES {
-                    if ui.selectable_label(e.service == svc.id, svc.name).clicked() && e.service != svc.id {
-                        e.set_service(svc.id);
-                    }
-                }
-            });
+            let mut choices = vec![crate::pick::Choice::new(String::new(), tl!("Custom server"))];
+            choices.extend(SERVICES.iter().map(|svc| crate::pick::Choice::new(svc.id.to_string(), svc.name)));
+            if !e.service.is_empty() && services::service(&e.service).is_none() {
+                // A service this build does not know shows by its name and cannot be picked again.
+                choices.push(crate::pick::Choice::new(e.service.clone(), service_name(&e.service)).enabled(false));
+            }
+            if let Some(id) = crate::pick::select(ui, "destination-service", tl!("Service"), &e.service, choices, Some(260.0)).value {
+                e.set_service(&id);
+            }
             ui.end_row();
             ui.label(tl!("Name"));
             let preset = services::service(&e.service);
@@ -726,11 +727,8 @@ fn details(ui: &mut Ui, e: &mut Edit, view: &View, logos: &mut Logos, acts: &mut
                 ui.end_row();
             }
             ui.label(tl!("Stream key"));
-            craft_ui::ComboBox::from_id_salt("key-choice").selected_text(tl!(e.key.label())).show_ui(ui, |ui| {
-                for c in KeyChoice::ALL {
-                    ui.selectable_value(&mut e.key, c, tl!(c.label()));
-                }
-            });
+            let choices = KeyChoice::ALL.into_iter().map(|c| crate::pick::Choice::new(c, tl!(c.label()))).collect();
+            crate::pick::select_into(ui, "key-choice", tl!("Stream key"), &mut e.key, choices, None);
             ui.end_row();
             if e.key == KeyChoice::Held {
                 ui.label(tl!("Session key name"));

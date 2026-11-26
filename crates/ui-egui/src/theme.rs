@@ -1,10 +1,11 @@
 //! The window's look: the palettes, sizes and type scale of [`crate::kit::tokens`] applied to
-//! egui's dark and light styles, the menu bar's style, and the keyboard focus ring.
+//! egui's dark and light styles for the parts StudioCraft draws itself, and the keyboard focus ring
+//! around them. Framework components (menus, pickers, buttons, dialogs) take their look from the
+//! theme tokens of the runtime's root environment instead ([`root_env`]).
 //!
 //! The window follows the system's light or dark setting; each one gets its own palette.
 
-use craft_menu::BarStyle;
-use craft_ui::theme::WidgetPalette;
+use craft_ui::runtime::env::{Direction, RootEnv};
 use egui::{Color32, CornerRadius, Event, FontId, Id, Key, Margin, Rect, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme};
 
 use crate::kit::tokens::{Palette, Sizes, TypeScale};
@@ -19,9 +20,11 @@ pub const TIMER: &str = "Timer";
 /// How long hover and open animations take, in seconds.
 pub const ANIMATION_TIME: f32 = 0.12;
 
-/// Shown before a checked menu item and the selected radio item.
-pub const CHECK_MARK: &str = "\u{2713}";
-pub const RADIO_MARK: &str = "\u{25cf}";
+/// The runtime's root environment for a window in `direction`: the suite's theme in the system's
+/// light or dark mode, laid out in the interface language's direction.
+pub fn root_env(direction: Direction) -> RootEnv {
+    RootEnv::new().direction(direction)
+}
 
 fn sizes_id() -> Id {
     Id::unique("studiocraft-theme-sizes")
@@ -61,8 +64,19 @@ pub fn sizes(ctx: &egui::Context) -> Sizes {
 pub fn apply(style: &mut Style, p: &Palette, s: &Sizes, t: &TypeScale) {
     let v = &mut style.visuals;
     v.dark_mode = p.dark;
-    WidgetPalette { noninteractive: p.surface, inactive: p.control, hovered: p.control_hover, active: p.control_active, open: p.control_active }
-        .apply_to(&mut v.widgets, CornerRadius::same(s.radius_control), Stroke::new(1.0, p.text));
+    let w = &mut v.widgets;
+    for (widget, fill) in [
+        (&mut w.noninteractive, p.surface),
+        (&mut w.inactive, p.control),
+        (&mut w.hovered, p.control_hover),
+        (&mut w.active, p.control_active),
+        (&mut w.open, p.control_active),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.corner_radius = CornerRadius::same(s.radius_control);
+        widget.fg_stroke = Stroke::new(1.0, p.text);
+    }
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_muted);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -100,19 +114,13 @@ pub fn apply(style: &mut Style, p: &Palette, s: &Sizes, t: &TypeScale) {
     ts.insert(TextStyle::Body, FontId::proportional(t.body));
     ts.insert(TextStyle::Button, FontId::proportional(t.button));
     ts.insert(TextStyle::Small, FontId::proportional(t.small));
-    ts.insert(TextStyle::Heading, FontId::new(t.heading, crate::fonts::semibold()));
+    ts.insert(TextStyle::Heading, FontId::new(t.heading, crate::fonts::semibold().family()));
     ts.insert(TextStyle::Monospace, FontId::monospace(t.monospace));
     ts.insert(TextStyle::Name(LABEL.into()), FontId::proportional(t.label));
-    ts.insert(TextStyle::Name(TITLE.into()), FontId::new(t.title, crate::fonts::semibold()));
+    ts.insert(TextStyle::Name(TITLE.into()), FontId::new(t.title, crate::fonts::semibold().family()));
     ts.insert(TextStyle::Name(TIMER.into()), FontId::monospace(t.timer));
 
     style.animation_time = ANIMATION_TIME;
-}
-
-/// The menu bar's style for `style`: menus at least `sizes.menu_min_width` wide and growing
-/// with their content, and the check and radio marks.
-pub fn bar_style(style: &Style, sizes: &Sizes) -> BarStyle {
-    BarStyle { menu_width: sizes.menu_min_width, check_mark: CHECK_MARK.to_owned(), radio_mark: RADIO_MARK.to_owned(), ..BarStyle::from_style(style) }
 }
 
 /// Whether the focus ring shows after `events`, given whether it showed before: a key that
@@ -186,8 +194,8 @@ mod tests {
             assert_eq!(s.text_styles[&TextStyle::Button].size, 12.0);
             assert_eq!(s.text_styles[&TextStyle::Small].size, 11.0);
             assert_eq!(s.text_styles[&TextStyle::Heading].size, 13.0);
-            assert_eq!(s.text_styles[&TextStyle::Heading].family, crate::fonts::semibold());
-            assert_eq!(s.text_styles[&TextStyle::Name(TITLE.into())].family, crate::fonts::semibold());
+            assert_eq!(s.text_styles[&TextStyle::Heading].family, crate::fonts::semibold().family());
+            assert_eq!(s.text_styles[&TextStyle::Name(TITLE.into())].family, crate::fonts::semibold().family());
             assert_eq!(s.text_styles[&TextStyle::Name(TIMER.into())].family, egui::FontFamily::Monospace);
             assert_eq!(s.animation_time, ANIMATION_TIME);
             assert_eq!(s.visuals.dark_mode, p.dark);
@@ -210,13 +218,9 @@ mod tests {
     }
 
     #[test]
-    fn menus_are_at_least_160_wide_with_the_marks() {
-        let ctx = installed();
-        let bar = bar_style(&ctx.style_of(Theme::Dark), &Sizes::COMPACT);
-        assert_eq!(bar.menu_width, 160.0);
-        assert_eq!(bar.check_mark, CHECK_MARK);
-        assert_eq!(bar.radio_mark, RADIO_MARK);
-        assert_eq!(bar.title_padding, vec2(8.0, 4.0));
+    fn the_root_env_follows_the_interface_direction() {
+        assert_eq!(root_env(Direction::Rtl).direction, Direction::Rtl);
+        assert_eq!(root_env(Direction::Ltr).direction, Direction::Ltr);
     }
 
     fn screen() -> RawInput {

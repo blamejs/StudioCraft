@@ -79,9 +79,10 @@ pub fn set_lang(lang: Lang) {
     CURRENT.set(lang);
 }
 
-/// The interface direction of this thread's language: right to left for Arabic and Hebrew.
-pub fn direction() -> craft_ui::direction::Direction {
-    if I18N.rtl(lang()) { craft_ui::direction::Direction::Rtl } else { craft_ui::direction::Direction::Ltr }
+/// The interface direction of this thread's language: right to left for Arabic and Hebrew. The
+/// window hands it to the runtime's root environment each frame, and components read it there.
+pub fn direction() -> craft_i18n::Direction {
+    if I18N.rtl(lang()) { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr }
 }
 
 /// The language a Language setting stands for: `auto`, or a code that is not offered, follows the

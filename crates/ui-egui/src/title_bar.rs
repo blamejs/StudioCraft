@@ -17,22 +17,25 @@ const EDGE: f32 = 5.0;
 /// How far along each edge a corner reaches.
 const CORNER: f32 = 12.0;
 
-/// What a window button asks of the window.
-pub fn command(button: Button, maximized: bool) -> ViewportCommand {
+/// What a window button asks of the window; `None` for a button this build does not know.
+pub fn command(button: Button, maximized: bool) -> Option<ViewportCommand> {
     match button {
-        Button::Minimize => ViewportCommand::Minimized(true),
-        Button::Maximize => ViewportCommand::Maximized(!maximized),
-        Button::Close => ViewportCommand::Close,
+        Button::Minimize => Some(ViewportCommand::Minimized(true)),
+        Button::Maximize => Some(ViewportCommand::Maximized(!maximized)),
+        Button::Close => Some(ViewportCommand::Close),
+        _ => None,
     }
 }
 
-/// The icon and the accessible name of a window button.
-fn face(button: Button, maximized: bool) -> (Icon, String) {
+/// The icon and the accessible name of a window button; `None` for a button this build does not
+/// know, which is then not drawn.
+fn face(button: Button, maximized: bool) -> Option<(Icon, String)> {
     match button {
-        Button::Minimize => (Icon::Minimize, tl!("Minimize").to_string()),
-        Button::Maximize if maximized => (Icon::Restore, tl!("Restore").to_string()),
-        Button::Maximize => (Icon::Maximize, tl!("Maximize").to_string()),
-        Button::Close => (Icon::Close, tl!("Close").to_string()),
+        Button::Minimize => Some((Icon::Minimize, tl!("Minimize").to_string())),
+        Button::Maximize if maximized => Some((Icon::Restore, tl!("Restore").to_string())),
+        Button::Maximize => Some((Icon::Maximize, tl!("Maximize").to_string())),
+        Button::Close => Some((Icon::Close, tl!("Close").to_string())),
+        _ => None,
     }
 }
 
@@ -41,11 +44,26 @@ fn face(button: Button, maximized: bool) -> (Icon, String) {
 fn buttons(ui: &mut Ui, buttons: &[Button]) {
     let maximized = ui.input(|i| i.viewport().maximized).unwrap_or(false);
     for b in buttons {
-        let (icon, name) = face(*b, maximized);
-        if icons::sized(ui, icon, &name, true, BUTTON, Color32::TRANSPARENT) {
-            ui.ctx().send_viewport_cmd(command(*b, maximized));
+        let Some((icon, name)) = face(*b, maximized) else { continue };
+        if icons::sized(ui, icon, &name, true, BUTTON, Color32::TRANSPARENT)
+            && let Some(c) = command(*b, maximized)
+        {
+            ui.ctx().send_viewport_cmd(c);
         }
     }
+}
+
+/// The empty part of the strip: a drag there moves the window, and a double click maximizes it
+/// or restores it. Drawn first, so the menus and buttons over it take their own clicks.
+fn empty_area(ui: &mut Ui, rect: Rect) -> egui::Response {
+    let response = ui.interact(rect, Id::unique("title-bar-empty-area"), Sense::click_and_drag());
+    if response.double_clicked() {
+        let maximized = ui.input(|i| i.viewport().maximized).unwrap_or(false);
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    response
 }
 
 /// The width a row of `count` window buttons takes with `spacing` between them.
@@ -57,7 +75,7 @@ fn width(count: usize, spacing: f32) -> f32 {
 /// (`menus` gets the width they may take), then the buttons on the right. The empty part of the
 /// strip moves and maximizes the window. Everything is centered in the strip's height.
 pub fn strip<R>(ui: &mut Ui, layout: &Layout, menus: impl FnOnce(&mut Ui, f32) -> R) -> R {
-    craft_window::title_bar::empty_area(ui, ui.max_rect());
+    empty_area(ui, ui.max_rect());
     ui.allocate_ui_with_layout(ui.available_size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         buttons(ui, &layout.left);
         let spacing = ui.spacing().item_spacing.x;
@@ -114,12 +132,12 @@ mod tests {
 
     #[test]
     fn each_window_button_sends_its_command() {
-        assert_eq!(command(Button::Minimize, false), ViewportCommand::Minimized(true));
-        assert_eq!(command(Button::Maximize, false), ViewportCommand::Maximized(true));
-        assert_eq!(command(Button::Maximize, true), ViewportCommand::Maximized(false));
-        assert_eq!(command(Button::Close, false), ViewportCommand::Close);
-        assert_eq!(face(Button::Maximize, false).0, Icon::Maximize);
-        assert_eq!(face(Button::Maximize, true).0, Icon::Restore);
+        assert_eq!(command(Button::Minimize, false), Some(ViewportCommand::Minimized(true)));
+        assert_eq!(command(Button::Maximize, false), Some(ViewportCommand::Maximized(true)));
+        assert_eq!(command(Button::Maximize, true), Some(ViewportCommand::Maximized(false)));
+        assert_eq!(command(Button::Close, false), Some(ViewportCommand::Close));
+        assert_eq!(face(Button::Maximize, false).map(|f| f.0), Some(Icon::Maximize));
+        assert_eq!(face(Button::Maximize, true).map(|f| f.0), Some(Icon::Restore));
     }
 
     #[test]
@@ -151,7 +169,7 @@ mod tests {
 
     #[test]
     fn the_strip_puts_the_buttons_where_the_layout_says() {
-        let ctx = egui::Context::default();
+        let ctx = crate::testing::context();
         let left = Layout { left: vec![Button::Close], right: vec![Button::Minimize, Button::Maximize] };
         let (mut room, mut spacing) = (0.0, 0.0);
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 30.0))), ..Default::default() };

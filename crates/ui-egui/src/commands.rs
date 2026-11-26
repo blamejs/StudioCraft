@@ -4,8 +4,9 @@
 //! window's (`view.stats`, `profile.switch`, …). Menus, shortcuts and the control channel all name
 //! a command by id with JSON parameters.
 
-use craft_keymap::{Bindable, Binding, CommandRef, Keymap, Overrides, Platform, Scope, Scopes};
+use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Overrides, Platform, Scope, Scopes};
 use craft_menu::{Item, ItemRole, Menu, MenuBar, MenuRole, Node};
+use craft_ui::runtime::commands::AppCatalog;
 use serde_json::json;
 
 /// Help › Community: (command id, link key in `studiocraft_engine::links`, label).
@@ -150,12 +151,12 @@ pub fn ui_undoable(id: &str) -> bool {
     )
 }
 
-fn bindable(cmd: CommandRef, label: &str, defaults: &[&str]) -> Bindable {
-    defaults.iter().filter_map(|d| Binding::parse(d).ok()).fold(Bindable::new(cmd, label, Scope::app()), Bindable::with_default)
+fn bindable(cmd: CommandRef, label: &str, defaults: &[&str]) -> CommandDef {
+    defaults.iter().filter_map(|d| Binding::parse(d).ok()).fold(CommandDef::new(cmd, label, Scope::app()), CommandDef::with_default)
 }
 
 /// Every command a shortcut can be given, with the default shortcuts.
-pub fn catalog() -> Vec<Bindable> {
+pub fn catalog() -> Vec<CommandDef> {
     let c = CommandRef::new;
     let mut list = vec![
         bindable(c("edit.undo"), "Undo", &["Cmd+Z"]),
@@ -204,6 +205,12 @@ pub fn catalog() -> Vec<Bindable> {
 
 pub fn keymap(overrides: Overrides) -> Keymap {
     Keymap::new(catalog(), Scopes::new(), Platform::current()).with_overrides(overrides)
+}
+
+/// The catalog as the runtime's key stage reads it: its chords fire the commands into the frame's
+/// output, where the window runs them. `generation` changes when the catalog's rows do.
+pub fn app_catalog(generation: u64) -> Result<AppCatalog, String> {
+    AppCatalog::new(catalog(), generation).map_err(|e| e.to_string())
 }
 
 /// What the menus show for the current state.
@@ -372,10 +379,8 @@ pub fn menu_bar(s: &MenuState) -> MenuBar {
         ],
     )
     .role(MenuRole::Help);
-    let mut bar = MenuBar {
-        menus: vec![file, edit, view, docks, Menu::new(title("Profile"), profile), Menu::new(title("Scene Collection"), collection), tools, help],
-        ..MenuBar::default()
-    };
+    let mut bar =
+        MenuBar::new(vec![file, edit, view, docks, Menu::new(title("Profile"), profile), Menu::new(title("Scene Collection"), collection), tools, help]);
     bar.tag_item(&CommandRef::new("app.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("app.settings"), ItemRole::Settings);
     bar.tag_item(&CommandRef::new("app.exit"), ItemRole::Quit);
@@ -402,6 +407,12 @@ mod tests {
         let scene3 = km.bindings(&CommandRef::with_params("scene.select_index", json!({"index": 3})));
         assert_eq!(scene3.len(), 1);
         assert!(km.problems().is_empty(), "{:?}", km.problems());
+    }
+
+    #[test]
+    fn the_runtime_takes_the_whole_catalog() {
+        let catalog = app_catalog(7).unwrap();
+        assert_eq!(catalog.generation(), 7);
     }
 
     #[test]

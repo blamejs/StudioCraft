@@ -129,17 +129,14 @@ fn form_locked(ui: &mut Ui, id: egui::Id, schema: &SettingsSchema, settings: &mu
                     r
                 }
                 FieldKind::Choice { options } => {
-                    let selected = choice_text(key, &current, options);
-                    let mut picked: Option<Value> = None;
-                    craft_ui::ComboBox::from_id_salt((id, key)).selected_text(selected).width(280.0).show_ui(ui, |ui| {
-                        for o in options {
-                            if ui.selectable_label(o.value == current, tl!(&o.label)).clicked() {
-                                picked = Some(o.value.clone());
-                            }
-                        }
-                    });
-                    match picked {
-                        Some(v) if v != current => {
+                    let mut choices: Vec<_> = options.iter().map(|o| crate::pick::Choice::new(o.value.clone(), tl!(&o.label))).collect();
+                    if !options.iter().any(|o| o.value == current) {
+                        // A value the options do not list shows as itself and cannot be picked again.
+                        choices.push(crate::pick::Choice::new(current.clone(), choice_text(key, &current, options)).enabled(false));
+                    }
+                    let name = tl!(&field.label);
+                    match crate::pick::select(ui, (id, key), name, &current, choices, Some(280.0)).value {
+                        Some(v) => {
                             settings.set(key, v);
                             true
                         }
@@ -580,11 +577,8 @@ fn audio_form(ui: &mut Ui, source: SourceId, state: &AudioState, latency_frames:
         ui.end_row();
         ui.label(tl!("Monitoring")).on_hover_text(tl!("Plays this source on the monitoring device chosen in Settings › Audio"));
         let mut mode = state.monitor;
-        craft_ui::ComboBox::from_id_salt(("props-monitor", source.0)).selected_text(monitor_label(mode)).width(200.0).show_ui(ui, |ui| {
-            for m in MonitorMode::ALL {
-                ui.selectable_value(&mut mode, m, monitor_label(m));
-            }
-        });
+        let choices = MonitorMode::ALL.into_iter().map(|m| crate::pick::Choice::new(m, monitor_label(m))).collect();
+        crate::pick::select_into(ui, ("props-monitor", source.0), tl!("Monitoring"), &mut mode, choices, Some(200.0));
         if mode != state.monitor {
             actions.push(("source.monitor", json!({"source": source, "mode": mode.id()})));
         }
