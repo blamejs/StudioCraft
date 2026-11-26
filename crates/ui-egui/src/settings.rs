@@ -837,7 +837,8 @@ impl SettingsWindow {
             if !choices.is_empty() {
                 ui.label(tl!("Match display"));
                 let picked = &mut self.canvas_display;
-                let current = choices.iter().position(|(_, (w, h), _)| v.base_width == *w && v.base_height == *h);
+                let sized: Vec<_> = choices.iter().map(|(_, size, display)| (*size, *display)).collect();
+                let current = matched_row(&sized, (v.base_width, v.base_height), picked);
                 let mut rows = vec![Choice::new(None, tl!("Choose a display")).enabled(false)];
                 rows.extend(choices.iter().enumerate().map(|(i, (name, (w, h), _))| {
                     let fits = crate::canvas_for((*w, *h)).is_ok();
@@ -1091,9 +1092,48 @@ fn listed_encoders<'a>(registry: &'a Registry, offered: &[String], streaming: bo
         .collect()
 }
 
+/// The row of Match display that shows as picked: the row whose size is the canvas'. Where several
+/// rows have that size, the row of the display picked in this window, and none (so any row can be
+/// picked) when no display was picked.
+fn matched_row(
+    rows: &[((u32, u32), Option<&studiocraft_platform::display::DisplayInfo>)],
+    canvas: (u32, u32),
+    picked: &Option<Option<studiocraft_platform::display::DisplayInfo>>,
+) -> Option<usize> {
+    let mut same = rows.iter().enumerate().filter(|(_, (size, _))| *size == canvas).map(|(i, _)| i);
+    let first = same.next()?;
+    if same.next().is_none() {
+        return Some(first);
+    }
+    let want = picked.as_ref()?;
+    rows.iter().enumerate().filter(|(_, (size, _))| *size == canvas).map(|(i, (_, d))| (i, d)).find_map(|(i, d)| {
+        let same_display = match (want, d) {
+            (Some(w), Some(d)) => w.id == d.id,
+            (None, None) => true,
+            _ => false,
+        };
+        same_display.then_some(i)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn display(id: &str) -> studiocraft_platform::display::DisplayInfo {
+        studiocraft_platform::display::DisplayInfo { id: id.into(), name: id.into(), width: 1920, height: 1080, primary: false }
+    }
+
+    #[test]
+    fn match_display_tells_displays_of_one_size_apart() {
+        let (a, b) = (display("a"), display("b"));
+        let rows = [((1920, 1080), Some(&a)), ((1920, 1080), Some(&b)), ((2560, 1440), None)];
+        assert_eq!(matched_row(&rows, (2560, 1440), &None), Some(2), "one row of the size is the match");
+        assert_eq!(matched_row(&rows, (1920, 1080), &None), None, "two rows of the size and none picked: every row can be picked");
+        assert_eq!(matched_row(&rows, (1920, 1080), &Some(Some(b.clone()))), Some(1));
+        assert_eq!(matched_row(&rows, (1920, 1080), &Some(Some(a.clone()))), Some(0), "the row of the display picked");
+        assert_eq!(matched_row(&rows, (800, 600), &None), None);
+    }
 
     #[test]
     fn recordings_list_every_encoder_and_streams_the_built_in_ones() {

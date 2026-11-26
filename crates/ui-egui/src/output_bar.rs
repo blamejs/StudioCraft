@@ -9,7 +9,8 @@
 
 use craft_keymap::CommandRef;
 use craft_menu::{MenuBar, MenuBarUi};
-use craft_ui::contract::Tracked;
+use craft_ui::contract::{Entry, Tracked, Trigger};
+use craft_ui::menu::Menu;
 use egui::{Rect, TextStyle, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use studiocraft_model::SettingsSchema;
@@ -473,13 +474,15 @@ impl StudioApp {
                 }
                 let r = arrow.show(ui).on_hover_text(arrow_name);
                 parts.push(("pause_menu", r.rect));
-                egui::Popup::menu(&r).align(direction::below(ui)).show(|ui| {
-                    for (label, cmd) in pause_menu() {
-                        if ui.button(i18n::command_label(&cmd.id, label)).clicked() {
-                            acts.push(Act::Run(cmd));
-                        }
-                    }
-                });
+                let mut items = pause_menu();
+                let entries: Vec<Entry<usize>> =
+                    items.iter().enumerate().map(|(i, (label, cmd))| Entry::new(i, i18n::command_label(&cmd.id, label).to_owned())).collect();
+                let picked = Menu::new(arrow_name).opened_by(&r, Trigger::Click).pick(ui, &entries).picked;
+                if let Some(i) = picked
+                    && i < items.len()
+                {
+                    acts.push(Act::Run(items.swap_remove(i).1));
+                }
             }
         });
         self.output_bar.fit = Some(fit);

@@ -1679,6 +1679,13 @@ impl StudioApp {
         self.modal() || self.settings.is_some()
     }
 
+    /// Whether a command fired from `source` waits: a shortcut while a prompt or Settings holds
+    /// the window, any other source while a prompt does. The state is the one when the command
+    /// runs, so a pick fired in the frame that opened a prompt does not run against it.
+    fn fire_held(&self, source: FireSource) -> bool {
+        if source == FireSource::Key { self.shortcuts_held() } else { self.modal() }
+    }
+
     /// Lays out the menu bar for this frame, and moves the tracked bar only when a row changed.
     fn refresh_menu_bar(&mut self) {
         let laid = self.laid_menu();
@@ -1703,7 +1710,7 @@ impl StudioApp {
     pub fn frame_input(&mut self, ctx: &egui::Context, out: FrameOutput) -> FrameInput {
         for fired in &out.fired {
             // A held key's release ends nothing here: every command runs on its press and repeats.
-            let held = fired.source == FireSource::Key && self.shortcuts_held();
+            let held = self.fire_held(fired.source);
             if fired.phase != FirePhase::Release && !held {
                 let _ = self.perform(ctx, &fired.command);
             }

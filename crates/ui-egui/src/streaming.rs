@@ -626,13 +626,14 @@ fn ingest_choice(ui: &mut Ui, e: &mut Edit, svc: &'static Service, state: Option
             let current = e.server.trim();
             let chosen = ingest_choices(svc, list).find(|(_, server)| *server == current).map(|(name, _)| name.to_string());
             let typed = if current.is_empty() { tl!("Choose a server") } else { tl!("Typed server") };
-            let mut choices: Vec<_> = ingest_choices(svc, list).map(|(name, server)| crate::pick::Choice::new(server.to_string(), name)).collect();
+            let mut choices: Vec<_> =
+                ingest_choices(svc, list).map(|(name, server)| crate::pick::Choice::new(server.to_string(), name).hint(server)).collect();
             if chosen.is_none() {
                 // A typed or empty server is not on the list: it shows as such and cannot be picked.
                 choices.insert(0, crate::pick::Choice::new(current.to_string(), typed).enabled(false));
             }
             let current = current.to_string();
-            // The address of the server picked, as the rows' names do not show it.
+            // Each row shows its address on hover, and the closed select shows the address of the server picked.
             let tip = (!current.is_empty()).then(|| current.clone());
             let picked = crate::pick::select_tip(ui, "destination-ingest", tl!("Ingest server"), &current, choices, Some(260.0), tip);
             if let Some(server) = picked.value {

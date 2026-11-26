@@ -830,7 +830,7 @@ frame.
 
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
-content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
+content, with the craft UI framework's minimum popup width. A focus ring marks the focused widget after Tab, an arrow
 key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
 and the focus ring have at least 3:1.
 

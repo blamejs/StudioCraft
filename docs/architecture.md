@@ -540,7 +540,7 @@ fonts and title bar. The following table lists the code for each part.
 | Dark and light palettes, compact and comfortable size sets, type scale | `ui-egui/src/kit/tokens.rs` |
 | Applying the palettes to egui's dark and light styles at start, the menu bar's style, the focus ring | `ui-egui/src/theme.rs` |
 | Segmented control, Record and Go Live buttons with their timers, dock header | `segmented.rs`, `onair.rs` and `panel_header.rs` under `ui-egui/src/kit/`, which depend only on egui, `craft-ui` and `craft-menu` |
-| Menu row and output controls | `ui-egui/src/output_bar.rs`, with `craft-ui`'s `fit_toolbar` choosing what moves when the row is narrow |
+| Menu row and output controls | `ui-egui/src/output_bar.rs`: its `fit` function shares the row between the menu titles and the output controls, and the menu bar folds the titles that do not fit into its overflow menu |
 | Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header |
 | Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `ResizeHandle`s from `ui-egui/src/resize.rs` |
 | Resize handle | `ui-egui/src/resize.rs`: a focusable divider with pointer, arrow-key and accessibility resizing that reports a movement for the caller to apply |

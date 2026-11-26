@@ -181,4 +181,51 @@ mod tests {
         assert!(room > 0.0 && room < 600.0 - BUTTON.x - width(2, spacing) + 1.0, "{room}");
         assert_eq!(width(0, spacing), 0.0);
     }
+
+    /// The viewport commands the empty part of a 600 by 30 strip sends over `frames`, each a time
+    /// and the pointer events of one frame.
+    fn empty_strip_commands(frames: Vec<(f64, Vec<egui::Event>)>) -> Vec<ViewportCommand> {
+        let ctx = crate::testing::context();
+        let layout = Layout { left: Vec::new(), right: vec![Button::Close] };
+        let mut sent = Vec::new();
+        for (time, events) in frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 30.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| strip(ui, &layout, |_, _| ()));
+            out.textures_delta.clear();
+            sent.extend(out.viewport_output.values().flat_map(|v| v.commands.iter().cloned()));
+        }
+        sent
+    }
+
+    fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn a_double_click_on_the_empty_strip_maximizes_and_a_drag_moves_the_window() {
+        let at = pos2(300.0, 15.0);
+        let idle = |t: f64| (t, Vec::new());
+        let down = |t: f64| (t, vec![press(at, true)]);
+        let up = |t: f64| (t, vec![press(at, false)]);
+        let hover = (0.0, vec![egui::Event::PointerMoved(at)]);
+        let single = empty_strip_commands(vec![hover.clone(), idle(0.02), down(0.04), up(0.06), idle(0.08)]);
+        let double = empty_strip_commands(vec![hover.clone(), idle(0.02), down(0.04), up(0.06), idle(0.08), down(0.1), up(0.12), idle(0.14)]);
+        let drag = empty_strip_commands(vec![
+            hover,
+            idle(0.02),
+            down(0.04),
+            (0.06, vec![egui::Event::PointerMoved(pos2(340.0, 15.0))]),
+            (0.08, vec![egui::Event::PointerMoved(pos2(380.0, 15.0))]),
+            idle(0.1),
+        ]);
+        let report = format!("single {single:?}, double {double:?}, drag {drag:?}");
+        assert!(double.contains(&ViewportCommand::Maximized(true)), "a double click maximizes: {report}");
+        assert!(!single.contains(&ViewportCommand::Maximized(true)), "one click does not: {report}");
+        assert!(drag.contains(&ViewportCommand::StartDrag), "a drag moves the window: {report}");
+    }
 }

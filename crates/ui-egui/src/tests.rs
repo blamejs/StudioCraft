@@ -1658,6 +1658,39 @@ fn arabic_and_hebrew_run_the_window_right_to_left() {
     assert!(!ctx.global_style().right_to_left);
 }
 
+#[test]
+fn the_output_bar_mirrors_right_to_left() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = crate::testing::context();
+    frame(&mut a, &ctx, vec![]);
+    let part = |a: &StudioApp, name: &str| bar_parts(a, &ctx).into_iter().find(|(n, _)| n == name).map(|(_, r)| r);
+    let (Some(menus), Some(mode)) = (part(&a, "menus"), part(&a, "mode")) else { panic!("no menus or mode part") };
+    assert!(mode[0] >= menus[2], "left to right: the output controls follow the menus: {menus:?} {mode:?}");
+    for code in ["ar", "he"] {
+        a.set_language(code);
+        frame(&mut a, &ctx, vec![]);
+        frame(&mut a, &ctx, vec![]);
+        let (Some(rtl_menus), Some(rtl_mode)) = (part(&a, "menus"), part(&a, "mode")) else { panic!("{code}: no menus or mode part") };
+        assert!(rtl_mode[2] <= rtl_menus[0], "{code}: the output controls stand at the left of the menus: {rtl_menus:?} {rtl_mode:?}");
+        assert!(rtl_mode[0] < mode[0], "{code}: the mode control moves to the left: {mode:?} {rtl_mode:?}");
+    }
+}
+
+#[test]
+fn settings_open_right_to_left() {
+    let mut a = app();
+    a.set_language("ar");
+    let ctx = crate::testing::context();
+    frame(&mut a, &ctx, vec![]);
+    a.open_settings(crate::settings::Tab::General);
+    for _ in 0..3 {
+        frame(&mut a, &ctx, vec![]);
+    }
+    assert!(a.settings.is_some() && crate::flow::is_rtl_root(&ctx), "Settings stay open in a right-to-left window");
+    assert!(ctx.global_style().right_to_left);
+}
+
 /// A frame on a display of `points` at `ppp` pixels per point.
 fn frame_on_display(app: &mut StudioApp, ctx: &egui::Context, points: egui::Vec2, ppp: f32) {
     let info = egui::ViewportInfo { monitor_size: Some(points), native_pixels_per_point: Some(ppp), ..Default::default() };
@@ -2561,4 +2594,20 @@ fn settings_hold_shortcuts_but_not_the_menu() {
     a.settings = None;
     a.confirm_exit = true;
     assert!(a.modal() && a.shortcuts_held(), "a prompt holds both");
+}
+
+#[test]
+fn a_fired_command_waits_for_the_state_when_it_runs() {
+    use craft_ui::runtime::commands::FireSource;
+    let mut a = app();
+    for source in [FireSource::Key, FireSource::Menu, FireSource::Palette, FireSource::Pointer] {
+        assert!(!a.fire_held(source), "{source:?} runs with nothing open");
+    }
+    a.open_settings(crate::settings::Tab::General);
+    assert!(a.fire_held(FireSource::Key) && !a.fire_held(FireSource::Menu), "a menu pick runs while Settings is open");
+    a.settings = None;
+    a.confirm_exit = true;
+    for source in [FireSource::Key, FireSource::Menu, FireSource::Palette, FireSource::Pointer] {
+        assert!(a.fire_held(source), "{source:?} waits while a prompt is up");
+    }
 }

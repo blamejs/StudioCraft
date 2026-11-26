@@ -12,11 +12,19 @@ pub struct Choice<T> {
     pub enabled: bool,
     /// What the closed select shows while the option is the current one, in place of its label.
     pub closed: Option<String>,
+    /// The hover text of the option's row in the open list.
+    pub hint: Option<String>,
 }
 
 impl<T> Choice<T> {
     pub fn new(value: T, label: impl Into<String>) -> Choice<T> {
-        Choice { value, label: label.into(), enabled: true, closed: None }
+        Choice { value, label: label.into(), enabled: true, closed: None, hint: None }
+    }
+
+    /// The option's row shows `text` on hover in the open list.
+    pub fn hint(mut self, text: impl Into<String>) -> Choice<T> {
+        self.hint = Some(text.into());
+        self
     }
 
     /// The option is shown but cannot be picked.
@@ -48,6 +56,23 @@ where
     select_tip(ui, id, name, current, choices, width, None)
 }
 
+/// The select's entries for `choices`.
+fn entries<T>(choices: Vec<Choice<T>>) -> Vec<Entry<T>> {
+    choices
+        .into_iter()
+        .map(|c| {
+            let mut entry = Entry::new(c.value, c.label).enabled(c.enabled);
+            if let Some(text) = c.closed {
+                entry = entry.closed_label(text);
+            }
+            if let Some(text) = c.hint {
+                entry = entry.description(text);
+            }
+            entry
+        })
+        .collect()
+}
+
 /// [`select`] with a tooltip on the closed select.
 pub fn select_tip<T>(
     ui: &mut Ui,
@@ -61,16 +86,7 @@ pub fn select_tip<T>(
 where
     T: Clone + PartialEq + Send + Sync + 'static,
 {
-    let entries: Vec<Entry<T>> = choices
-        .into_iter()
-        .map(|c| {
-            let entry = Entry::new(c.value, c.label).enabled(c.enabled);
-            match c.closed {
-                Some(text) => entry.closed_label(text),
-                None => entry,
-            }
-        })
-        .collect();
+    let entries = entries(choices);
     let name = name.to_owned();
     let show = |ui: &mut Ui| {
         let select = Select::new(name, Bind::given(current.clone()), &entries).id_salt(id);
@@ -132,6 +148,14 @@ mod tests {
         assert_eq!((c[0].label.as_str(), c[0].enabled, c[0].closed.as_deref()), ("One", true, Some("1")));
         assert_eq!((c[1].enabled, c[1].closed.is_none()), (true, true));
         assert!(!c[2].enabled, "a disabled choice is shown and cannot be picked");
+    }
+
+    #[test]
+    fn a_choice_hint_is_the_hover_text_of_its_row() {
+        let rows = entries(vec![Choice::new(1u8, "One").hint("one.example:1935"), Choice::new(2, "Two")]);
+        let hint = |i: usize| rows[i].description_text().map(|l| format!("{l:?}"));
+        assert!(hint(0).is_some_and(|h| h.contains("one.example:1935")), "the row shows its hint");
+        assert_eq!(hint(1), None);
     }
 
     #[test]
