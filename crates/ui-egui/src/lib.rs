@@ -1725,7 +1725,7 @@ impl StudioApp {
         if let Some(catalog) = &self.catalog {
             commands = commands.catalog(catalog.clone());
         }
-        FrameInput::new(theme::root_env(i18n::direction())).commands(commands)
+        FrameInput::new(theme::root_env(i18n::direction())).commands(commands).host(i18n::host())
     }
 
     fn edit_items(&self) -> Vec<EditItem> {
@@ -2631,7 +2631,7 @@ impl StudioApp {
             }
         }
         self.fonts_for = Some(lang);
-        craft_ui::runtime::frame::set_input(ctx, FrameInput::new(theme::root_env(i18n::direction())));
+        craft_ui::runtime::frame::set_input(ctx, FrameInput::new(theme::root_env(i18n::direction())).host(i18n::host()));
     }
 
     /// Hands the craft UI runtime the input of the next frame, from the host's raw-input hook: the

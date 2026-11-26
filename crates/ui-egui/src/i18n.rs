@@ -12,9 +12,10 @@
 //!   keeps its English and is translated when shown.
 
 use std::borrow::Cow;
-use std::cell::Cell;
-use std::sync::LazyLock;
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, LazyLock};
 
+use craft_host::{AppInfo, Host};
 use craft_i18n::{I18n, Lang};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
@@ -56,17 +57,34 @@ pub fn languages() -> Vec<&'static str> {
 }
 
 /// The embedded catalogs.
-pub static I18N: LazyLock<I18n> = LazyLock::new(|| {
+pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let offered = languages();
     let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
     for p in problems {
         log::warn!("translation catalog: {p}");
     }
-    i18n
+    Arc::new(i18n)
 });
 
 thread_local! {
     static CURRENT: Cell<Lang> = const { Cell::new(Lang::EN) };
+    static HOST: RefCell<Option<(Lang, Arc<Host>)>> = const { RefCell::new(None) };
+}
+
+/// The framework host for this thread's interface language. Its catalogs give the framework's own
+/// dialogs (the update prompt and the update check) their words, and its app info gives them the
+/// app's name. The same host is returned until the language changes.
+pub fn host() -> Arc<Host> {
+    let now = lang();
+    HOST.with_borrow_mut(|cached| match cached {
+        Some((lang, host)) if *lang == now => Arc::clone(host),
+        _ => {
+            let app = AppInfo { id: crate::APP_ID, name: crate::APP_NAME, version: env!("CARGO_PKG_VERSION") };
+            let host = Arc::new(Host::builder(app).i18n(Arc::clone(&I18N)).lang(now).build());
+            *cached = Some((now, Arc::clone(&host)));
+            host
+        }
+    })
 }
 
 /// The interface language of this thread.

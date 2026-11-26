@@ -315,6 +315,29 @@ mod tests {
     }
 
     #[test]
+    fn the_result_dialog_reads_its_words_from_the_interface_language() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut a = app(Ok(None));
+        crate::i18n::set_lang(craft_i18n::Lang::PSEUDO);
+        let ctx = crate::testing::context();
+        a.perform(&ctx, &craft_keymap::CommandRef::new("app.check_updates")).unwrap();
+        settle(&mut a, &ctx);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let out = crate::testing::app_frame(&mut a, &ctx, egui::RawInput::default());
+            out.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut seen));
+        }
+        crate::i18n::set_lang(craft_i18n::Lang::EN);
+        assert!(seen.iter().any(|t| t.contains("newest version") && t.contains('\u{27e6}')), "the result text is not translated: {seen:?}");
+    }
+
+    #[test]
     fn a_failed_request_becomes_a_status_message() {
         for (fetched, why) in [
             (Err("connection refused".to_string()), "connection refused"),
