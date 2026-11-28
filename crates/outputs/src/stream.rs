@@ -2402,10 +2402,12 @@ impl Streaming {
         self.retire(&ended);
         // A thread of an ended encoder can outlive its stop deadline (a hardware encoder that
         // stalls while its session is destroyed), so each one stays counted until it has ended.
+        // Each is dropped on a thread of its own, so a status read does not wait for it.
         for group in ended {
             let workers = group.1.workers();
-            drop(group);
-            lock(&self.ending).push((None, workers));
+            // A thread that cannot start drops its closure, and so the encoder, here.
+            let t = std::thread::Builder::new().name("encoder end".into()).spawn(move || drop(group)).ok();
+            lock(&self.ending).push((t, workers));
         }
     }
 
