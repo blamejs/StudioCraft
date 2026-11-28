@@ -897,6 +897,23 @@ pub(crate) fn plane_formats_fit(luma: wgpu::TextureFormat, chroma: wgpu::Texture
     matches!(luma, F::R8Unorm | F::R8Snorm | F::R8Uint | F::R8Sint) && matches!(chroma, F::Rg8Unorm | F::Rg8Snorm | F::Rg8Uint | F::Rg8Sint)
 }
 
+/// Whether every texture in `textures` belongs to `device`. wgpu-hal does not report the device of a
+/// raw texture, so this asks wgpu: it records a transition of each texture to a copy source in an
+/// encoder of `device` that is never submitted, and wgpu reports a validation error for a texture of
+/// another device. Native wgpu reports the error before the scope's future is first polled.
+#[cfg(feature = "wgpu")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn textures_of(device: &wgpu::Device, textures: &[wgpu::Texture]) -> bool {
+    use std::task::{Context, Poll, Waker};
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut probe = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture device check") });
+    let transitions = textures.iter().map(|texture| wgpu::TextureTransition { texture, selector: None, state: wgpu::TextureUses::COPY_SRC });
+    probe.transition_resources(std::iter::empty(), transitions);
+    drop(probe.finish());
+    let mut error = std::pin::pin!(scope.pop());
+    matches!(error.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(None))
+}
+
 /// Whether `luma` and `chroma`, the size and format of each of a frame's planes, are planes
 /// [`Exporter::copy`] copies into a texture of a `width × height` ring: of the sizes
 /// [`planes_fit`] takes and the formats [`plane_formats_fit`] takes.

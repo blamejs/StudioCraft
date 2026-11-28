@@ -778,10 +778,10 @@ mod export {
         /// into image `slot`'s two planes. The planes must be in `TRANSFER_SRC_OPTIMAL`: the
         /// caller's last use of them, already recorded, is a copy from them. Planes of another
         /// size or of formats with another texel size are [`Fallback::ImportFailed`]. The planes are
-        /// textures of `device`, which must be the device the ring was opened on; another device is
-        /// [`Fallback::ImportFailed`].
+        /// textures of `device`, which must be the device the ring was opened on; another device, or
+        /// planes of another device, are [`Fallback::ImportFailed`].
         pub(crate) fn copy(&self, device: &wgpu::Device, planes: &[wgpu::Texture], slot: usize) -> Result<wgpu::CommandBuffer, Fallback> {
-            if !is_device(device, &self.device) {
+            if !is_device(device, &self.device) || !crate::export::textures_of(&self.wgpu_device, planes) {
                 return Err(Fallback::ImportFailed);
             }
             let dst = self.images.get(slot).ok_or(Fallback::ImportFailed)?.image;

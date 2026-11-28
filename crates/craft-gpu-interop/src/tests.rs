@@ -1499,6 +1499,35 @@ mod gpu {
     }
 
     #[test]
+    fn only_textures_of_the_device_pass_the_device_check() {
+        let _gpu = serial();
+        // Both devices come from one adapter: wgpu resolves a texture through its own instance.
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        desc.backend_options.noop = wgpu::NoopBackendOptions { enable: true, ..Default::default() };
+        let instance = wgpu::Instance::new(desc);
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        let open = || pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok();
+        let (Some((device, _queue)), Some((other, _other_queue))) = (open(), open()) else { return };
+        let plane = |device: &wgpu::Device| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let (own, foreign) = (plane(&device), plane(&other));
+        assert!(crate::export::textures_of(&device, std::slice::from_ref(&own)), "a texture of the device");
+        assert!(!crate::export::textures_of(&device, std::slice::from_ref(&foreign)), "a texture of another device");
+        assert!(!crate::export::textures_of(&device, &[own, foreign]), "one texture of another device among the planes");
+    }
+
+    #[test]
     fn the_copy_that_readies_the_planes_uses_their_own_formats() {
         let _gpu = serial();
         let Some((device, queue)) = device() else { return };
