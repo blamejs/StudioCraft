@@ -459,12 +459,13 @@ impl Handoff {
         self.pending.as_ref()
     }
 
-    /// The highest value that `completed` gives for the waiting frames, or 0 when none waits. A
-    /// ring that reports readiness per buffer gives each frame its own value, so the older frame is
-    /// checked even when the newest one's buffer is still being written.
+    /// The highest value that `completed` gives for the waiting frames, or 0 when none waits or
+    /// none is ready (`None`). A ring that reports readiness per buffer gives each frame its own
+    /// value, so the older frame is checked even when the newest one's buffer is still being
+    /// written.
     #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
-    pub(crate) fn reached(&self, completed: impl Fn(&SharedFrame) -> u64) -> u64 {
-        [self.pending.as_ref(), self.older.as_ref()].into_iter().flatten().map(completed).max().unwrap_or(0)
+    pub(crate) fn reached(&self, completed: impl Fn(&SharedFrame) -> Option<u64>) -> u64 {
+        [self.pending.as_ref(), self.older.as_ref()].into_iter().flatten().filter_map(completed).max().unwrap_or(0)
     }
 
     /// Forget the waiting frames.
@@ -477,10 +478,18 @@ impl Handoff {
     /// frame older than it is dropped. A frame not reached stays, and `None` is returned when
     /// neither is reached.
     pub fn take_ready(&mut self, completed: u64) -> Option<SharedFrame> {
-        if self.pending.as_ref().is_some_and(|f| f.ready <= completed) {
+        self.take_ready_where(completed, |_| true)
+    }
+
+    /// As [`Handoff::take_ready`], and a frame is also taken only when `own` returns true for it.
+    /// A ring that reports readiness per buffer passes the frame's own check, so a frame whose
+    /// buffer still has a pending write is not taken on another frame's value.
+    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    pub(crate) fn take_ready_where(&mut self, completed: u64, own: impl Fn(&SharedFrame) -> bool) -> Option<SharedFrame> {
+        if self.pending.as_ref().is_some_and(|f| f.ready <= completed && own(f)) {
             self.older = None;
             self.pending.take()
-        } else if self.older.as_ref().is_some_and(|f| f.ready <= completed) {
+        } else if self.older.as_ref().is_some_and(|f| f.ready <= completed && own(f)) {
             self.older.take()
         } else {
             None

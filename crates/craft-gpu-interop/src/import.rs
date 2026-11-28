@@ -287,7 +287,9 @@ impl Importer {
         }
         // A frame whose texture the capture side took back is dropped, and the next one is tried.
         let frame = loop {
-            match self.handoff.take_ready(done) {
+            // Each frame is also checked on its own: a buffer with a pending write is not read on
+            // another frame's value.
+            match self.handoff.take_ready_where(done, |f| own_ready(opened, f)) {
                 Some(frame) if frame.start_reading() => break frame,
                 Some(_) => {}
                 None if self.handoff.pending().is_some() => return Ok(Drawn::Waiting),
@@ -372,10 +374,32 @@ fn open(_device: &wgpu::Device, _queue: &wgpu::Queue, _ring: &std::sync::Arc<cra
 /// by then too. The frame is marked as drawn first, so its buffer waits for that point.
 #[cfg(target_os = "linux")]
 pub(crate) fn release_dmabuf_after_submitted(queue: &wgpu::Queue, frame: &crate::ring::SharedFrame) {
+    release_dmabuf_when(frame, |release| queue.on_submitted_work_done(move || release.run()));
+}
+
+/// The record that a DMA-BUF frame has been read, made when its draw is submitted.
+#[cfg(target_os = "linux")]
+pub(crate) struct ReleaseDmabuf {
+    ring: std::sync::Arc<crate::ring::SharedRing>,
+    ready: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl ReleaseDmabuf {
+    /// Record the frame, and every frame before it, as read.
+    pub(crate) fn run(self) {
+        self.ring.release_dmabuf(self.ready);
+    }
+}
+
+/// Mark `frame` of a DMA-BUF ring as drawn and hand `register` the record of its read;
+/// `register` arranges for [`ReleaseDmabuf::run`] to be called once the GPU work has finished. A
+/// ring of shared textures registers nothing.
+#[cfg(target_os = "linux")]
+pub(crate) fn release_dmabuf_when(frame: &crate::ring::SharedFrame, register: impl FnOnce(ReleaseDmabuf)) {
     if frame.ring().dmabuf_layout().is_some() {
         frame.mark_drawn();
-        let (ring, ready) = (std::sync::Arc::clone(frame.ring()), frame.ready());
-        queue.on_submitted_work_done(move || ring.release_dmabuf(ready));
+        register(ReleaseDmabuf { ring: std::sync::Arc::clone(frame.ring()), ready: frame.ready() });
     }
 }
 
@@ -439,22 +463,34 @@ fn hand_back(_opened: &Opened, _device: &wgpu::Device, _slot: usize) -> Option<w
 
 /// The ready value up to which `frame`'s ring has finished writing, without waiting.
 #[cfg(windows)]
-fn completed(opened: &Opened, _frame: &SharedFrame) -> u64 {
+fn completed(opened: &Opened, _frame: &SharedFrame) -> Option<u64> {
     match &opened.raw {
-        Raw::Dx12(r) => r.completed(),
-        Raw::Vulkan(r) => r.completed(),
+        Raw::Dx12(r) => Some(r.completed()),
+        Raw::Vulkan(r) => Some(r.completed()),
     }
 }
 
-/// On Linux: `frame`'s own value once its buffer has no pending write, else 0.
+/// On Linux: `frame`'s own value once its buffer has no pending write, else `None`.
 #[cfg(target_os = "linux")]
-fn completed(_opened: &Opened, frame: &SharedFrame) -> u64 {
+fn completed(_opened: &Opened, frame: &SharedFrame) -> Option<u64> {
     crate::dmabuf::completed(frame)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn completed(_opened: &Opened, _frame: &SharedFrame) -> u64 {
-    0
+fn completed(_opened: &Opened, _frame: &SharedFrame) -> Option<u64> {
+    None
+}
+
+/// Whether `frame` passes its own readiness check. A Windows ring's fence counts every frame up to
+/// its value, which the handoff already compares; a Linux frame's buffer is checked on its own.
+#[cfg(target_os = "linux")]
+fn own_ready(opened: &Opened, frame: &SharedFrame) -> bool {
+    completed(opened, frame).is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_ready(_opened: &Opened, _frame: &SharedFrame) -> bool {
+    true
 }
 
 /// Copy the values the compositor's queue has reached to the released fence, without waiting;

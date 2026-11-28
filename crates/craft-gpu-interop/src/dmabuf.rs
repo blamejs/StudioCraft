@@ -295,11 +295,11 @@ impl<T> HoldQueue<T> {
 }
 
 /// The ready value at which the compositor may read `frame`: its own value once its buffer has no
-/// pending write, else 0, so the frame keeps waiting.
+/// pending write, else `None`, so the frame keeps waiting.
 #[cfg(target_os = "linux")]
 #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
-pub(crate) fn completed(frame: &SharedFrame) -> u64 {
-    if frame.ring().plane(frame.slot()).is_some_and(DmabufPlane::ready) { frame.ready() } else { 0 }
+pub(crate) fn completed(frame: &SharedFrame) -> Option<u64> {
+    frame.ring().plane(frame.slot()).is_some_and(DmabufPlane::ready).then(|| frame.ready())
 }
 
 /// The capture side's record of one stream's DMA-BUF buffers: the format it negotiated, the ring

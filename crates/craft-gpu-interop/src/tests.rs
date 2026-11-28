@@ -419,15 +419,35 @@ mod dmabuf {
         // The pipe stands in for a buffer whose producer has not finished: every check returns at
         // once and the frame stays.
         for _ in 0..3 {
-            let done = handoff.pending().map_or(0, crate::dmabuf::completed);
+            let done = handoff.pending().and_then(crate::dmabuf::completed).unwrap_or(0);
             assert!(handoff.take_ready(done).is_none());
         }
         assert_eq!(handoff.pending().map(SharedFrame::ready), Some(1));
         writer.write_all(&[1]).unwrap();
-        let done = handoff.pending().map_or(0, crate::dmabuf::completed);
+        let done = handoff.pending().and_then(crate::dmabuf::completed).unwrap_or(0);
         assert_eq!(handoff.take_ready(done).map(|f| f.slot()), Some(0));
         // A slot without its plane is never ready.
-        assert_eq!(crate::dmabuf::completed(&frame(&ring, 1, 2)), 0);
+        assert_eq!(crate::dmabuf::completed(&frame(&ring, 1, 2)), None);
+    }
+
+    #[test]
+    fn a_dmabuf_frame_with_a_pending_write_is_not_taken_on_another_frames_value() {
+        let (done_reader, mut done_writer) = std::io::pipe().unwrap();
+        let (busy_reader, _busy_writer) = std::io::pipe().unwrap();
+        let ring = SharedRing::dmabuf(4, 2, LINEAR, AdapterId(1));
+        assert!(ring.set_plane(0, DmabufPlane::duplicate(busy_reader.as_raw_fd(), 0, 16).unwrap()));
+        assert!(ring.set_plane(1, DmabufPlane::duplicate(done_reader.as_raw_fd(), 0, 16).unwrap()));
+        done_writer.write_all(&[1]).unwrap();
+        let mut handoff = Handoff::default();
+        // Readable frame 2 is offered, then frame 1, whose buffer has a write outstanding.
+        handoff.offer(frame(&ring, 1, 2));
+        handoff.offer(frame(&ring, 0, 1));
+        let done = handoff.reached(crate::dmabuf::completed);
+        assert_eq!(done, 2);
+        let own = |f: &SharedFrame| crate::dmabuf::completed(f).is_some();
+        assert_eq!(handoff.take_ready_where(done, own).map(|f| f.slot()), Some(1), "the readable frame is taken");
+        assert!(handoff.take_ready_where(done, own).is_none(), "frame 1 keeps waiting for its buffer");
+        assert_eq!(handoff.pending().map(SharedFrame::ready), Some(1));
     }
 
     #[test]
@@ -1580,6 +1600,26 @@ mod gpu {
         assert_eq!(textures.dmabuf_released(), 0);
     }
 
+    /// The read is recorded only when the completion callback runs, not when the frame is drawn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dmabuf_frame_is_recorded_as_read_only_when_its_completion_arrives() {
+        let (ring, _pipe) = pipe_ring(DmabufLayout { format: DmabufFormat::Bgrx, modifier: MOD_LINEAR }, AdapterId(1));
+        let drawn = SharedFrame::watched(std::sync::Arc::clone(&ring), 0, 4).unwrap();
+        let mut watch = drawn.watch().unwrap();
+        let mut pending = None;
+        crate::import::release_dmabuf_when(&drawn, |done| pending = Some(done));
+        drop(drawn);
+        assert!(!watch.dropped_undrawn(), "a drawn frame waits for its read");
+        assert_eq!(ring.dmabuf_released(), 0, "nothing is read while the GPU work is pending");
+        pending.take().expect("a DMA-BUF frame registers its completion").run();
+        assert_eq!(ring.dmabuf_released(), 4);
+        let textures = SharedRing::detached(64, 1);
+        let mut registered = false;
+        crate::import::release_dmabuf_when(&SharedFrame::new(std::sync::Arc::clone(&textures), 0, 5).unwrap(), |_| registered = true);
+        assert!(!registered, "a ring of shared textures registers nothing");
+    }
+
     /// On a Vulkan device: without the DMA-BUF feature the reason is the extension; with it, a ring
     /// of another device, a modifier the device cannot read, and a descriptor that is not a DMA-BUF
     /// each give their own reason.
@@ -1738,6 +1778,20 @@ mod gpu {
         assert_eq!((frame.width(), frame.height(), frame.ready()), (64, 2, 1));
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert!(frame.is_ready(), "the encoder side reads the semaphore itself");
+        // A ticket of this exporter is refused by another one, which goes on as it was.
+        let mut other = Exporter::open(&device, &queue, 64, 2).unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        exporter.prepare(&device, &mut encoder, &planes);
+        let (commands, ticket) = exporter.copy(&device, &planes, Instant::now()).unwrap().unwrap();
+        queue.submit([encoder.finish(), commands]);
+        assert_eq!(other.submitted(ticket).err(), Some(Fallback::ImportFailed));
+        assert_eq!(other.ring().fallback(), None);
+        drop(other);
+        // A queue of another device opens no export, and planes named as another device's are refused.
+        assert_eq!(Exporter::open(&device, &plain_queue, 64, 2).err(), Some(Fallback::ImportFailed));
+        let mut third = Exporter::open(&device, &queue, 64, 2).unwrap();
+        assert_eq!(third.copy(&plain, &planes, Instant::now()).err(), Some(Fallback::ImportFailed));
+        drop(third);
         // The encoder refused the session: later frames come back with its reason.
         ring.refuse(Fallback::NoEncoder);
         assert_eq!(exporter.copy(&device, &planes, Instant::now()).err(), Some(Fallback::NoEncoder));

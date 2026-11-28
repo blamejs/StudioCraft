@@ -1039,7 +1039,8 @@ impl Exporter {
     /// `None` when every texture is still being encoded (the frame is not exported). Returns the
     /// reason, also recorded on the ring, when the frames cannot stay on the GPU. Planes of other
     /// sizes than the ring's luma and chroma planes, or of other formats than 8-bit one-channel
-    /// luma and 8-bit two-channel chroma, are refused with [`Fallback::ImportFailed`]. The ticket
+    /// luma and 8-bit two-channel chroma, are refused with [`Fallback::ImportFailed`]. The planes
+    /// are textures of `device`, the device the exporter was opened on. The ticket
     /// keeps the planes alive until the queue has finished the copy.
     pub fn copy(
         &mut self,
@@ -1068,10 +1069,7 @@ impl Exporter {
             Raw::Vulkan(r) => r.copy(planes, slot),
         };
         #[cfg(target_os = "linux")]
-        let commands = {
-            let _ = device;
-            self.shared.raw.copy(planes, slot)
-        };
+        let commands = self.shared.raw.copy(device, planes, slot);
         #[cfg(not(any(windows, target_os = "linux")))]
         let commands: Result<wgpu::CommandBuffer, Fallback> = {
             let _ = (device, planes);
@@ -1090,8 +1088,12 @@ impl Exporter {
     /// after the copy, and the frame is what an encoder session takes. Tickets are handed in in the
     /// order [`Exporter::copy`] returned them, and one whose command buffer was not submitted is
     /// left out. A ticket older than one already handed in is refused with
-    /// [`Fallback::ImportFailed`], which stops the export.
+    /// [`Fallback::ImportFailed`], which stops the export. A ticket of another exporter is refused
+    /// with [`Fallback::ImportFailed`] and leaves this export as it was.
     pub fn submitted(&mut self, ticket: Ticket) -> Result<ExportFrame, Fallback> {
+        if !Arc::ptr_eq(&ticket._shared, &self.shared) {
+            return Err(Fallback::ImportFailed);
+        }
         if !in_order(&mut self.signaled, ticket.ready) {
             self.ring.refuse(Fallback::ImportFailed);
             return Err(Fallback::ImportFailed);

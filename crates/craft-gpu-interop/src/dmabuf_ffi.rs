@@ -167,11 +167,36 @@ mod vulkan {
                             && e.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
                     })
                     .map(|e| e.drm_format_modifier)
+                    .filter(|&modifier| import_extent(raw, physical, vk_format, modifier).is_some())
                     .collect();
                 (format, modifiers)
             })
             .collect();
         Ok(DmabufCaps { device: adapter_from_uuid(id.device_uuid), formats }.tidy())
+    }
+
+    /// The largest sampled 2D image of `vk_format` in `modifier` that `physical` can import from a
+    /// DMA-BUF. `None` when the driver cannot import such an image.
+    fn import_extent(raw: &ash::Instance, physical: vk::PhysicalDevice, vk_format: vk::Format, modifier: u64) -> Option<vk::Extent3D> {
+        let mut drm =
+            vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default().drm_format_modifier(modifier).sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let info = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(vk_format)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+            .usage(vk::ImageUsageFlags::SAMPLED)
+            .push_next(&mut external)
+            .push_next(&mut drm);
+        let mut imported = vk::ExternalImageFormatProperties::default();
+        let mut properties = vk::ImageFormatProperties2::default().push_next(&mut imported);
+        // SAFETY: the physical device belongs to this instance, which runs Vulkan 1.1 or later;
+        // `info` and its chain describe one image, and the call only fills `properties` and the
+        // `imported` chained to it.
+        unsafe { raw.get_physical_device_image_format_properties2(physical, &info, &mut properties) }.ok()?;
+        let max = properties.image_format_properties.max_extent;
+        let importable = imported.external_memory_properties.external_memory_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE);
+        importable.then_some(max)
     }
 
     /// A DMA-BUF ring opened on one Vulkan device: each slot's buffer as a wgpu texture once it has
@@ -192,9 +217,15 @@ mod vulkan {
         };
         let Some(slots) = ring.dmabuf.as_deref() else { return Err(Fallback::ImportFailed) };
         check_dmabuf(true, caps.is_some(), caps.as_ref(), slots.device, slots.layout)?;
-        // SAFETY: the guard is only used to clone the device's function table and read its queue
-        // family, and it is dropped before the function returns.
+        // SAFETY: the guard is only used to clone the device's function table, read its queue
+        // family and query its import limits, and it is dropped before the function returns.
         let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else { return Err(Fallback::UnsupportedBackend) };
+        // The driver is handed only a picture no larger than it can import in the ring's modifier.
+        let vk_format = if slots.layout.format.blue_first() { vk::Format::B8G8R8A8_UNORM } else { vk::Format::R8G8B8A8_UNORM };
+        let max = import_extent(hal.shared_instance().raw_instance(), hal.raw_physical_device(), vk_format, slots.layout.modifier);
+        if !max.is_some_and(|m| ring.width() <= m.width && ring.height() <= m.height) {
+            return Err(Fallback::ImportFailed);
+        }
         let n = slots.planes.len();
         Ok(Imported { device: hal.raw_device().clone(), family: hal.queue_family_index(), textures: vec![None; n], images: vec![None; n] })
     }
@@ -245,7 +276,8 @@ mod vulkan {
                 // SAFETY: the device has `VULKAN_EXTERNAL_MEMORY_DMA_BUF` (`open` checked it), `fd`
                 // is a DMA-BUF (`is_dmabuf` checked it) that the stream negotiated as a single-plane
                 // `size` picture in `format` with the ring's modifier, which `check_dmabuf` found
-                // among those the device can sample, and the stride and offset are the ones the
+                // among those the device can sample and import, at a size `open` found within the device's
+                // import limits, and the stride and offset are the ones the
                 // stream reported for it, checked by `plane_fits`. The call takes `fd`.
                 unsafe { hal.texture_from_dmabuf_fd(fd, &hal_desc, slots.layout.modifier, u64::from(plane.stride()), u64::from(plane.offset())) }
                     .map_err(|_| Fallback::ImportFailed)?
@@ -600,6 +632,11 @@ mod export {
             let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else { return Err(Fallback::UnsupportedBackend) };
             (hal.shared_instance().raw_instance().clone(), hal.raw_physical_device(), hal.raw_device().clone(), hal.queue_family_index())
         };
+        // The semaphore and the images are made on `device` and used by `queue`'s submissions, so the
+        // queue must be one of that device.
+        if !same_device(queue, &vk_device) {
+            return Err(Fallback::ImportFailed);
+        }
         // The images hold whole 16 x 16 blocks; the copies write the picture at their top left.
         let (iw, ih) = ExportRing::padded_size(width, height).ok_or(Fallback::ImportFailed)?;
         let modifiers = if dmabuf { nv12_modifiers(&instance, physical, iw, ih) } else { Vec::new() };
@@ -679,6 +716,20 @@ mod export {
         regions
     }
 
+    /// Whether `queue` runs on Vulkan and is a queue of the logical device `device`.
+    fn same_device(queue: &wgpu::Queue, device: &ash::Device) -> bool {
+        // SAFETY: the guard is only used to read the queue's device handle, and it is dropped before
+        // any other wgpu call on this queue.
+        unsafe { queue.as_hal::<wgpu::hal::api::Vulkan>() }.is_some_and(|q| q.raw_device().handle() == device.handle())
+    }
+
+    /// Whether `wgpu_device` runs on Vulkan and is the logical device `device`.
+    fn is_device(wgpu_device: &wgpu::Device, device: &ash::Device) -> bool {
+        // SAFETY: the guard is only used to read the device handle, and it is dropped before any
+        // other wgpu call on this device.
+        unsafe { wgpu_device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some_and(|d| d.raw_device().handle() == device.handle())
+    }
+
     /// Destroy `images` and free their memory.
     fn destroy(device: &ash::Device, images: Vec<Image>) {
         for Image { image, memory } in images {
@@ -726,8 +777,13 @@ mod export {
         /// The commands that copy `planes`, the luma (R8) and chroma (RG8) textures of one frame,
         /// into image `slot`'s two planes. The planes must be in `TRANSFER_SRC_OPTIMAL`: the
         /// caller's last use of them, already recorded, is a copy from them. Planes of another
-        /// size or of formats with another texel size are [`Fallback::ImportFailed`].
-        pub(crate) fn copy(&self, planes: &[wgpu::Texture], slot: usize) -> Result<wgpu::CommandBuffer, Fallback> {
+        /// size or of formats with another texel size are [`Fallback::ImportFailed`]. The planes are
+        /// textures of `device`, which must be the device the ring was opened on; another device is
+        /// [`Fallback::ImportFailed`].
+        pub(crate) fn copy(&self, device: &wgpu::Device, planes: &[wgpu::Texture], slot: usize) -> Result<wgpu::CommandBuffer, Fallback> {
+            if !is_device(device, &self.device) {
+                return Err(Fallback::ImportFailed);
+            }
             let dst = self.images.get(slot).ok_or(Fallback::ImportFailed)?.image;
             let (Some(luma), Some(chroma)) = (planes.first(), planes.get(1)) else { return Err(Fallback::ImportFailed) };
             // SAFETY: the guards are only used to read the image handles, which stay owned by wgpu.
