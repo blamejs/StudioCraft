@@ -2715,6 +2715,19 @@ fn a_copy_leaves_a_file_that_already_holds_data_as_it_is() {
     assert_eq!(kept, b"someone else's file");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_copy_does_not_open_a_link_put_in_place_of_its_file() {
+    let dir = TestDir::new("stream-copy-link");
+    let elsewhere = TestDir::new("stream-copy-link-target");
+    let target = elsewhere.file();
+    std::fs::File::create(&target).unwrap();
+    // The reserved file is replaced by a link to an empty file in another folder.
+    std::os::unix::fs::symlink(&target, dir.file()).unwrap();
+    assert!(copy::create(&dir.file())().is_err());
+    assert!(copy::create(&target)().is_ok());
+}
+
 /// A file whose first flush says it was reached and then waits until its gate's sender is
 /// dropped. Dropping the file drops `dropped`.
 struct FlushGated {
@@ -2812,6 +2825,36 @@ fn a_copy_that_a_stop_left_unfinished_stays_unfinished() {
     let state = c.state();
     assert!(!state.finished, "{state:?}");
     assert!(state.failure.as_deref().is_some_and(|f| f.contains("was not finished")), "{state:?}");
+}
+
+#[test]
+fn a_copy_that_wrote_no_video_frame_is_not_finished() {
+    let dir = TestDir::new("stream-copy-no-video");
+    let path = dir.file();
+    let file = std::fs::File::create(&path).unwrap();
+    let open: copy::Open = Box::new(move || Ok(Box::new(file) as Box<dyn copy::CopyFile>));
+    let (fanout, rx, tracks) = copy_feed();
+    let mut c = copy::StreamCopy::start(path, open, tracks, rx);
+    // The stream ends before the copy receives any picture.
+    drop(fanout);
+    c.finish(Duration::from_secs(60));
+    let state = c.state();
+    assert!(!state.finished, "{state:?}");
+    assert!(state.failure.as_deref().is_some_and(|f| f.contains("holds no video frame")), "{state:?}");
+}
+
+#[test]
+fn a_copy_whose_thread_panicked_is_a_failure() {
+    let dir = TestDir::new("stream-copy-panic");
+    let path = dir.file();
+    let open: copy::Open = Box::new(|| panic!("the copy's thread panicked"));
+    let (fanout, rx, tracks) = copy_feed();
+    let mut c = copy::StreamCopy::start(path, open, tracks, rx);
+    drop(fanout);
+    c.finish(Duration::from_secs(60));
+    let state = c.state();
+    assert!(!state.finished, "{state:?}");
+    assert!(state.failure.as_deref().is_some_and(|f| f.contains("stopped unexpectedly")), "{state:?}");
 }
 
 #[test]

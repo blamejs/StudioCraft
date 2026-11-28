@@ -11,6 +11,7 @@ use craft_hwenc::{
     Budget, Cancel, Candidate, Choice, Clock, Error as HwError, FfmpegProber, Fingerprint, Input, Loaded, Os, Outcome, Preference, ProbeCache,
     Prober, SystemClock, Target, Vendor,
 };
+use crossbeam_queue::ArrayQueue;
 use studiocraft_encode::SessionError;
 use studiocraft_encode::h264::RECORDING_KEYFRAME_S;
 use studiocraft_encode::hardware::{self, Hardware};
@@ -321,14 +322,20 @@ pub(crate) struct Outputs {
     held_seen: usize,
 }
 
-/// Where a stop thread puts the state of the stream's copy once the stream has ended.
-type CopySlot = Arc<Mutex<Option<StreamCopyState>>>;
+/// Where a stop thread puts the state of the stream's copy once the stream has ended: a queue
+/// that holds one state.
+type CopySlot = Arc<ArrayQueue<StreamCopyState>>;
+
+/// An empty [`CopySlot`].
+fn copy_slot() -> CopySlot {
+    Arc::new(ArrayQueue::new(1))
+}
 
 /// Stop `instance`, then put the state of its stream's copy in `slot`.
 fn stop_instance(instance: &mut dyn OutputInstance, slot: Option<&CopySlot>) -> Result<(), PluginError> {
     let r = instance.stop();
-    if let Some(slot) = slot {
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = instance.stream_copy();
+    if let Some((slot, state)) = slot.zip(instance.stream_copy()) {
+        slot.force_push(state);
     }
     r
 }
@@ -585,7 +592,7 @@ impl Outputs {
         }
         let before = a.instance.stream_copy();
         let copy_path = before.as_ref().map(|c| c.path.clone());
-        let copy = before.is_some().then(|| (CopySlot::default(), std::mem::take(&mut self.copy_noticed), self.streams));
+        let copy = before.is_some().then(|| (copy_slot(), std::mem::take(&mut self.copy_noticed), self.streams));
         if before.is_some() {
             // Shown while the copy finishes, until the stop's state replaces it.
             self.last_copy = before;
@@ -706,7 +713,7 @@ impl Outputs {
     /// notice. The state of a stream that a newer stream followed is not kept.
     fn take_copy(&mut self, copy: Option<(CopySlot, bool, u64)>) -> Option<Notice> {
         let (slot, noticed, stream) = copy?;
-        let state = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
+        let state = slot.pop()?;
         let notice = copy_notice(&state, noticed);
         self.note_copy_ended(state, stream == self.streams);
         notice
@@ -931,6 +938,12 @@ pub fn replay_path(folder: &Path) -> std::io::Result<PathBuf> {
 /// [`recording_path`] for the copy of a stream: the name starts with `Stream `.
 pub fn stream_copy_path(folder: &Path) -> std::io::Result<PathBuf> {
     named_path(folder, crate::recordings::STREAM_COPY_PREFIX, "mkv")
+}
+
+/// Whether a stream started with `p` writes a copy to the recording folder: a copy is on, and the
+/// stream's keyframe interval is no longer than a recording's.
+pub fn stream_saves_copy(p: &Profile) -> bool {
+    p.stream.save_copy && p.stream.keyframe_interval_s.clamp(1, 20) <= RECORDING_KEYFRAME_S
 }
 
 fn named_path(folder: &Path, prefix: &str, extension: &str) -> std::io::Result<PathBuf> {
@@ -1386,6 +1399,12 @@ fn runs_built_in(p: &Profile, kind: OutputKind, rate: RateControl) -> bool {
         OutputKind::Recording => p.output.format == RecordingFormat::Mkv && rate != RateControl::Lossless,
         OutputKind::Replay => false,
     }
+}
+
+/// Whether the `craft_hwenc` candidate `candidate` has a built-in encoder that runs it in this
+/// process, so an MKV recording or a stream can use it without `ffmpeg`.
+pub fn has_built_in_twin(candidate: &str) -> bool {
+    hardware::for_candidate(candidate).is_some()
 }
 
 /// `resolved` with a hardware encoder that also runs in this process replaced by that built-in
@@ -2347,19 +2366,23 @@ pub(crate) mod tests {
         assert_eq!(built_in_twin(("nvenc_av1".into(), Some(run("nvenc_av1")), None)).0, "nvenc_native_av1");
         assert_eq!(built_in_twin(("mf_h264".into(), Some(run("mf_h264")), None)).0, "mf_native_h264");
         assert_eq!(built_in_twin(("mf_hevc".into(), Some(run("mf_hevc")), None)).0, "mf_native_hevc");
+        assert_eq!(built_in_twin(("mf_av1".into(), Some(run("mf_av1")), None)).0, "mf_native_av1");
         assert_eq!(built_in_twin(("vt_h264".into(), Some(run("vt_h264")), None)).0, "vt_native_h264");
         assert_eq!(built_in_twin(("vt_hevc".into(), Some(run("vt_hevc")), None)).0, "vt_native_hevc");
         assert_eq!(built_in_twin(("vaapi_h264".into(), Some(run("vaapi_h264")), None)).0, "vaapi_native_h264");
         assert_eq!(built_in_twin(("vaapi_hevc".into(), Some(run("vaapi_hevc")), None)).0, "vaapi_native_hevc");
         assert_eq!(built_in_twin(("vaapi_av1".into(), Some(run("vaapi_av1")), None)).0, "vaapi_native_av1");
-        assert_eq!(built_in_twin(("amf_h264".into(), Some(run("amf_h264")), None)).0, "amf_h264", "no built-in twin");
+        assert_eq!(built_in_twin(("amf_h264".into(), Some(run("amf_h264")), None)).0, "amf_native_h264");
+        assert_eq!(built_in_twin(("amf_hevc".into(), Some(run("amf_hevc")), None)).0, "amf_native_hevc");
+        assert_eq!(built_in_twin(("amf_av1".into(), Some(run("amf_av1")), None)).0, "amf_native_av1");
+        assert_eq!(built_in_twin(("qsv_h264".into(), Some(run("qsv_h264")), None)).0, "qsv_h264", "no built-in twin");
         assert_eq!(built_in_twin(("x264".into(), None, None)).0, "x264");
 
         // The ffmpeg program does not exist: only the in-process test can say anything else.
         let ffmpeg = FfmpegProber::new("missing-ffmpeg-for-the-test", Vec::new());
         let p = BuiltInFirst { ffmpeg, in_process_only: false, size: (1920, 1080), fps: (30, 1), rate: RateControl::Quality(23) };
         let nvenc = craft_hwenc::candidate("nvenc_h264").unwrap();
-        let amf = craft_hwenc::candidate("amf_h264").unwrap();
+        let qsv = craft_hwenc::candidate("qsv_h264").unwrap();
         match p.probe(nvenc, Input::Nv12, &Cancel::new()) {
             Outcome::Works => {}
             Outcome::NoDevice(why) => assert!(why.starts_with("NVIDIA NVENC H.264 (built in) cannot run on this system"), "{why}"),
@@ -2389,13 +2412,21 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(p.runs_in(vaapi), Path::new(IN_PROCESS));
-        // AMF is tested in ffmpeg; a missing ffmpeg does not stop the tests before NVENC.
-        assert!(matches!(p.probe(amf, Input::Nv12, &Cancel::new()), Outcome::NoDevice(why) if why.contains("was not found")));
+        // So is AMF.
+        let amf = craft_hwenc::candidate("amf_av1").unwrap();
+        match p.probe(amf, Input::Nv12, &Cancel::new()) {
+            Outcome::Works => {}
+            Outcome::NoDevice(why) => assert!(why.starts_with("AMD AMF AV1 (built in) cannot "), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.runs_in(amf), Path::new(IN_PROCESS));
+        // Quick Sync is tested in ffmpeg; a missing ffmpeg does not stop the tests before NVENC.
+        assert!(matches!(p.probe(qsv, Input::Nv12, &Cancel::new()), Outcome::NoDevice(why) if why.contains("was not found")));
         let canceled = Cancel::new();
         canceled.cancel();
         assert_eq!(p.probe(nvenc, Input::Nv12, &canceled), Outcome::Canceled);
         assert_ne!(p.args(nvenc, Input::Nv12), p.ffmpeg.args(nvenc, Input::Nv12), "kept apart in the cache");
-        assert_eq!(p.args(amf, Input::Nv12), p.ffmpeg.args(amf, Input::Nv12));
+        assert_eq!(p.args(qsv, Input::Nv12), p.ffmpeg.args(qsv, Input::Nv12));
         let ffmpeg = FfmpegProber::new("missing-ffmpeg-for-the-test", Vec::new());
         let at_60 = BuiltInFirst { ffmpeg, in_process_only: false, size: (1920, 1080), fps: (60, 1), rate: RateControl::Quality(23) };
         assert_ne!(at_60.args(nvenc, Input::Nv12), p.args(nvenc, Input::Nv12), "another frame rate is tested again");
@@ -2404,7 +2435,7 @@ pub(crate) mod tests {
         let hevc = craft_hwenc::candidate("vaapi_hevc").unwrap();
         assert_ne!(at_720p.args(hevc, Input::Nv12), p.args(hevc, Input::Nv12), "another size is tested again");
         // A failure of the built-in encoder while it records does not stop ffmpeg's NVENC.
-        assert_eq!((p.runs_in(nvenc), p.runs_in(amf)), (Path::new(IN_PROCESS), p.program()));
+        assert_eq!((p.runs_in(nvenc), p.runs_in(qsv)), (Path::new(IN_PROCESS), p.program()));
         let cache = ProbeCache::new();
         cache.mark_failed(p.runs_in(nvenc), nvenc, "lost its last frames");
         assert!(matches!(cache.get(&p, nvenc, Input::Nv12), Some(Outcome::Failed(_))));
@@ -3076,7 +3107,7 @@ pub(crate) mod tests {
             let _ = wait.recv();
             Ok(())
         });
-        let copy = Some((CopySlot::default(), false, o.streams));
+        let copy = Some((copy_slot(), false, o.streams));
         o.stopping.push(Stopping { kind: OutputKind::Streaming, target: String::new(), failed: false, handle, copy, copy_path: Some(other.clone()) });
         assert_eq!((o.copy_ended(&third), o.copy_ended(&other)), (Some(true), None));
         release.send(()).unwrap();

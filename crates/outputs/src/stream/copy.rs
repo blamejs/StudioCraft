@@ -16,7 +16,8 @@
 //!   When it falls behind near the stream's end, the file ends before the stream's last frame,
 //!   and [`StreamCopyState::last_video_ns`] says where.
 //! - A file that cannot be created or written stops the copy and keeps what was written. A file
-//!   that already holds data when the copy opens it is not written to. The stream goes on.
+//!   that already holds data when the copy opens it is not written to, nor is a link put in
+//!   place of the file. The stream goes on.
 //! - When the stream ends, the thread writes what its ring holds and finishes the file. A stop
 //!   waits up to its limit for that, then leaves the file unfinished, and it may not play. A file
 //!   that opens after that gets nothing written to it. The copy then counts as not finished, even
@@ -25,8 +26,8 @@
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,7 @@ use craft_packet::{Kind, Monitor, Receiver, RecvError, Stats};
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_plugin::StreamCopyState;
 
-use super::{RECV_WAIT, lock};
+use super::RECV_WAIT;
 use crate::native::{Counted, Track, writing_app};
 
 /// A file the copy can be written to.
@@ -57,18 +58,50 @@ fn lost(s: &Stats) -> u64 {
 
 /// The file at `path`, written through a 1 MiB buffer: the empty file reserved for the copy, or a
 /// new one when none is there. A file that already holds data is left as it is, and the copy fails.
+/// A link in the last name of the path is not followed: on Unix it is refused, and on Windows the
+/// reparse point itself is opened and refused unless it is a file.
 pub(crate) fn create(path: &Path) -> Open {
     let path = path.to_path_buf();
     Box::new(move || {
-        let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
-        if file.metadata()?.len() != 0 {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_OPEN_REPARSE_POINT: the link itself is opened, and refused below.
+            options.custom_flags(0x0020_0000);
+        }
+        let file = options.open(&path)?;
+        let meta = file.metadata()?;
+        // std reports a name-surrogate reparse point as a link, not a file.
+        if !meta.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a file", path.display())));
+        }
+        if meta.len() != 0 {
             return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already holds data", path.display())));
         }
         Ok(Box::new(BufWriter::with_capacity(1 << 20, file)) as Box<dyn CopyFile>)
     })
 }
 
-/// What the copy's thread and the stream share.
+/// The copy's state, as [`Shared::state`] holds it.
+const WRITING: u8 = 0;
+const FINISHED: u8 = 1;
+/// The stream gave up on the copy: the thread ends without finishing the file.
+const ABANDONED: u8 = 2;
+
+/// The message for a copy that a stop left unfinished after waiting `secs` seconds.
+fn not_finished_in(secs: u64) -> String {
+    format!("the copy was not finished in {secs} seconds; the file may not play")
+}
+
+/// What the copy's thread and the stream share, without a lock: the state in atomics, and the
+/// failure's text in a [`OnceLock`], whose `get` does not wait.
 #[derive(Default)]
 struct Shared {
     /// Bytes written, counting those still in the file's buffer.
@@ -77,19 +110,26 @@ struct Shared {
     start_ns: AtomicU64,
     /// [`StreamCopyState::last_video_ns`] plus 1, or 0 before the file holds a video frame.
     last_video: AtomicU64,
-    finished: AtomicBool,
-    /// Leave the file as it is: the thread ends without finishing it.
-    abandon: AtomicBool,
-    failure: Mutex<Option<String>>,
+    /// [`WRITING`], then [`FINISHED`] or [`ABANDONED`], whichever comes first.
+    state: AtomicU8,
+    /// How long the stop that abandoned the copy waited, in seconds.
+    waited_secs: AtomicU64,
+    failure: OnceLock<String>,
 }
 
 impl Shared {
     /// Record `message` unless an earlier failure is recorded.
     fn fail(&self, message: String) {
-        let mut f = lock(&self.failure);
-        if f.is_none() {
-            *f = Some(message);
-        }
+        let _ = self.failure.set(message);
+    }
+
+    fn abandoned(&self) -> bool {
+        self.state.load(Ordering::Acquire) == ABANDONED
+    }
+
+    /// Move from [`WRITING`] to `to`. False when the copy already finished or was abandoned.
+    fn settle(&self, to: u8) -> bool {
+        self.state.compare_exchange(WRITING, to, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 }
 
@@ -144,13 +184,17 @@ impl StreamCopy {
             lost_packets: self.monitor.as_ref().map_or(0, |m| lost(&m.stats())),
             start_ns: self.shared.start_ns.load(Ordering::SeqCst),
             last_video_ns: self.shared.last_video.load(Ordering::SeqCst).checked_sub(1),
-            finished: self.shared.finished.load(Ordering::SeqCst),
-            failure: lock(&self.shared.failure).clone(),
+            finished: self.shared.state.load(Ordering::Acquire) == FINISHED,
+            failure: self.shared.failure.get().cloned().or_else(|| {
+                // A stop abandoned the copy and is about to record why.
+                self.shared.abandoned().then(|| not_finished_in(self.shared.waited_secs.load(Ordering::Acquire)))
+            }),
         }
     }
 
     /// Wait up to `wait` for the copy to write what its ring holds and finish the file, once the
-    /// stream's packets have ended; then leave a file that is not finished as it is.
+    /// stream's packets have ended; then leave a file that is not finished as it is. A thread that
+    /// panicked is a failure of the copy.
     pub(crate) fn finish(&mut self, wait: Duration) {
         let Some(t) = self.thread.take() else { return };
         let deadline = Instant::now() + wait;
@@ -158,14 +202,15 @@ impl StreamCopy {
             std::thread::sleep(FINISH_POLL);
         }
         if t.is_finished() {
-            let _ = t.join();
+            if t.join().is_err() {
+                self.shared.fail("the copy of the stream stopped unexpectedly; the file may not play".into());
+            }
             return;
         }
-        // Under the failure's lock, so the copy is either finished or reported as not finished.
-        let mut failure = lock(&self.shared.failure);
-        self.shared.abandon.store(true, Ordering::SeqCst);
-        if !self.shared.finished.load(Ordering::SeqCst) && failure.is_none() {
-            *failure = Some(format!("the copy was not finished in {} seconds; the file may not play", wait.as_secs()));
+        // The copy is either finished or abandoned, whichever its state reaches first.
+        self.shared.waited_secs.store(wait.as_secs(), Ordering::Release);
+        if self.shared.settle(ABANDONED) {
+            self.shared.fail(not_finished_in(wait.as_secs()));
         }
     }
 }
@@ -173,7 +218,7 @@ impl StreamCopy {
 impl Drop for StreamCopy {
     fn drop(&mut self) {
         // A thread still running ends at its next packet, or when its write returns.
-        self.shared.abandon.store(true, Ordering::SeqCst);
+        self.shared.settle(ABANDONED);
     }
 }
 
@@ -185,7 +230,7 @@ fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, 
         Ok(f) => f,
         Err(e) => return shared.fail(could_not(&e)),
     };
-    if shared.abandon.load(Ordering::SeqCst) {
+    if shared.abandoned() {
         // The stop gave up on the copy while the file was opening: nothing is written to it.
         return;
     }
@@ -196,7 +241,7 @@ fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, 
     };
     let mut zero = None;
     loop {
-        if shared.abandon.load(Ordering::SeqCst) {
+        if shared.abandoned() {
             // Dropping the writer writes out what it has buffered, without finishing the file.
             return;
         }
@@ -231,12 +276,13 @@ fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, 
         Err(e) => return shared.fail(not_finished(&e)),
     };
     match w.flush() {
+        Ok(()) if shared.last_video.load(Ordering::SeqCst) == 0 => {
+            // A file with no picture has no clip for a timeline to describe.
+            shared.fail(format!("the copy of the stream at {shown} holds no video frame"));
+        }
         Ok(()) => {
             // A stop that gave up on the copy has reported it as not finished, and it stays so.
-            let _decided = lock(&shared.failure);
-            if !shared.abandon.load(Ordering::SeqCst) {
-                shared.finished.store(true, Ordering::SeqCst);
-            }
+            shared.settle(FINISHED);
         }
         Err(e) => shared.fail(not_finished(&e)),
     }

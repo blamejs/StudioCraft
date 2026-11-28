@@ -90,7 +90,7 @@ The message is in English. The window's status bar shows it as well, in the inte
 when the language's catalog has the message.
 [Commands with their own parameters](#commands-with-their-own-parameters) describes `app.info`,
 `app.links`, `app.check_updates`, `plugin.list`, `source.schema`, `source.sync_offset`,
-`source.monitor`, `source.mix_tracks`, `audio.loudness`, `source.set_record_track`, the `present.*` commands, `audio_tracks.status`, `audio_tracks.repair`,
+`source.monitor`, `source.mix_tracks`, `source.balance`, `source.mono`, `audio.loudness`, `source.set_record_track`, the `present.*` commands, `audio_tracks.status`, `audio_tracks.repair`,
 `audio_tracks.open_last`, `audio_tracks.marker`, `record.marker`, `marker.add`, `marker.list`, `marker.rename`, `recordings.list`, the `captions.*` commands, the
 `dock.layout_*` commands, `golive.check`, `video.displays`, `video.canvas_from_display` and `canvas.relayout`.
 
@@ -346,6 +346,18 @@ delay its audio, keyed by the source's id, `{"frames", "ms"}`, the delay in samp
 the mixer does not run, is not listed. Disabled filters and filters whose settings were refused
 are not counted. The limiter is the only built-in filter that delays its audio, by 248 frames.
 
+### `source.balance` and `source.mono`
+
+`source.balance` takes `{"source", "balance"}`, where `balance` is a number from -1 (fully left)
+to 1 (fully right) and 0 is the center. Above 0 the left channel is scaled by `1 - balance`, and
+below 0 the right channel by `1 + balance`. A value outside that range, a value that is not a
+number, or a source without audio is an error and changes nothing. Moves of the same source's
+balance in a row make one undo step. `source.mono` takes `{"source", "on"}`; with `on` true the
+mixer plays the average of the source's two channels on both, before the balance. Giving either
+command the value the source already has is no change and adds no undo step. The scene
+collection saves them as `audio.balance` and `audio.mono`; a new source is centered and in
+stereo, and a saved balance outside -1 to 1 is read as the nearer end.
+
 ### `source.mix_tracks`
 
 `source.mix_tracks` takes `{"source", "tracks"}` and assigns the source's audio to the mix tracks
@@ -590,6 +602,33 @@ files. A file of that name that already exists is not replaced. The
 files are written once the phrases up to the recording's end are finished, when captions stop, or
 30 s after the recording ends. The app checks this on every frame; the headless MCP server checks
 it on each request and when it exits.
+
+### `avatar.models` and the face tracking model
+
+The face tracking model is kept in the speech models' `models_dir`, as
+`<models_dir>/face-landmarker/face_landmarker.task` (3,758,596 bytes).
+
+`avatar.models` takes no params and returns `models_dir`, `models` (each with `id`, `name`,
+`description`, `bytes`, `installed`, `license`, `license_url`, `author` and `source`), `job` (the
+`model` being downloaded or installed, its `kind`, `download` or `install`, and `done` and `total`
+bytes, or null) and `failure` (why the last download or install failed, or null; it is cleared
+when the next one starts). `installed` says whether the model's file is in place with its pinned
+size; over MCP with roots it is null for a file outside the read roots.
+
+`avatar.model_download` takes `{"model"?}` and downloads that model, by default `face-landmarker`,
+on a background thread. It returns `{"model", "downloading": true, "bytes"}` at once. A file
+already there with its pinned size and SHA-256 sum is kept; otherwise the file is downloaded into
+`face_landmarker.task.part`, checked against them, and renamed into place. A file that fails the
+check is deleted.
+
+`avatar.model_install` takes `{"path", "model"?}` and copies the model file at `path` into the
+models folder. Its size is checked at once, and a file of another size is an error. Its SHA-256 sum
+is checked on a background thread while it is copied, and a file that fails the check is deleted
+without changing a model already in place. It returns `{"model", "installing": true, "bytes"}`.
+
+A status message reports the end of a download or install. `avatar.model_download_cancel` stops
+the one that runs and deletes its partial file. An unknown model, an empty `model` or `path`, a
+missing file, a folder, and a second download or install while one runs are errors.
 
 ### `pause.*`
 
