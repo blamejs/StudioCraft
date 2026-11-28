@@ -2386,8 +2386,8 @@ impl Streaming {
     }
 
     /// Drops the encoders of `groups`, held from `own`, that ended. An encoder that ended is not
-    /// used again. Once dropped, the split stops handing it input and it no longer counts toward
-    /// the encoders the stream can run. A destination still holding its packets keeps them, and
+    /// used again. Once dropped, the split stops handing it input, and it counts toward the
+    /// encoders the stream can run only until its threads end. A destination still holding its packets keeps them, and
     /// why it ended.
     fn drop_ended(&self, groups: &mut Vec<(Arc<EncoderFeed>, Native)>) {
         if !groups.iter().any(|(f, _)| f.control.is_ended()) {
@@ -2400,7 +2400,13 @@ impl Streaming {
         };
         self.set_taps(groups);
         self.retire(&ended);
-        drop(ended);
+        // A thread of an ended encoder can outlive its stop deadline (a hardware encoder that
+        // stalls while its session is destroyed), so each one stays counted until it has ended.
+        for group in ended {
+            let workers = group.1.workers();
+            drop(group);
+            lock(&self.ending).push((None, workers));
+        }
     }
 
     /// Stops the split handing input to the encoders of `gone` before they are dropped, so each

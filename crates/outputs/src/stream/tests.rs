@@ -2615,6 +2615,17 @@ fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() 
         std::thread::yield_now();
     }
     drop(release);
+    // The copy goes on only from the next keyframe after the packets it lost, so the feed runs
+    // until the copy has written a video frame. GUARD only ends a test that would otherwise hang.
+    let resumed = Instant::now();
+    loop {
+        let s = out.stream_copy().unwrap();
+        if s.last_video_ns.is_some() {
+            break;
+        }
+        assert!(resumed.elapsed() < GUARD, "the copy wrote no video frame after its disk came back: {s:?}");
+        std::thread::yield_now();
+    }
     drop(feed);
     out.stop().unwrap();
     until_closed(&seen);
