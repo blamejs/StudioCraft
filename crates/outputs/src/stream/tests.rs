@@ -1051,13 +1051,17 @@ fn a_connection_never_pairs_the_key_of_one_setup_with_the_server_of_another() {
 
 #[test]
 fn a_try_connects_with_the_setup_it_read_not_the_one_given_since() {
-    let d = Dest::new(target("b", "rtmp://127.0.0.1:1935/live", "key-one"), Arc::new(Counts::default()), None);
+    let (a, _seen_a) = server(vec![Plan::Accept]);
+    let mut out = Streaming::start_timed(&job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 }), vec![target("a", &a, "k")], quick()).unwrap();
+    let main = Arc::clone(&out.hub.main);
+    let d = Dest::new(target("b", "rtmp://127.0.0.1:1935/live", "key-one"), Arc::new(Counts::default()), None, main);
     let read = d.setup();
-    assert!(set_up(&d, Some("key-two"), Some(("rtmp://127.0.0.2:1935/live", None))));
+    assert!(set_up(&d, Given { key: Some("key-two"), server: Some(("rtmp://127.0.0.2:1935/live", None)), ..Given::default() }));
     let c = connect_config(&d, &read).unwrap();
     assert_eq!((c.endpoint.host(), c.key.expose()), ("127.0.0.1", "key-one"));
     let now = connect_config(&d, &d.setup()).unwrap();
     assert_eq!((now.endpoint.host(), now.key.expose()), ("127.0.0.2", "key-two"));
+    out.stop().unwrap();
 }
 
 #[test]
