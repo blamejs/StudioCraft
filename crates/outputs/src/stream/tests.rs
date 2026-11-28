@@ -3290,20 +3290,36 @@ fn encoders_still_ending_count_toward_the_limit() {
     let mut out = Streaming::start_timed(&job, vec![with_own("b", &closed_url(), "kb", own(1200, "quality"))], quick()).unwrap();
     // A thread that stands for an encoder still ending, until it is told to finish.
     let (finish, finished) = mpsc::channel::<()>();
-    lock(&out.ending).push(std::thread::spawn(move || {
+    let gone = Arc::new(());
+    let ending = std::thread::spawn(move || {
         let _ = finished.recv();
-    }));
+    });
+    lock(&out.ending).push((Some(ending), Workers::held_by(&gone)));
+    drop(gone);
     // With room left, a start does not wait for it.
-    out.finish_ending(0);
-    assert_eq!(lock(&out.ending).len(), 1);
+    assert_eq!(out.finish_ending(0), 1);
     // When it and the running encoders fill every place, a start waits for it to end.
     std::thread::scope(|s| {
         let waits = s.spawn(|| out.finish_ending(MAX_SUBSCRIBERS - 1));
         finish.send(()).unwrap();
-        waits.join().unwrap();
+        assert_eq!(waits.join().unwrap(), 0);
     });
     assert!(lock(&out.ending).is_empty());
     // b has no server to reach, so the stream may have failed by now.
+    let _ = out.stop();
+}
+
+#[test]
+fn an_encoder_whose_threads_outlived_its_stop_still_counts_toward_the_limit() {
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let mut out = Streaming::start_timed(&job, vec![with_own("b", &closed_url(), "kb", own(1200, "quality"))], quick()).unwrap();
+    // An encoder dropped where it was taken out whose video thread did not end by its deadline.
+    let alive = Arc::new(());
+    lock(&out.ending).push((None, Workers::held_by(&alive)));
+    assert_eq!(out.finish_ending(MAX_SUBSCRIBERS - 1), 1, "a stuck encoder stopped counting");
+    drop(alive);
+    assert_eq!(out.finish_ending(MAX_SUBSCRIBERS - 1), 0);
+    assert!(lock(&out.ending).is_empty());
     let _ = out.stop();
 }
 

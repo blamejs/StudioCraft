@@ -303,6 +303,26 @@ fn a_recording_not_finished_in_time_fails_and_leaves_the_file() {
 }
 
 #[test]
+fn a_stuck_recording_reports_its_threads_running_after_it_is_dropped() {
+    let path = temp_file("stuck-workers");
+    let (tx, rx) = mpsc::channel();
+    let mut j = job(RateControl::Quality(20));
+    j.video_encoder = Arc::new(Stuck(Mutex::new(Some(rx))));
+    let mut n = Native::start(&j, &path).unwrap();
+    feed(&n.video(), &n.audio(), 0.2);
+    let workers = n.workers();
+    assert!(n.end(Duration::from_millis(50)).is_err(), "a stuck recording finished");
+    drop(n);
+    assert!(workers.running(), "the stuck video thread was not counted after the drop");
+    // Releasing the encoder lets the thread return; the handshake is the thread ending.
+    drop(tx);
+    while workers.running() {
+        std::thread::yield_now();
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn recordings_that_end_together_share_one_deadline() {
     let (path_a, path_b) = (temp_file("stuck-a"), temp_file("stuck-b"));
     let mut held = Vec::new();

@@ -450,7 +450,9 @@ mod tests {
         split.add(&b).unwrap();
         let frames: Arc<Pool<VideoFrame>> = Pool::new(8, VideoFrame::default);
         split.video().push(frame(&frames, 1));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while split.newest().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the split did not hand on the first frame within 30 s");
             std::thread::yield_now();
         }
         // b still holds its queues while it drains them, but gets no more input.

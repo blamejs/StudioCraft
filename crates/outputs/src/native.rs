@@ -35,7 +35,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -377,8 +377,26 @@ pub struct Native {
     shared: Arc<Shared>,
     /// The video, audio and file threads.
     threads: Vec<JoinHandle<()>>,
+    /// Upgradable while any of `threads` runs.
+    alive: Weak<()>,
     stats: Arc<EncoderStats>,
     finished: Option<OutputStatus>,
+}
+
+/// Whether the threads of a [`Native`] are still running; see [`Native::workers`].
+pub(crate) struct Workers(Weak<()>);
+
+impl Workers {
+    /// Whether any of the threads has not returned yet.
+    pub(crate) fn running(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Threads that count as running while `alive` has a strong reference.
+    #[cfg(test)]
+    pub(crate) fn held_by(alive: &Arc<()>) -> Workers {
+        Workers(Arc::downgrade(alive))
+    }
 }
 
 impl Native {
@@ -434,7 +452,18 @@ impl Native {
         let audio = audio_queues(streams);
         let shared = Arc::new(Shared { timeline: Timeline::noting(Arc::clone(&job.stats)), ..Shared::new(packets, disk_wait) });
         let frame_bytes = PixelFormat::Nv12.frame_bytes(v.width, v.height).unwrap_or(0);
-        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f).map_err(PluginError::failed);
+        // Each thread holds a strong reference until it returns; Native keeps only a weak one.
+        let alive = Arc::new(());
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            let held = Arc::clone(&alive);
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    let _held = held;
+                    f();
+                })
+                .map_err(PluginError::failed)
+        };
         let mut threads = Vec::new();
         let (q, sh, st, start, rate) = (Arc::clone(&video), Arc::clone(&shared), Arc::clone(&job.stats), job.start, (v.fps_num, v.fps_den));
         let started = spawn("encoder video", Box::new(move || encode_video(session, &q, &sh, &st, start, rate, frame_bytes)));
@@ -456,7 +485,14 @@ impl Native {
                 return Err(e);
             }
         }
-        Ok(Native { video, audio, shared, threads, stats: Arc::clone(&job.stats), finished: None })
+        let alive = Arc::downgrade(&alive);
+        Ok(Native { video, audio, shared, threads, alive, stats: Arc::clone(&job.stats), finished: None })
+    }
+
+    /// Tells whether its video, audio and file threads are still running, also after it was
+    /// dropped and a thread that did not end in time was left to end on its own.
+    pub(crate) fn workers(&self) -> Workers {
+        Workers(Weak::clone(&self.alive))
     }
 
     pub fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {

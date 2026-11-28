@@ -53,8 +53,10 @@
 //!   size and keyframe interval, with its own sound encoder beside it, and has its own fan-out,
 //!   threads and ring size; a thread of the stream (`split.rs`) hands it the stream's input. One that fails, or cannot
 //!   start, fails its destinations and stops neither the others nor the stream. The stream's
-//!   encoder runs for as long as the stream does, and an encoder a destination started runs until
-//!   the stream stops.
+//!   encoder runs for as long as the stream does. An encoder a destination started runs until the
+//!   stream stops, or until no destination holds it: when a destination is started again with
+//!   another encoder and no other destination holds its previous one, that encoder stops while the
+//!   stream goes on.
 //! - A destination that waits to try again, or waits for the network, reports when its next try
 //!   starts ([`DestinationState::next_try`]), and Try Now ([`OutputInstance::retry_destination`])
 //!   starts that try at once, without a route too. Unlike a stop and start, the try counts toward
@@ -99,7 +101,7 @@ use studiocraft_plugin::{
 };
 
 use crate::encoders::HARDWARE;
-use crate::native::{DISK_WAIT, END_GRACE, FailureWatch, Item, Native, PacketQueue, QUEUE_BYTES, QUEUE_SPAN_NS, Sink, Track};
+use crate::native::{DISK_WAIT, END_GRACE, FailureWatch, Item, Native, PacketQueue, QUEUE_BYTES, QUEUE_SPAN_NS, Sink, Track, Workers};
 use crate::writer::FINISH_TIMEOUT;
 use copy::StreamCopy;
 use split::{Input, Split};
@@ -476,8 +478,9 @@ struct Dest {
     /// The server, stream key and service it sends with, read without a lock and replaced
     /// together.
     setup: ArcSwap<Setup>,
-    /// The encoder whose packets it sends: the stream's, or one it runs for itself.
-    feed: Mutex<Arc<EncoderFeed>>,
+    /// The encoder whose packets it sends: the stream's, or one it runs for itself. Read without a
+    /// lock and replaced whole.
+    feed: ArcSwap<EncoderFeed>,
     /// The encoder it is set up to run for itself; `None` to send the stream's. A start gives it
     /// the encoder this names.
     own: Mutex<Option<OwnEncoder>>,
@@ -498,8 +501,9 @@ struct Dest {
     renew: AtomicBool,
     /// Lookups of the server's name whose threads have not ended.
     lookups: AtomicU32,
-    /// The name of each lookup counted in `lookups`, one entry per lookup.
-    looking_up: Mutex<Vec<String>>,
+    /// A hash of the name of each lookup counted in `lookups`, one slot per lookup; 0 marks a free
+    /// slot. A destination never has more lookups running than the process allows.
+    looking_up: [AtomicU64; MAX_ALL_LOOKUPS as usize],
     /// The server's addresses from the last lookup that answered; empty before one.
     addrs: Mutex<Vec<std::net::SocketAddr>>,
     /// The server is given as an IP address, so a lookup cannot give it another address.
@@ -551,7 +555,7 @@ impl Dest {
     fn new(target: Target, counts: Arc<Counts>, service: Option<&'static Service>, feed: Arc<EncoderFeed>) -> Dest {
         Dest {
             setup: ArcSwap::from_pointee(Setup { server: target.server.clone(), key: target.key.clone(), service }),
-            feed: Mutex::new(feed),
+            feed: ArcSwap::new(feed),
             own: Mutex::new(target.encoder.clone()),
             target,
             counts,
@@ -564,7 +568,7 @@ impl Dest {
             restarted: AtomicBool::new(false),
             renew: AtomicBool::new(false),
             lookups: AtomicU32::new(0),
-            looking_up: Mutex::new(Vec::new()),
+            looking_up: std::array::from_fn(|_| AtomicU64::new(0)),
             addrs: Mutex::new(Vec::new()),
             fixed: AtomicBool::new(false),
             net_up: AtomicBool::new(false),
@@ -608,7 +612,7 @@ impl Dest {
 
     /// The encoder whose packets it sends.
     fn feed(&self) -> Arc<EncoderFeed> {
-        Arc::clone(&lock(&self.feed))
+        self.feed.load_full()
     }
 
     /// Why it cannot send: the encoder it runs for itself ended while the stream goes on, with
@@ -817,7 +821,7 @@ impl Dest {
     fn ends(&self, hub: &Hub) -> bool {
         let _slot = lock(&self.thread);
         let drained = hub.ending.load(Ordering::SeqCst) && {
-            let feed = lock(&self.feed);
+            let feed = self.feed.load();
             feed.own.is_some() && feed.control.is_ended()
         };
         if !self.stopping() && !hub.control.is_ended() && !drained {
@@ -853,14 +857,14 @@ impl Dest {
     fn release_feed(&self, main: &Arc<EncoderFeed>) {
         let _slot = lock(&self.thread);
         if !self.running() {
-            *lock(&self.feed) = Arc::clone(main);
+            self.feed.store(Arc::clone(main));
         }
     }
 
     fn fail_ended(&self, hub: &Hub, ended: (Arc<EncoderFeed>, Failure)) -> bool {
         let _slot = lock(&self.thread);
         let (feed, failure) = ended;
-        if self.restarted.load(Ordering::SeqCst) || !Arc::ptr_eq(&lock(&self.feed), &feed) {
+        if self.restarted.load(Ordering::SeqCst) || !Arc::ptr_eq(&self.feed.load(), &feed) {
             return false;
         }
         if self.stopping() || hub.ending.load(Ordering::SeqCst) || hub.control.is_ended() {
@@ -1156,13 +1160,12 @@ fn set_up(d: &Dest, given: Given<'_>) -> bool {
     let mut now = Setup::clone(&d.setup.load());
     let mut changed = false;
     let mut moved = false;
-    if let Some(feed) = feed {
-        let mut held = lock(&d.feed);
-        if !Arc::ptr_eq(&held, feed) {
-            // Another encoder sends other sequence headers, so the connection starts again.
-            *held = Arc::clone(feed);
-            changed = true;
-        }
+    // Another encoder sends other sequence headers, so the connection starts again.
+    if let Some(feed) = feed
+        && !Arc::ptr_eq(&d.feed.load(), feed)
+    {
+        d.feed.store(Arc::clone(feed));
+        changed = true;
     }
     if let Some(key) = key {
         changed |= now.key != key;
@@ -1568,7 +1571,8 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
     // Only this destination's thread adds lookups, so the count cannot pass the limit between the
     // check and the add. Lookups of other names, such as a server given before a stop and start,
     // count only toward the process's limit.
-    let pending = lock(&d.looking_up).iter().filter(|n| n.as_str() == host).count();
+    let tag = name_tag(host);
+    let pending = d.looking_up.iter().filter(|s| s.load(Ordering::SeqCst) == tag).count();
     if pending >= MAX_LOOKUPS as usize {
         return Err(Missed::Lookup(Failure::new(Cause::LookupsPending, "an earlier lookup of the server's name has not finished")));
     }
@@ -1580,22 +1584,27 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
     let waiter = std::thread::current();
     let (resolve, owner, name) = (Arc::clone(&hub.seams.resolve), Arc::clone(d), host.to_string());
     let clock = Arc::clone(&hub.seams.clock);
-    lock(&d.looking_up).push(host.to_string());
+    // The process's limit was reserved above, so this destination has a free slot.
+    let Some(slot) = d.looking_up.iter().position(|s| s.compare_exchange(0, tag, Ordering::SeqCst, Ordering::SeqCst).is_ok()) else {
+        ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        return Err(Missed::Lookup(Failure::new(Cause::LookupsPending, "too many lookups of server names have not finished")));
+    };
     d.lookups.fetch_add(1, Ordering::SeqCst);
     let spawned = std::thread::Builder::new().name("stream lookup".into()).spawn(move || {
         let answer = resolve(&name, port);
         // The answer carries when it came, so a try that wakes late still uses an answer in time.
         // Fails when the try stopped waiting, which drops the answer.
         let _ = tx.send((answer, clock.now()));
+        // The slot is free before the process's count drops, so a lookup the count lets in finds one.
+        owner.looking_up[slot].store(0, Ordering::SeqCst);
         ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
-        unlist(&owner.looking_up, &name);
         owner.lookups.fetch_sub(1, Ordering::SeqCst);
         owner.touch();
         waiter.unpark();
     });
     if let Err(e) = spawned {
         ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
-        unlist(&d.looking_up, host);
+        d.looking_up[slot].store(0, Ordering::SeqCst);
         d.lookups.fetch_sub(1, Ordering::SeqCst);
         return Err(Missed::Lookup(Failure::new(Cause::Other, format!("no thread for the lookup: {e}"))));
     }
@@ -1629,12 +1638,13 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
     }
 }
 
-/// Removes one entry of `name` from `names`.
-fn unlist(names: &Mutex<Vec<String>>, name: &str) {
-    let mut names = lock(names);
-    if let Some(i) = names.iter().position(|n| n == name) {
-        names.swap_remove(i);
-    }
+/// A nonzero hash of `name` for the lookup slots. Two names with the same hash count as one name
+/// toward the limit of lookups of one name.
+fn name_tag(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish().max(1)
 }
 
 /// Adds one to `count` unless it already holds `max`, and says whether it added.
@@ -2048,9 +2058,10 @@ pub struct Streaming {
     split: Option<Split>,
     /// The encoders destinations run for themselves, in the order they started.
     own: Mutex<Vec<(Arc<EncoderFeed>, Native)>>,
-    /// The threads that end encoders taken out of `own`. Their encoders count toward the limit
-    /// until they end, and a stop waits for them. Locked after `own` when both are.
-    ending: Mutex<Vec<JoinHandle<()>>>,
+    /// The encoders taken out of `own`, each with the thread that ends it (`None` when it ended
+    /// where it was taken out). They count toward the limit until that thread and the encoder's
+    /// own threads end, and a stop waits for the ending threads. Locked after `own` when both are.
+    ending: Mutex<Vec<(Option<JoinHandle<()>>, Workers)>>,
     /// The caption feeds of the running encoders in `own`, which the stream's encoder copies each
     /// phrase into. Changed only with `own` locked.
     taps: Arc<CaptionTaps>,
@@ -2356,8 +2367,8 @@ impl Streaming {
         if groups.len() >= MAX_SUBSCRIBERS {
             self.drop_unused(&mut groups, true);
         }
-        self.finish_ending(groups.len());
-        if groups.len() >= MAX_SUBSCRIBERS {
+        let ending = self.finish_ending(groups.len());
+        if groups.len() + ending >= MAX_SUBSCRIBERS {
             return Err(PluginError::Failed(format!("a stream can run at most {MAX_SUBSCRIBERS} encoders for its destinations")));
         }
         let start = split.newest().unwrap_or(job.start);
@@ -2432,29 +2443,39 @@ impl Streaming {
         for (_, native) in &unused {
             native.ask_end();
         }
-        if end_here {
-            drop(unused);
-            return;
-        }
+        // An encoder's threads that do not end by its stop deadline are left to end on their own,
+        // so each one stays counted until they have.
         for group in unused {
-            // A thread that cannot start drops its closure, and so the encoder, here.
-            if let Ok(t) = std::thread::Builder::new().name("encoder end".into()).spawn(move || drop(group)) {
-                lock(&self.ending).push(t);
+            let workers = group.1.workers();
+            if end_here {
+                drop(group);
+                lock(&self.ending).push((None, workers));
+                continue;
             }
+            // A thread that cannot start drops its closure, and so the encoder, here.
+            let t = std::thread::Builder::new().name("encoder end".into()).spawn(move || drop(group)).ok();
+            lock(&self.ending).push((t, workers));
         }
     }
 
-    /// Forgets the threads of `ending` whose encoders have ended, and waits for the others when
-    /// they and `running` encoders fill the stream's [`MAX_SUBSCRIBERS`] places, so the encoders
-    /// running at once never pass the limit.
-    fn finish_ending(&self, running: usize) {
+    /// Forgets the encoders of `ending` that have ended, and waits for the ending threads of the
+    /// others when they and `running` encoders fill the stream's [`MAX_SUBSCRIBERS`] places.
+    /// Returns how many still count: an encoder whose threads outlived its stop deadline counts
+    /// until they end, so the encoders running at once never pass the limit.
+    fn finish_ending(&self, running: usize) -> usize {
         let mut ending = lock(&self.ending);
-        ending.retain(|t| !t.is_finished());
+        let ended = |(t, w): &(Option<JoinHandle<()>>, Workers)| t.as_ref().is_none_or(JoinHandle::is_finished) && !w.running();
+        ending.retain(|e| !ended(e));
         if running + ending.len() >= MAX_SUBSCRIBERS {
-            for t in ending.drain(..) {
-                let _ = t.join();
+            // Each ending thread returns by its encoder's stop deadline.
+            for (t, _) in ending.iter_mut() {
+                if let Some(t) = t.take() {
+                    let _ = t.join();
+                }
             }
+            ending.retain(|e| !ended(e));
         }
+        ending.len()
     }
 
     /// Makes the caption feeds of `groups`, the running encoders of `own`, the ones the stream's
@@ -2636,8 +2657,10 @@ impl OutputInstance for Streaming {
         }
         drop(own);
         // Encoders no destination used were asked to end already; the stop waits for them too.
-        for t in lock(&self.ending).drain(..) {
-            let _ = t.join();
+        for (t, _) in lock(&self.ending).drain(..) {
+            if let Some(t) = t {
+                let _ = t.join();
+            }
         }
         self.close_destinations();
         // The copy writes what its ring holds and finishes its file; its failure is in its state,
