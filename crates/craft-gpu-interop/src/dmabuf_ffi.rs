@@ -619,6 +619,9 @@ mod export {
         wgpu_device: wgpu::Device,
         queue: wgpu::Queue,
         ready: Arc<Ready>,
+        /// The last planes found to be textures of `wgpu_device`, so the frames that copy the same
+        /// planes skip the check ([`crate::export::textures_of`]).
+        checked: std::sync::Mutex<Vec<wgpu::Texture>>,
     }
 
     /// Make an export ring of `width` x `height` DMA-BUFs on `device`, whose queue is `queue`.
@@ -680,6 +683,7 @@ mod export {
                 wgpu_device: device.clone(),
                 queue: queue.clone(),
                 ready,
+                checked: std::sync::Mutex::new(Vec::new()),
             },
         ))
     }
@@ -774,6 +778,21 @@ mod export {
     }
 
     impl Exported {
+        /// Whether `planes` are textures of the ring's device. Planes that passed before pass
+        /// without another check; new planes are checked and, when they pass, remembered.
+        fn planes_of_device(&self, planes: &[wgpu::Texture]) -> bool {
+            let Ok(mut checked) = self.checked.lock() else { return crate::export::textures_of(&self.wgpu_device, planes) };
+            if checked.as_slice() == planes {
+                return true;
+            }
+            let of_device = crate::export::textures_of(&self.wgpu_device, planes);
+            if of_device {
+                checked.clear();
+                checked.extend_from_slice(planes);
+            }
+            of_device
+        }
+
         /// The commands that copy `planes`, the luma (R8) and chroma (RG8) textures of one frame,
         /// into image `slot`'s two planes. The planes must be in `TRANSFER_SRC_OPTIMAL`: the
         /// caller's last use of them, already recorded, is a copy from them. Planes of another
@@ -781,7 +800,7 @@ mod export {
         /// textures of `device`, which must be the device the ring was opened on; another device, or
         /// planes of another device, are [`Fallback::ImportFailed`].
         pub(crate) fn copy(&self, device: &wgpu::Device, planes: &[wgpu::Texture], slot: usize) -> Result<wgpu::CommandBuffer, Fallback> {
-            if !is_device(device, &self.device) || !crate::export::textures_of(&self.wgpu_device, planes) {
+            if !is_device(device, &self.device) || !self.planes_of_device(planes) {
                 return Err(Fallback::ImportFailed);
             }
             let dst = self.images.get(slot).ok_or(Fallback::ImportFailed)?.image;
