@@ -300,20 +300,28 @@ pub struct SharedFrame {
     ring: Arc<SharedRing>,
     slot: u8,
     ready: u64,
-    /// Whether a draw has read the picture, for a frame made with [`SharedFrame::watched`].
-    drawn: Option<Arc<AtomicBool>>,
+    /// Whether a draw has read the picture, for a frame made with [`SharedFrame::watched`], and
+    /// how many holders of that record are not copies of the frame: 1 for the [`FrameWatch`], 2
+    /// when the caller of [`SharedFrame::watched_with`] also keeps it.
+    drawn: Option<(Arc<AtomicBool>, usize)>,
 }
 
 /// The capture side's view of a frame made with [`SharedFrame::watched`]: whether every copy of the
 /// frame is gone without a draw having read it, so its buffer can go back at once.
 #[derive(Debug)]
-pub struct FrameWatch(Arc<AtomicBool>);
+pub struct FrameWatch(Arc<AtomicBool>, usize);
 
 impl FrameWatch {
     /// Whether no copy of the frame is left and none was drawn. A draw records itself before it
     /// lets go of its copy, so a frame that was drawn never counts.
     pub fn dropped_undrawn(&mut self) -> bool {
-        Arc::get_mut(&mut self.0).is_some_and(|drawn| !*drawn.get_mut())
+        if Arc::strong_count(&self.0) > self.1 {
+            return false;
+        }
+        // Pairs with the release of each copy's reference, so a draw recorded before its copy
+        // went is seen.
+        std::sync::atomic::fence(Ordering::Acquire);
+        !self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -328,17 +336,35 @@ impl SharedFrame {
     /// A frame like [`SharedFrame::new`] that records whether a draw read it, which
     /// [`SharedFrame::watch`] lets the capture side see.
     pub fn watched(ring: Arc<SharedRing>, slot: usize, ready: u64) -> Option<SharedFrame> {
-        SharedFrame::new(ring, slot, ready).map(|f| SharedFrame { drawn: Some(Arc::new(AtomicBool::new(false))), ..f })
+        SharedFrame::new(ring, slot, ready).map(|f| SharedFrame { drawn: Some((Arc::new(AtomicBool::new(false)), 1)), ..f })
+    }
+
+    /// A frame like [`SharedFrame::watched`] whose record of a draw is `*record`, made on first
+    /// use, when no earlier frame or [`FrameWatch`] holds it any more; otherwise the frame gets a
+    /// record of its own and `*record` is left as it is. A caller that keeps one record per buffer
+    /// makes its frames without allocating once the earlier frames of each buffer are gone. The
+    /// caller keeps `*record` for as long as it checks the watches of the frames that use it.
+    pub fn watched_with(ring: Arc<SharedRing>, slot: usize, ready: u64, record: &mut Option<Arc<AtomicBool>>) -> Option<SharedFrame> {
+        let frame = SharedFrame::new(ring, slot, ready)?;
+        let shared = record.get_or_insert_with(|| Arc::new(AtomicBool::new(false)));
+        let drawn = match Arc::get_mut(shared) {
+            Some(drawn) => {
+                *drawn.get_mut() = false;
+                (Arc::clone(shared), 2)
+            }
+            None => (Arc::new(AtomicBool::new(false)), 1),
+        };
+        Some(SharedFrame { drawn: Some(drawn), ..frame })
     }
 
     /// The capture side's view of a watched frame; `None` for one made with [`SharedFrame::new`].
     pub fn watch(&self) -> Option<FrameWatch> {
-        self.drawn.as_ref().map(|d| FrameWatch(Arc::clone(d)))
+        self.drawn.as_ref().map(|(d, holders)| FrameWatch(Arc::clone(d), *holders))
     }
 
     /// Record that a draw reads the picture. The compositor calls it once the draw is submitted.
     pub fn mark_drawn(&self) {
-        if let Some(drawn) = &self.drawn {
+        if let Some((drawn, _)) = &self.drawn {
             drawn.store(true, Ordering::Release);
         }
     }

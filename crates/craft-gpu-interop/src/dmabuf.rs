@@ -315,6 +315,9 @@ pub struct DmabufStream {
     ready: u64,
     /// What the compositor has read, shared by all of the stream's rings.
     released: Arc<std::sync::atomic::AtomicU64>,
+    /// Each slot's record of whether a draw read its frame, reused by the slot's next frame
+    /// ([`SharedFrame::watched_with`]).
+    drawn: [Option<Arc<std::sync::atomic::AtomicBool>>; MAX_BUFFERS],
 }
 
 #[cfg(target_os = "linux")]
@@ -390,6 +393,7 @@ impl DmabufStream {
             }
         };
         self.ready = self.ready.checked_add(1).ok_or(Fallback::ImportFailed)?;
-        SharedFrame::watched(ring, slot, self.ready).map(Some).ok_or(Fallback::ImportFailed)
+        let record = self.drawn.get_mut(slot).ok_or(Fallback::ImportFailed)?;
+        SharedFrame::watched_with(ring, slot, self.ready, record).map(Some).ok_or(Fallback::ImportFailed)
     }
 }

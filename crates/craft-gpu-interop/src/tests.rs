@@ -372,6 +372,35 @@ fn kept_buffers_whose_frames_were_dropped_undrawn_go_back_without_a_read() {
     assert!(SharedFrame::new(std::sync::Arc::clone(&ring), 0, 4).unwrap().watch().is_none());
 }
 
+#[test]
+fn a_kept_record_of_draws_is_reused_once_its_frames_are_gone() {
+    use std::sync::Arc;
+    let ring = SharedRing::detached(4, 4);
+    let mut record = None;
+    let frame = |record: &mut _, ready| SharedFrame::watched_with(Arc::clone(&ring), 0, ready, record).unwrap();
+    let first = frame(&mut record, 1);
+    let kept = Arc::clone(record.as_ref().unwrap());
+    let mut watch = first.watch().unwrap();
+    assert!(!watch.dropped_undrawn(), "the frame is still alive");
+    // While the first frame's watch is held, a second frame gets a record of its own.
+    let second = frame(&mut record, 2);
+    let mut second_watch = second.watch().unwrap();
+    first.mark_drawn();
+    drop(first);
+    assert!(!watch.dropped_undrawn(), "a drawn frame waits for its read");
+    drop(second);
+    assert!(second_watch.dropped_undrawn(), "the second frame's own record shows no draw");
+    drop((watch, second_watch));
+    // The kept record is free again: the next frame reuses it, with no draw recorded.
+    drop(kept);
+    let third = frame(&mut record, 3);
+    let mut third_watch = third.watch().unwrap();
+    assert_eq!(Arc::strong_count(record.as_ref().unwrap()), 3, "the record, the frame and its watch share one allocation");
+    assert!(!third_watch.dropped_undrawn(), "the frame is still alive");
+    drop(third);
+    assert!(third_watch.dropped_undrawn(), "the reused record starts with no draw");
+}
+
 #[cfg(target_os = "linux")]
 mod dmabuf {
     use std::io::Write;
