@@ -422,30 +422,17 @@
       border: 2px solid #d66076;
     }
     .selection {
-      position: absolute;
-      left: 6.5%;
-      top: 14%;
-      width: 69%;
-      height: 66%;
-      border: 1px solid #8cb7ff;
       pointer-events: none;
     }
-    .selection:before,
-    .selection:after {
-      content: "";
-      position: absolute;
-      width: 6px;
-      height: 6px;
-      background: #fff;
-      border: 1px solid #356fe0;
+    .selection .outline {
+      fill: none;
+      stroke: #8cb7ff;
+      vector-effect: non-scaling-stroke;
     }
-    .selection:before {
-      left: -3px;
-      top: -3px;
-    }
-    .selection:after {
-      right: -3px;
-      bottom: -3px;
+    .selection .handle {
+      fill: #fff;
+      stroke: #356fe0;
+      vector-effect: non-scaling-stroke;
     }
     .canvas-foot {
       height: 32px;
@@ -1247,6 +1234,11 @@
       empty:
         "Design proposal: start with a scene and a source. The empty state keeps capture and output actions separate.",
     };
+    const sampleMarkers = [
+      ["00:02:14", "Opening"],
+      ["00:08:32", "Demo begins"],
+      ["00:17:06", "Audience questions"],
+    ];
     let view = new URLSearchParams(location.search).get("view") || "setup",
       light = new URLSearchParams(location.search).get("theme") === "light",
       studioMode = false,
@@ -1258,11 +1250,7 @@
       scene = 1,
       selected = "Presentation",
       muted = new Set(),
-      markers = [
-        ["00:02:14", "Opening"],
-        ["00:08:32", "Demo begins"],
-        ["00:17:06", "Audience questions"],
-      ];
+      markers = [];
     const app = document.querySelector("#app"),
       chooser = document.querySelector("#screen");
     chooser.innerHTML = views.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
@@ -1297,7 +1285,7 @@
       const hidden = sourceFlags.get(sourceKey(name))?.hidden === true;
       const locked = sourceFlags.get(sourceKey(name))?.locked === true;
       const visibility = hasArtwork ? `<button data-eye="${esc(name)}" aria-label="Toggle visibility of ${esc(name)}" aria-pressed="${hidden}">${hidden ? "○" : "◉"}</button>` : "";
-      return `<div class="source ${selected === name ? "selected" : ""}"><button data-source="${esc(name)}" class="row" style="color:inherit;padding:0;flex:1;text-align:left"><span class="type">${type}</span>${esc(name)}</button>${visibility}<button data-lock="${esc(name)}" aria-label="Toggle lock for ${esc(name)}" aria-pressed="${locked}">${locked ? "▣" : "◇"}</button></div>`;
+      return `<div class="source ${selected === name ? "selected" : ""}"><button data-source="${esc(name)}" aria-pressed="${selected === name}" class="row" style="color:inherit;padding:0;flex:1;text-align:left"><span class="type">${type}</span>${esc(name)}</button>${visibility}<button data-lock="${esc(name)}" aria-label="Toggle lock for ${esc(name)}" aria-pressed="${locked}">${locked ? "▣" : "◇"}</button></div>`;
     }
     function scenes() {
       const sources = [...sampleSources(), ...sceneSources()].map(([name, icon, hasArtwork]) => source(name, icon, hasArtwork)).join("");
@@ -1306,8 +1294,9 @@
     function channel(name, db, level) {
       const safe = view === "safe";
       const off = muted.has(name);
+      const offProgram = paused || audioControls.get("Program " + name) === false;
       db = channelLevels.get(name) ?? db;
-      return `<div class="channel"><div class="row between name"><b>${name}</b><span class="${safe ? "muted" : off ? "warning" : paused ? "muted" : "good"}" style="font-size:10px">${safe ? "Idle" : off ? "Muted" : paused ? "Off Program" : "Active"}</span></div><div class="meter" style="--level:${safe || off ? "0" : level}%"></div><div class="scale mono"><span>−60</span><span>−30</span><span>−12</span><span>0</span></div><label><span class="sr" style="font-size:10px;color:var(--muted)">${name} volume</span><input data-gain="${name}" ${safe ? "disabled" : ""} aria-label="${name} volume" type="range" min="-60" max="6" value="${db}"></label><div class="row"><button data-mute="${name}" ${safe ? "disabled" : ""} aria-pressed="${off}">${off ? "Unmute" : "Mute"}</button><button data-monitor="${name}" ${safe ? "disabled" : ""} aria-label="Change monitoring for ${name}" aria-pressed="${audioControls.get("Monitor " + name) ?? false}">Monitor ${audioControls.get("Monitor " + name) ? "on" : "off"}</button><span class="grow"></span><span data-db class="mono" style="font-size:10px">${db} dB</span></div></div>`;
+      return `<div class="channel"><div class="row between name"><b>${name}</b><span class="${safe ? "muted" : off ? "warning" : offProgram ? "muted" : "good"}" style="font-size:10px">${safe ? "Idle" : off ? "Muted" : offProgram ? "Off Program" : "Active"}</span></div><div class="meter" style="--level:${safe || off ? "0" : level}%"></div><div class="scale mono"><span>−60</span><span>−30</span><span>−12</span><span>0</span></div><label><span class="sr" style="font-size:10px;color:var(--muted)">${name} volume</span><input data-gain="${name}" ${safe ? "disabled" : ""} aria-label="${name} volume" type="range" min="-60" max="6" value="${db}"></label><div class="row"><button data-mute="${name}" ${safe ? "disabled" : ""} aria-pressed="${off}">${off ? "Unmute" : "Mute"}</button><button data-monitor="${name}" ${safe ? "disabled" : ""} aria-label="Change monitoring for ${name}" aria-pressed="${audioControls.get("Monitor " + name) ?? false}">Monitor ${audioControls.get("Monitor " + name) ? "on" : "off"}</button><span class="grow"></span><span data-db class="mono" style="font-size:10px">${db} dB</span></div></div>`;
     }
     function mixer() {
       if (view === "empty") {
@@ -1327,8 +1316,20 @@
         return `<div class="canvas-stage"><div class="safe-canvas"><div class="brand" style="width:46px;height:46px;font-size:24px">S</div><h2>Build your first scene</h2><p>Add your screen, a camera, or a media file. Arrange the sources here before starting an output.</p><button class="primary" data-action="add-source">+ Add a source</button><button data-action="import">Import a scene collection</button></div></div>`;
       if (view === "safe")
         return `<div class="canvas-stage"><div class="safe-canvas"><div class="pill warning">SAFE MODE</div><h2>Your sources are stopped</h2><p>You can edit this collection. Cameras, capture, audio, and media start when you leave Safe Mode.</p><button class="primary" data-action="leave-safe">Leave Safe Mode</button></div></div>`;
-      const picture = `<div class="canvas-wrap ${studioMode ? "program" : ""} ${showGuides && !studioMode ? "guides" : ""}">${art("program", studioMode ? programScene : scene)}<span class="tally ${onAir() ? "onair" : ""}">${onAir() ? "PGM · LIVE" : studioMode ? "PGM" : "CANVAS"}</span>${!studioMode ? '<div class="selection"></div>' : ""}${paused ? pauseArtwork() : ""}</div>`;
+      const picture = `<div class="canvas-wrap ${studioMode ? "program" : ""} ${showGuides && !studioMode ? "guides" : ""}">${art("program", studioMode ? programScene : scene)}<span class="tally ${onAir() ? "onair" : ""}">${onAir() ? "PGM · LIVE" : studioMode ? "PGM" : "CANVAS"}</span>${paused ? pauseArtwork() : ""}</div>`;
       return `<div class="canvas-stage">${studioMode ? `<div class="studio-stage"><div><div class="canvas-wrap ${showGuides ? "guides" : ""}">${art("preview", scene)}<span class="tally">PVW · ${esc(sceneNames[scene])}</span></div><div class="transition"><button data-action="cut">Cut</button><button class="primary" data-action="transition">Transition</button><button data-action="fade">Fade</button></div><p class="muted" style="text-align:center;font-size:10px">Fade · 300 ms</p></div><div>${picture}</div></div>` : picture}</div>`;
+    }
+
+    function showCanvasSelection() {
+      if (studioMode || paused) return;
+      const layer = app.querySelector(`.canvas-wrap svg [data-demo-layer="${CSS.escape(selected)}"]:not([display="none"])`);
+      if (!layer) return;
+      const { x, y, width, height } = layer.getBBox();
+      layer.ownerSVGElement.insertAdjacentHTML("beforeend", `<g class="selection" aria-hidden="true">
+        <rect class="outline" x="${x}" y="${y}" width="${width}" height="${height}"/>
+        <rect class="handle" x="${x - 4}" y="${y - 4}" width="8" height="8"/>
+        <rect class="handle" x="${x + width - 4}" y="${y + height - 4}" width="8" height="8"/>
+      </g>`);
     }
     function transformContent() {
       return `<div class="field"><span>Position</span><span class="value mono">X 124 &nbsp; Y 148</span></div><div class="field"><span>Size</span><span class="value mono">1280 × 724</span></div><div class="field"><span>Rotation</span><span class="value mono">0°</span></div><div class="row"><button data-action="fit">Fit to screen</button><button data-action="reset-transform">Reset</button></div>`;
@@ -1373,9 +1374,10 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       document.querySelector("#review-note").textContent = notes[activeDialog ?? view];
       applyTheme();
       const safe = view === "safe";
-      app.innerHTML = `<div class="menubar"><span class="brand">S</span><button data-menu="File">File</button><button data-menu="Edit">Edit</button><button data-menu="View">View</button><button data-menu="Docks">Docks</button><button class="more" data-menu="Profile">Profile</button><button class="more" data-menu="Scene Collection">Scene Collection</button><button class="extra" data-menu="Tools">Tools</button><button class="extra" data-menu="Help">Help</button><span class="grow"></span><span class="muted" style="font-size:10px">StudioCraft</span></div><div class="toolbar"><div class="seg"><button data-mode="edit" aria-pressed="${!studioMode}" class="${!studioMode ? "active" : ""}">Edit</button><button data-mode="studio" aria-pressed="${studioMode}" ${view === "empty" ? "disabled" : ""} class="${studioMode ? "active" : ""}">Studio</button></div><div class="divider"></div><span class="project title">Field Notes <span class="muted" style="font-weight:400;font-size:11px">/ Workshop</span></span><span class="grow"></span><span class="format muted" style="font-size:11px">1080p · 60 fps</span><button data-action="record" aria-label="${recording ? "Stop recording" : "Start recording"}" ${safe ? "disabled" : ""} class="${recording ? "danger" : ""}">${recording ? "■" : "●"} <span class="output-label">${recording ? "REC" : "Record"}</span>${recording ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button class="${live ? "danger" : "primary"}" data-action="live" aria-label="${live ? "Stop streaming" : "Go Live"}" ${safe ? "disabled" : ""}>${live ? "◈" : "↗"} <span class="output-label">${onAir() ? "LIVE" : live ? "STREAM" : "Go Live"}</span>${live ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button data-action="pause" aria-label="${paused ? "Resume program" : "Pause program"}" ${safe ? "disabled" : ""}>${paused ? "▶" : "Ⅱ"} <span class="output-label">${paused ? "Resume " + pauseClock() : "Pause"}</span></button></div>${safe ? '<div class="banner"><b>Safe Mode is on.</b><span class="detail">No source is running. The control server is stopped.</span><span class="grow"></span><button data-action="leave-safe">Leave Safe Mode</button></div>' : paused ? `<div class="banner"><b>Viewers see the pause screen.</b><span class="detail">Scene audio is muted · Example countdown ${pauseClock()}</span><span class="grow"></span><button data-action="extend">+1 min</button><button data-action="pause">Resume</button></div>` : ""}<div class="workspace"><aside class="left">${view === "empty" ? `<div class="panel-head">Scenes<button data-action="add-scene">+</button></div><div class="source selected">Scene 1</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sceneSources().length ? sceneSources().map(([name, icon]) => source(name, icon)).join("") : '<p class="helptext" style="padding:14px">This scene has no sources.</p>'}` : scenes()}</aside><section class="center"><div class="canvas-head"><b>${studioMode ? "Studio" : "Preview"}</b><span class="muted">1920 × 1080</span><span class="grow"></span><button class="canvas-tools" data-action="guides" aria-pressed="${showGuides}">Safe areas</button><button data-action="inspector">Inspector</button></div>${canvas()}<div class="canvas-foot"><span class="muted">${studioMode ? `Program: ${esc(sceneNames[programScene])} · Preview: ${esc(sceneNames[scene])}` : `${view === "empty" ? "Scene 1" : esc(sceneNames[scene])} · ${esc(selected)}`}</span><span class="muted mono">${live ? "Output 60 fps" : "Fit · 42%"}</span></div>${mixer()}</section><aside class="rail">${safe ? inspector() : studioMode ? health() : setupRail()}</aside></div><footer class="status"><span class="${onAir() ? "good" : "muted"}">● ${streamLabel()}</span><span class="${recording ? "warning" : "muted"}">${recording ? "● REC 00:18:42" : "Recording idle"}</span><span class="optional muted">${replayActive ? "Replay active" : "Replay off"}</span><span class="grow"></span><span class="muted optional">Profile: Workshop</span><span class="mono muted">60 fps</span><span class="mono good">0 skipped</span></footer>`;
+      app.innerHTML = `<div class="menubar"><span class="brand">S</span><button data-menu="File">File</button><button data-menu="Edit">Edit</button><button data-menu="View">View</button><button data-menu="Docks">Docks</button><button class="more" data-menu="Profile">Profile</button><button class="more" data-menu="Scene Collection">Scene Collection</button><button class="extra" data-menu="Tools">Tools</button><button class="extra" data-menu="Help">Help</button><span class="grow"></span><span class="muted" style="font-size:10px">StudioCraft</span></div><div class="toolbar"><div class="seg"><button data-mode="edit" aria-pressed="${!studioMode}" class="${!studioMode ? "active" : ""}">Edit</button><button data-mode="studio" aria-pressed="${studioMode}" ${view === "empty" ? "disabled" : ""} class="${studioMode ? "active" : ""}">Studio</button></div><div class="divider"></div><span class="project title">Field Notes <span class="muted" style="font-weight:400;font-size:11px">/ Workshop</span></span><span class="grow"></span><span class="format muted" style="font-size:11px">1080p · 60 fps</span><button data-action="record" aria-label="${recording ? "Stop recording" : "Start recording"}" ${safe ? "disabled" : ""} class="${recording ? "danger" : ""}">${recording ? "■" : "●"} <span class="output-label">${recording ? "REC" : "Record"}</span>${recording ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button class="${live ? "danger" : "primary"}" data-action="live" aria-label="${live ? "Stop streaming" : "Go Live"}" ${safe ? "disabled" : ""}>${live ? "◈" : "↗"} <span class="output-label">${onAir() ? "LIVE" : live ? "STREAM" : "Go Live"}</span>${live ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button data-action="pause" aria-label="${paused ? "Resume program" : "Pause program"}" ${safe ? "disabled" : ""}>${paused ? "▶" : "Ⅱ"} <span class="output-label">${paused ? "Resume " + pauseClock() : "Pause"}</span></button></div>${safe ? '<div class="banner"><b>Safe Mode is on.</b><span class="detail">No source is running. The control server is stopped.</span><span class="grow"></span><button data-action="leave-safe">Leave Safe Mode</button></div>' : paused ? `<div class="banner"><b>Viewers see the pause screen.</b><span class="detail">Scene audio is muted · Example countdown ${pauseClock()}</span><span class="grow"></span><button data-action="extend">+1 min</button><button data-action="pause">Resume</button></div>` : ""}<div class="workspace"><aside class="left">${view === "empty" ? `<div class="panel-head">Scenes<button data-action="add-scene">+</button></div><div class="source selected">Scene 1</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sceneSources().length ? sceneSources().map(([name, icon]) => source(name, icon)).join("") : '<p class="helptext" style="padding:14px">This scene has no sources.</p>'}` : scenes()}</aside><section class="center"><div class="canvas-head"><b>${studioMode ? "Studio" : "Preview"}</b><span class="muted">1920 × 1080</span><span class="grow"></span><button class="canvas-tools" data-action="guides" aria-pressed="${showGuides}">Safe areas</button><button data-action="inspector" ${selected ? "" : "disabled"}>Inspector</button></div>${canvas()}<div class="canvas-foot"><span class="muted">${studioMode ? `Program: ${esc(sceneNames[programScene])} · Preview: ${esc(sceneNames[scene])}` : `${view === "empty" ? "Scene 1" : esc(sceneNames[scene])} · ${esc(selected)}`}</span><span class="muted mono">${live ? "Output 60 fps" : "Fit · 42%"}</span></div>${mixer()}</section><aside class="rail">${safe || view === "empty" ? (selected ? inspector() : "") : studioMode ? health() : setupRail()}</aside></div><footer class="status"><span class="${onAir() ? "good" : "muted"}">● ${streamLabel()}</span><span class="${recording ? "warning" : "muted"}">${recording ? "● REC 00:18:42" : "Recording idle"}</span><span class="optional muted">${replayActive ? "Replay active" : "Replay off"}</span><span class="grow"></span><span class="muted optional">Profile: Workshop</span><span class="mono muted">60 fps</span><span class="mono good">0 skipped</span></footer>`;
       const mixerBody = app.querySelector(".mixer-body");
       if (mixerBody) mixerBody.scrollLeft = mixerScroll;
+      showCanvasSelection();
       app.querySelector(".left").scrollTop = sourcesScroll;
       if (activeDialog) showDialog(activeDialog);
       restoreFocus(focus);
@@ -1440,8 +1442,10 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       if (which === "markers")
         html = dialog(
           "Markers and files",
-          "One session marker can mark the recording, stream copy, and audio tracks.",
-          `<div class="row between"><span class="pill ${markerTargets().length ? "good" : ""}">${markerTargets().length ? "● Session running" : "Last session"}</span><button class="primary" data-action="marker" ${markerTargets().length ? "" : "disabled"}>+ Add marker</button></div><div class="timeline mono"><span>00:00</span>${markers.map(([time]) => `<span>◆ ${esc(time.slice(3))}</span>`).join("")}<span>18:42</span></div><div class="events">${markers.map(([t, n, targets], i) => `<div class="event"><span class="mono muted">${t}</span><span style="color:var(--accent)">◆</span><input aria-label="Marker ${i + 1} name" data-marker="${i}" value="${esc(markerDrafts.get(i) ?? n)}"><span class="muted hide-small">${targets ?? "Recording · Copy · Tracks"}</span><button data-action="rename-marker" data-index="${i}">Save name</button></div>`).join("")}</div><div class="eyebrow" style="margin-top:24px">Output files</div><div class="field"><span>Recording</span><span class="mono">${esc(recordingName)}</span></div><div class="field"><span>Stream copy</span><span class="mono">Stream 2026-11-28 14-30-00.mkv</span></div><div class="field"><span>Audio session</span><span class="mono">Workshop Audio/Workshop.scraft</span></div><p class="helptext">A recording or stream copy writes its .otio timeline when its file finishes successfully and has at least one marker. The audio session is completed when its take ends.</p>`,
+          returnOutputs
+            ? "Try markers with a sample take. Closing the dialog returns to your previous session."
+            : "One session marker can mark the recording, stream copy, and audio tracks.",
+          `<div class="row between"><span class="pill ${markerTargets().length ? "good" : ""}">${markerTargets().length ? "● Session running" : completedFiles.length ? "Last session" : "No session yet"}</span><button class="primary" data-action="marker" ${markerTargets().length ? "" : "disabled"}>+ Add marker</button></div>${markerTargets().length || completedFiles.length ? `<div class="timeline mono"><span>00:00</span>${markers.map(([time]) => `<span>◆ ${esc(time.slice(3))}</span>`).join("")}<span>18:42</span></div>` : ""}<div class="events">${markers.map(([t, n, targets], i) => `<div class="event"><span class="mono muted">${t}</span><span style="color:var(--accent)">◆</span><input aria-label="Marker ${i + 1} name" data-marker="${i}" value="${esc(markerDrafts.get(i) ?? n)}"><span class="muted hide-small">${esc(targets)}</span><button data-action="rename-marker" data-index="${i}">Save name</button></div>`).join("")}</div>${markerFiles()}<p class="helptext">A recording or stream copy writes its .otio timeline when its file finishes successfully and has at least one marker. The audio session is completed when its take ends.</p>`,
           `<button data-action="show-folder">Show recording folder</button>`,
         );
       if (which === "staged")
@@ -1486,6 +1490,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
     let activeDialog = null;
     let programScene = 1;
     let recordingName = "Workshop.mkv";
+    const completedFiles = [];
     let showGuides = false;
     let presentedSlot = 0;
     let inspectorTab = "Transform";
@@ -1603,10 +1608,15 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       return files + (files === 1 ? " WAV file" : " WAV files");
     }
 
-    function tracksActive() {
-      if (settingsValues.get("audio tracks") === false) return false;
+    function trackedOutput() {
+      if (settingsValues.get("audio tracks") === false) return "";
       const follow = settingsValues.get("Audio tracks follow");
-      return follow === "Recording" ? recording : follow === "Stream" ? live : live || recording;
+      if (recording && follow !== "Stream") return "Recording";
+      return live && follow !== "Recording" ? "Stream" : "";
+    }
+
+    function tracksActive() {
+      return Boolean(trackedOutput());
     }
 
     function recordingSettingsSupported() {
@@ -1617,7 +1627,19 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
 
     function updateRecordingName() {
       const format = settingsValues.get("Recording format") ?? "MKV";
-      recordingName = recordingSettingsSupported() ? "Workshop." + format.toLowerCase() : "Workshop.mkv (sample)";
+      recordingName = recordingSettingsSupported()
+        ? outputFileName("Recording", "Workshop", format.toLowerCase())
+        : "Workshop.mkv (sample)";
+    }
+
+    function completedTakeCount(target) {
+      return returnOutputs ? 0 : completedFiles.filter(([type]) => type === target).length;
+    }
+
+    function outputFileName(target, stem, extension) {
+      const completed = completedTakeCount(target);
+      const suffix = completed ? " " + (completed + 1) : "";
+      return `${stem}${suffix}.${extension}`;
     }
 
     function routingLevel(name, fallback) {
@@ -1632,6 +1654,58 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         live && streamCopyActive && "Copy",
         tracksActive() && "Tracks",
       ].filter(Boolean);
+    }
+
+    function seedMarkerSample() {
+      const targets = markerTargets().join(" · ");
+      return sampleMarkers.map(([time, label]) => [time, label, targets]);
+    }
+
+    function currentOutputFiles() {
+      const targets = markerTargets();
+      const streamName = "Stream 2026-11-28 14-30-00";
+      const streamCopyName = outputFileName("Copy", streamName, "mkv");
+      const audioOutput = trackedOutput();
+      const audioStem = audioOutput === "Recording"
+        ? recordingName.split(".")[0]
+        : streamCopyActive ? streamCopyName.split(".")[0] : streamName;
+      const audioTakes = returnOutputs ? 0 : completedFiles.filter(([type, , , , stem]) =>
+        type === "Tracks" && stem === audioStem).length;
+      const audioName = audioTakes ? `${audioStem} (${audioTakes + 1})` : audioStem;
+      return [
+        ["Recording", "Recording", recordingName],
+        ["Copy", "Stream copy", streamCopyName],
+        ["Tracks", "Audio session", `${audioName} Audio/${audioName}.scraft`, audioOutput, audioStem],
+      ].filter(([target]) => targets.includes(target));
+    }
+
+    function updateMarkerSession(previous) {
+      const active = markerTargets();
+      if (!previous.length && active.length) {
+        completedFiles.length = 0;
+        markers.length = 0;
+        markerDrafts.clear();
+      }
+      for (const file of previous) {
+        const [target, , , output] = file;
+        if (!active.includes(target) || (target === "Tracks" && output !== trackedOutput())) {
+          completedFiles.push(file);
+        }
+      }
+    }
+
+    function markerFiles() {
+      const active = currentOutputFiles();
+      const finished = returnOutputs ? [] : completedFiles;
+      const groups = [
+        ["Current output files", active],
+        [active.length ? "Completed output files" : "Last session files", finished],
+      ];
+      return groups.filter(([, files]) => files.length).map(([heading, files]) =>
+        `<div class="eyebrow" style="margin-top:24px">${heading}</div>${files.map(([, label, name]) =>
+          `<div class="field"><span>${label}</span><span class="mono">${esc(name)}</span></div>`
+        ).join("")}`
+      ).join("") || '<p class="helptext">No sample files to show.</p>';
     }
 
     function restoreSettings() {
@@ -1657,6 +1731,8 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         streamCopyActive = settingsValues.get("stream copy") ?? true;
         destinations[0].checkPassed = false;
         recording = ["live", "markers", "pause"].includes(v);
+        markers = recording ? seedMarkerSample() : [];
+        completedFiles.length = 0;
         replayActive = recording;
         if (recording) updateRecordingName();
         paused = v === "pause";
@@ -1676,6 +1752,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         streamCopyActive = returnOutputs.streamCopyActive;
         recording = returnOutputs.recording;
         recordingName = returnOutputs.recordingName;
+        markers = returnOutputs.markers;
         destinations.forEach((destination, index) => Object.assign(destination, returnOutputs.destinations[index]));
         returnOutputs = null;
       }
@@ -1712,16 +1789,14 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         setView(next);
         return;
       }
-      const needsSample = !live && (next === "destinations" || (next === "markers" && !recording));
+      const needsSample = view !== "safe" && !live &&
+        (next === "destinations" || (next === "markers" && !recording && !completedFiles.length));
       if (needsSample) {
-        if (view === "safe") {
-          setView(next);
-          return;
-        }
-        returnOutputs ??= { live, streamCopyActive, recording, recordingName, destinations: destinations.map((destination) => ({ ...destination })) };
+        returnOutputs = { live, streamCopyActive, recording, recordingName, markers, destinations: destinations.map((destination) => ({ ...destination })) };
         live = true;
         streamCopyActive = settingsValues.get("stream copy") ?? true;
         recording = next === "markers" || returnOutputs.recording;
+        if (next === "markers") markers = seedMarkerSample();
         if (recording && !returnOutputs.recording) updateRecordingName();
         resetDestinations();
       }
@@ -1870,23 +1945,29 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         case "toggle-theme":
           toggleTheme();
           break;
-        case "record":
+        case "record": {
           if (!recording && !recordingSettingsSupported()) {
             toast("Choose MKV and Compact, High, or Pristine quality for H.264 (built in).");
             break;
           }
+          const previous = currentOutputFiles();
           recording = !recording;
+          updateMarkerSession(previous);
           if (recording) updateRecordingName();
           render();
           break;
-        case "live":
+        }
+        case "live": {
+          const previous = currentOutputFiles();
           live = !live;
           if (live) {
             streamCopyActive = settingsValues.get("stream copy") ?? true;
             resetDestinations();
           }
+          updateMarkerSession(previous);
           render();
           break;
+        }
         case "pause":
           paused = !paused;
           if (paused) pauseSeconds = 272;
@@ -1966,12 +2047,15 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
           render();
           toast("Backup destination connected in this preview.");
           break;
-        case "apply-settings":
+        case "apply-settings": {
+          const previous = currentOutputFiles();
           settingsValues.clear();
           for (const [key, value] of settingsDraft) settingsValues.set(key, value);
+          updateMarkerSession(previous);
           closeDialog();
           toast("Output settings applied in this preview.");
           break;
+        }
         case "check-connection": {
           const index = Number(d.index);
           const destination = destinations[index];
