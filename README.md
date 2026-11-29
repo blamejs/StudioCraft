@@ -23,12 +23,13 @@
 <br>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/main-window.png" alt="The StudioCraft main window: a scene with a looping fractal video above a caption bar fills the preview, with the video selected. Below it, the Scenes dock lists four scenes, the Sources dock lists the scene's four sources, and the Audio Mixer dock shows meters and faders for three audio sources" width="100%">
-  <br><sub><b>The main window</b>: the preview above, and the Scenes, Sources and Audio Mixer docks below</sub>
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workshop-edit.png" alt="Edit mode shows workshop slides and an illustrated host above the Scenes, Sources and Audio Mixer docks" width="100%">
+  <br><sub><b>Edit mode.</b> Arrange sources on the canvas and mix the audio below it.</sub>
 </p>
 
 <p align="center">
   <a href="#a-look-around">A look around</a> ·
+  <a href="#future-workspace-design">Future workspace design</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features-at-a-glance">Features</a> ·
@@ -50,8 +51,8 @@ and Linux.
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/studio-mode.png" alt="Studio mode: the Be Right Back scene waits in the preview on the left and the Starting Soon scene plays in the program on the right. The Transition, Cut and Fade buttons sit between them, and Swipe is chosen in the transition picker" width="100%">
-  <p align="center"><sub><b>Studio mode</b>: edit the next scene beside the live one, then send it to the program</sub></p>
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workshop-studio.png" alt="The Questions scene in Preview beside the Workshop scene in Program, with Transition, Cut and Fade between them" width="100%">
+  <p align="center"><sub><b>Studio mode.</b> Prepare the next scene while Program keeps showing the current scene.</sub></p>
 </td>
 <td width="50%" valign="top">
   <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/transition.png" alt="A swipe transition halfway through: the Feature scene, a fractal video above a caption bar, slides in from the left and covers the Starting Soon scene" width="100%">
@@ -64,17 +65,47 @@ and Linux.
   <p align="center"><sub><b>Audio Mixer and filters</b>: meters, faders and a compressor on a music bed</sub></p>
 </td>
 <td width="50%" valign="top">
-  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/settings.png" alt="The Settings window on its Stream tab: an example RTMP server address, a hidden stream key, the video and audio bitrates, the x264 encoder with its CPU usage preset, and the keyframe interval" width="100%">
-  <p align="center"><sub><b>Settings</b>: General, Stream, Output, Audio, Video and Hotkeys tabs</sub></p>
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workshop-destinations.png" alt="The Streaming window lists two example destinations, each with its own enabled setting and Check Connection action" width="100%">
+  <p align="center"><sub><b>Streaming.</b> Manage destinations separately and check each connection.</sub></p>
 </td>
 </tr>
 <tr>
-<td colspan="2" valign="top">
+<td width="50%" valign="top">
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workshop-stream-settings.png" alt="Stream settings show the encoder, bitrates, the option to save a copy, and reconnect settings" width="100%">
+  <p align="center"><sub><b>Stream settings.</b> Set the encoder, retry policy and whether to save a local copy.</sub></p>
+</td>
+<td width="50%" valign="top">
   <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/scopes.png" alt="The Scopes window shows the RGB parade of the program output: the red, green and blue levels of a scene with a fractal video above a caption bar" width="100%">
   <p align="center"><sub><b>Scopes</b>: a waveform, an RGB parade, a histogram, or a YUV or HLS vectorscope of the program</sub></p>
 </td>
 </tr>
 </table>
+
+## Future workspace design
+
+The proposed workspace keeps Scenes and Sources beside the canvas and the mixer below it.
+In Edit mode, the Inspector shows the selected source and its settings. In Studio mode,
+the Program view gets more space and an output panel shows stream, recording and replay status.
+The design also gives destination diagnostics, audio routing, session markers and staged windows
+their own views.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workspace-prototype-edit.png" alt="Proposed Edit workspace with scene tiles and sources on the left, a canvas and mixer in the center, and the source inspector on the right" width="100%">
+  <p align="center"><sub><b>Proposed Edit workspace.</b> Arrange scenes and inspect the selected source.</sub></p>
+</td>
+<td width="50%" valign="top">
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workspace-prototype-studio.png" alt="Proposed Studio workspace with a larger Program pane, transition controls under Preview, and destination and recording status on the right" width="100%">
+  <p align="center"><sub><b>Proposed Studio workspace.</b> See Program and output status at the same time.</sub></p>
+</td>
+</tr>
+</table>
+
+Download the [interactive prototype](https://github.com/blamejs/StudioCraft/blob/main/docs/prototypes/workspace.html)
+using **Download raw file**, then open `workspace.html` in your browser. Use the View selector above the workspace to
+switch between ten screens and the theme button to try light and dark. The controls simulate
+a workshop session using sample scenes, files and output states.
 
 ## Download and install
 
@@ -106,6 +137,8 @@ in StudioCraft without `ffmpeg`. Recording with an encoder other than the built-
 
 - [Sources](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#sources) capture
   displays, windows, cameras, pictures, text, colors, media files and audio devices.
+- [Staged windows](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#staged-windows)
+  let you prepare up to six windows or displays and switch between them on Windows and macOS.
 - [Filters](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#filters) correct
   color, key, crop, mask, scroll and sharpen the picture, and shape the sound.
 - [Transitions](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#transitions)
@@ -114,8 +147,17 @@ in StudioCraft without `ffmpeg`. Recording with an encoder other than the built-
   meters, faders, sync offsets and monitoring.
 - [Recording](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#recording) writes
   MKV, MP4 and MOV files, and the replay buffer saves the last seconds on demand.
+- Enable [Audio tracks](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#audio-tracks)
+  in Settings › Output to write the program mix and eligible sources to separate WAV files. A
+  [session marker](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#recording-markers)
+  can mark the recording, stream copy and audio take together.
 - [Streaming](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#streaming) sends
-  the program to an RTMP server at a constant bitrate.
+  the program to as many as 16 RTMP or RTMPS destinations. The built-in software H.264 encoder
+  uses a constant bitrate. Each destination has its own connection check and retry status.
+  To [save a copy](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#copy-of-the-stream)
+  of the stream as an MKV file, enable the copy and set the keyframe interval to 2 seconds or less.
+- The [pause screen](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#pause-screen)
+  shows a countdown or placeholder while recording and streaming continue.
 - [Hardware acceleration](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#hardware-acceleration)
   picks the graphics adapter and the hardware encoder.
 - The [interface](https://github.com/blamejs/StudioCraft/blob/main/docs/features.md#interface) has

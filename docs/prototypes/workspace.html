@@ -1,0 +1,2113 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>StudioCraft | Workspace prototype</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #111316;
+      color: #e6e9ee;
+      font:
+        13px Inter,
+        "Segoe UI",
+        sans-serif;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid #9ebeff;
+      outline-offset: 3px;
+    }
+    button {
+      border: 1px solid var(--line, #3a414d);
+      background: var(--raised, #252b35);
+      color: inherit;
+      border-radius: 6px;
+      padding: 7px 11px;
+      white-space: nowrap;
+    }
+    button:hover {
+      filter: brightness(1.15);
+    }
+    button:disabled {
+      cursor: default;
+      opacity: 0.5;
+    }
+    button.active {
+      background: var(--selection, #233c63);
+      border-color: var(--accent, #659eff);
+      color: var(--text, #eff4ff);
+    }
+    button.primary {
+      background: #356fe0;
+      border-color: #5588ed;
+      color: #fff;
+    }
+    button.danger {
+      background: #832d39;
+      border-color: #bd4659;
+      color: #fff;
+    }
+    .muted {
+      color: var(--muted, #a9b3c2);
+    }
+    .good {
+      color: var(--green, #6cd6a4);
+    }
+    .warning {
+      color: var(--amber, #f2c574);
+    }
+    .mono {
+      font-family: Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    small {
+      font-size: 11px;
+    }
+    .grow {
+      flex: 1;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .between {
+      justify-content: space-between;
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 4px 7px;
+      font-size: 11px;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+    .gallery {
+      height: 64px;
+      padding: 0 24px;
+      border-bottom: 1px solid #343b46;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: #171b21;
+    }
+    .gallery h1 {
+      font-size: 15px;
+      margin: 0;
+    }
+    .gallery p {
+      font-size: 11px;
+      color: #a9b3c2;
+      margin: 4px 0 0;
+    }
+    .gallery select {
+      color: #e6e9ee;
+      background: #262c36;
+      border: 1px solid #485160;
+      padding: 8px;
+      border-radius: 5px;
+      max-width: 290px;
+    }
+    .review-note {
+      padding: 10px 24px;
+      color: #b6c0ce;
+      font-size: 12px;
+      min-height: 38px;
+      border-bottom: 1px solid #343b46;
+    }
+    .app {
+      --bg: #171b21;
+      --surface: #1d222b;
+      --raised: #272e39;
+      --line: #363f4d;
+      --muted: #aab6c7;
+      --text: #e8edf5;
+      --accent: #83adff;
+      --selection: #263e62;
+      --green: #6cd6a4;
+      --amber: #f2c574;
+      --well: #11151b;
+      color: var(--text);
+      background: var(--bg);
+      height: calc(100vh - 102px);
+      min-height: 650px;
+      display: flex;
+      flex-direction: column;
+    }
+    .app.light {
+      --bg: #e8ecf2;
+      --surface: #f8f9fc;
+      --raised: #fff;
+      --line: #bec7d4;
+      --muted: #515e70;
+      --text: #1b283b;
+      --accent: #2457af;
+      --selection: #dce8ff;
+      --green: #176543;
+      --amber: #815000;
+      --well: #d7dfe9;
+    }
+    .brand {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: #356fe0;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 600;
+    }
+    .menubar {
+      height: 38px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+    .menubar button {
+      padding: 4px 7px;
+      border: 0;
+      background: transparent;
+      font-size: 12px;
+    }
+    .toolbar {
+      height: 55px;
+      flex-shrink: 0;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    .seg {
+      display: flex;
+      gap: 3px;
+      background: var(--well);
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      padding: 6px 14px;
+    }
+    .seg button.active {
+      background: var(--raised);
+      color: var(--text);
+      box-shadow: 0 1px 3px #0003;
+    }
+    .title {
+      font-weight: 600;
+    }
+    .toolbar .divider {
+      height: 25px;
+      width: 1px;
+      background: var(--line);
+    }
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 244px minmax(300px, 1fr) 292px;
+      gap: 1px;
+      background: var(--line);
+    }
+    .panel {
+      background: var(--surface);
+      min-height: 0;
+      overflow: auto;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 42px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--line);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .panel-head button {
+      padding: 2px 7px;
+      font-size: 16px;
+      background: transparent;
+    }
+    .left {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .scenes {
+      padding: 10px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+    .scene {
+      padding: 0;
+      overflow: hidden;
+      text-align: left;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      position: relative;
+      white-space: normal;
+    }
+    .scene.chosen {
+      border: 2px solid var(--accent);
+    }
+    .scene .thumb {
+      height: 56px;
+      position: relative;
+      background: linear-gradient(135deg, #172344, #39567c);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-size: 10px;
+    }
+    .scene .label {
+      display: block;
+      padding: 7px;
+      font-size: 11px;
+    }
+    .scene .key {
+      position: absolute;
+      right: 4px;
+      top: 4px;
+      border-radius: 3px;
+      background: #111b;
+      color: #fff;
+      font-size: 9px;
+      padding: 2px 4px;
+    }
+    .source {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      padding: 10px 12px;
+      border-left: 2px solid transparent;
+      font-size: 12px;
+    }
+    .source.selected {
+      background: var(--selection);
+      border-left-color: var(--accent);
+    }
+    .source button {
+      border: 0;
+      padding: 1px 2px;
+      background: transparent;
+      color: var(--muted);
+    }
+    .type {
+      width: 24px;
+      height: 24px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      color: var(--accent);
+      font-size: 12px;
+    }
+    .left-foot {
+      padding: 12px;
+      border-top: 1px solid var(--line);
+      margin-top: auto;
+    }
+    .center {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .canvas-head {
+      height: 42px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 11px;
+    }
+    .canvas-head button {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+    .canvas-stage {
+      min-height: 180px;
+      flex: 1;
+      padding: 12px 20px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(ellipse at center, #222b38, var(--well));
+    }
+    .canvas-wrap {
+      width: 100%;
+      position: relative;
+      max-height: 100%;
+      aspect-ratio: 16/9;
+      box-shadow: 0 12px 35px #0004;
+      border: 1px solid #566172;
+      border-radius: 2px;
+      overflow: hidden;
+      background: #10192b;
+    }
+    .canvas-wrap svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .canvas-wrap.guides::before,
+    .canvas-wrap.guides::after {
+      content: "";
+      position: absolute;
+      inset: 3.5%;
+      border: 1px dashed #fff;
+      pointer-events: none;
+    }
+    .canvas-wrap.guides::after {
+      inset: 5%;
+    }
+    .tally {
+      position: absolute;
+      left: 12px;
+      top: 12px;
+      background: #121a29d9;
+      color: #fff;
+      border: 1px solid #657082;
+      padding: 4px 7px;
+      font-size: 10px;
+      border-radius: 3px;
+      letter-spacing: 1px;
+    }
+    .tally.onair {
+      background: #992f42;
+      border-color: #e05a70;
+    }
+    .canvas-wrap.program {
+      border: 2px solid #d66076;
+    }
+    .selection {
+      pointer-events: none;
+    }
+    .selection .outline {
+      fill: none;
+      stroke: #8cb7ff;
+      vector-effect: non-scaling-stroke;
+    }
+    .selection .handle {
+      fill: #fff;
+      stroke: #356fe0;
+      vector-effect: non-scaling-stroke;
+    }
+    .canvas-foot {
+      height: 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 15px;
+      font-size: 11px;
+      border-top: 1px solid var(--line);
+    }
+    .mixer {
+      height: 203px;
+      flex-shrink: 0;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .mixer-body {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1px;
+      background: var(--line);
+    }
+    .channel {
+      padding: 12px 13px;
+      background: var(--surface);
+      min-width: 0;
+    }
+    .channel .name {
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .meter {
+      height: 7px;
+      background: var(--well);
+      border-radius: 2px;
+      position: relative;
+      margin: 8px 0;
+    }
+    .meter:before {
+      content: "";
+      display: block;
+      width: var(--level, 67%);
+      height: 100%;
+      background: linear-gradient(90deg, #49b98e 0%, #71d6a4 74%, #dfbd65 91%, #dd6473 98%);
+      border-radius: 2px;
+    }
+    .meter:after {
+      content: "";
+      position: absolute;
+      right: 15%;
+      width: 2px;
+      height: 11px;
+      top: -2px;
+      background: var(--text);
+    }
+    .scale {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
+      color: var(--muted);
+    }
+    input[type="range"] {
+      accent-color: #73a1fc;
+      width: 100%;
+      height: 16px;
+      margin: 10px 0 7px;
+    }
+    .channel button {
+      padding: 3px 6px;
+      font-size: 11px;
+    }
+    .replay-controls {
+      flex-wrap: wrap;
+    }
+    .rail {
+      background: var(--surface);
+      overflow: auto;
+    }
+    .card {
+      padding: 15px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .eyebrow {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 1.3px;
+      color: var(--muted);
+      margin-bottom: 11px;
+    }
+    .card h2 {
+      font-size: 13px;
+      margin: 0 0 12px;
+    }
+    .card p {
+      font-size: 12px;
+      line-height: 1.6;
+      margin: 8px 0;
+      color: var(--muted);
+    }
+    .check {
+      display: flex;
+      gap: 9px;
+      margin: 12px 0;
+      font-size: 12px;
+    }
+    .check .symbol {
+      color: var(--green);
+    }
+    .card button {
+      font-size: 11px;
+      padding: 6px 9px;
+    }
+    .field {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      margin: 10px 0;
+    }
+    .value {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 6px 8px;
+      border-radius: 4px;
+      min-width: 77px;
+      text-align: right;
+    }
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--line);
+      gap: 15px;
+      margin: 0 0 14px;
+    }
+    .tabs button {
+      padding: 0 0 8px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+    }
+    .tabs button.active {
+      border-bottom: 2px solid var(--accent);
+      color: var(--text);
+    }
+    .status {
+      height: 27px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 17px;
+      padding: 0 14px;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+      font-size: 10px;
+    }
+    .status span {
+      white-space: nowrap;
+    }
+    .banner {
+      padding: 10px 16px;
+      background: #41341f;
+      color: #f7d697;
+      border-bottom: 1px solid #766039;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .banner button {
+      color: #f7d697;
+      background: #514126;
+      border-color: #947c50;
+      font-size: 11px;
+    }
+    .dialog-layer {
+      position: absolute;
+      inset: 93px 0 27px;
+      background: #070d166e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 3;
+    }
+    .app {
+      position: relative;
+    }
+    .dialog {
+      width: 850px;
+      max-width: 100%;
+      max-height: 100%;
+      overflow: auto;
+      background: var(--surface);
+      border: 1px solid #637087;
+      border-radius: 9px;
+      box-shadow: 0 24px 90px #0009;
+    }
+    .dialog-head {
+      display: flex;
+      align-items: center;
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--line);
+      gap: 14px;
+    }
+    .dialog-head h2 {
+      margin: 0;
+      font-size: 17px;
+      letter-spacing: -0.3px;
+    }
+    .dialog-head p {
+      margin: 5px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dialog-body {
+      padding: 20px 22px;
+    }
+    .destination {
+      padding: 15px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      margin-bottom: 12px;
+      background: var(--bg);
+    }
+    .service {
+      width: 34px;
+      height: 34px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: var(--raised);
+      font-weight: 600;
+    }
+    .destination h3 {
+      font-size: 13px;
+      margin: 0 0 5px;
+    }
+    .destination .details {
+      padding-left: 43px;
+      margin-top: 14px;
+    }
+    .destination p {
+      font-size: 12px;
+      line-height: 1.6;
+      margin: 9px 0;
+      color: var(--muted);
+    }
+    .diagnosis {
+      background: #342d20;
+      border: 1px solid #8c7345;
+      color: #f7d697;
+      padding: 12px;
+      border-radius: 5px;
+      font-size: 12px;
+    }
+    .dialog-foot {
+      padding: 13px 22px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .events {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      background: var(--line);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      overflow: hidden;
+    }
+    .event {
+      display: flex;
+      gap: 14px;
+      padding: 12px;
+      background: var(--bg);
+      align-items: center;
+      font-size: 12px;
+    }
+    .event input {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--line);
+      padding: 7px;
+      border-radius: 4px;
+      min-width: 0;
+      flex: 1;
+    }
+    .timeline {
+      min-height: 45px;
+      padding: 6px;
+      margin: 15px 0;
+      background: var(--well);
+      border: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: space-around;
+      align-items: center;
+      color: var(--accent);
+      font-size: 11px;
+    }
+    .studio-stage {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr;
+      gap: 15px;
+      align-items: center;
+      width: 100%;
+    }
+    .transition {
+      text-align: center;
+      padding-top: 10px;
+    }
+    .transition button {
+      margin: 0 2px;
+      font-size: 11px;
+    }
+    .safe-canvas {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      text-align: center;
+      color: var(--muted);
+      background: var(--well);
+      padding: 30px;
+      gap: 12px;
+    }
+    .safe-canvas h2 {
+      color: var(--text);
+      font-size: 18px;
+      margin: 0;
+    }
+    .safe-canvas p {
+      max-width: 380px;
+      font-size: 12px;
+      line-height: 1.7;
+      margin: 0;
+    }
+    .paused-art {
+      position: absolute;
+      inset: 0;
+      background: #16223df2;
+      color: #f4f5fc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .paused-art .clock {
+      font-size: clamp(30px, 5vw, 75px);
+      font-weight: 600;
+      letter-spacing: -3px;
+      margin: 15px 0;
+    }
+    .paused-art p {
+      font-size: 12px;
+      color: #bac9e6;
+      letter-spacing: 2px;
+    }
+    .paused-art h2 {
+      font-size: 21px;
+      font-weight: 400;
+      margin: 0;
+    }
+    .staged {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .slot {
+      border: 1px solid var(--line);
+      padding: 12px;
+      background: var(--bg);
+      border-radius: 5px;
+    }
+    .slot.active {
+      border-color: var(--accent);
+      background: var(--selection);
+    }
+    .slot .slotart {
+      height: 72px;
+      background: #14223b;
+      color: #acc7f4;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .slot p {
+      font-size: 11px;
+      margin: 8px 0;
+      color: var(--muted);
+    }
+    .helptext {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.7;
+    }
+    .scope {
+      height: 65px;
+      background: var(--well);
+      position: relative;
+      overflow: hidden;
+      margin-top: 10px;
+      border: 1px solid var(--line);
+    }
+    .scope:before {
+      content: "";
+      position: absolute;
+      inset: 8px;
+      background: repeating-linear-gradient(90deg, transparent 0 5px, #6cd6a450 6px 7px, transparent 8px 11px);
+      clip-path: polygon(
+        0 80%,
+        5% 60%,
+        10% 75%,
+        15% 25%,
+        20% 55%,
+        25% 45%,
+        30% 70%,
+        35% 15%,
+        40% 60%,
+        45% 45%,
+        50% 50%,
+        55% 25%,
+        60% 40%,
+        65% 65%,
+        70% 30%,
+        75% 60%,
+        80% 45%,
+        85% 80%,
+        90% 50%,
+        95% 30%,
+        100% 65%,
+        100% 100%,
+        0 100%
+      );
+    }
+    .popover {
+      position: absolute;
+      top: 92px;
+      left: 14px;
+      width: 250px;
+      background: var(--raised);
+      border: 1px solid var(--line);
+      box-shadow: 0 10px 25px #0007;
+      border-radius: 7px;
+      padding: 6px;
+      z-index: 5;
+    }
+    .popover button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+    }
+    .popover button:hover {
+      background: var(--selection);
+    }
+    .toast {
+      position: absolute;
+      bottom: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 12px 18px;
+      border: 1px solid var(--accent);
+      background: var(--raised);
+      border-radius: 6px;
+      box-shadow: 0 8px 30px #0005;
+      z-index: 6;
+      max-width: 90%;
+      font-size: 12px;
+    }
+    .dialog .toast {
+      position: fixed;
+      bottom: 24px;
+    }
+    .design-caption {
+      display: none;
+    }
+    .dialog select,
+    .dialog input[type="text"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 8px;
+    }
+    .audio-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .audio-table th,
+    .audio-table td {
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      padding: 13px 8px;
+    }
+    .audio-table th {
+      font-size: 10px;
+      color: var(--muted);
+      font-weight: 400;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .switch {
+      display: inline-block;
+      width: 28px;
+      height: 16px;
+      background: #356fe0;
+      border-radius: 10px;
+      position: relative;
+    }
+    .switch:after {
+      content: "";
+      width: 10px;
+      height: 10px;
+      position: absolute;
+      right: 3px;
+      top: 3px;
+      background: #fff;
+      border-radius: 50%;
+    }
+    .switch.off {
+      background: var(--line);
+    }
+    .switch.off:after {
+      left: 3px;
+    }
+    .compact-note {
+      display: none;
+    }
+    @media (min-width: 1700px) {
+      .workspace {
+        grid-template-columns: 270px minmax(300px, 1fr) 320px;
+      }
+      .mixer {
+        height: 220px;
+      }
+    }
+    @media (max-width: 1150px) {
+      .workspace {
+        grid-template-columns: 205px minmax(280px, 1fr) 245px;
+      }
+      .menubar {
+        gap: 1px;
+        padding: 0 8px;
+      }
+      .menubar button {
+        font-size: 11px;
+        padding: 4px;
+      }
+      .toolbar {
+        padding: 0 10px;
+        gap: 8px;
+      }
+      .toolbar .project {
+        display: none;
+      }
+      .mixer-body {
+        grid-template-columns: repeat(3, minmax(200px, 1fr));
+        overflow-x: auto;
+      }
+      .studio-stage {
+        grid-template-columns: 1fr 1.3fr;
+      }
+      .status {
+        gap: 10px;
+      }
+      .scenes {
+        gap: 6px;
+        padding: 8px;
+      }
+    }
+    @media (max-width: 900px) {
+      .workspace {
+        grid-template-columns: 190px minmax(260px, 1fr);
+      }
+      .rail {
+        display: none;
+      }
+      .toolbar .format,
+      .menubar .extra {
+        display: none;
+      }
+      .gallery {
+        padding: 0 12px;
+      }
+      .gallery p {
+        display: none;
+      }
+      .review-note {
+        padding: 10px 12px;
+        font-size: 11px;
+      }
+      .toolbar {
+        font-size: 11px;
+      }
+      .toolbar button {
+        font-size: 11px;
+        padding: 7px;
+      }
+      .status .optional {
+        display: none;
+      }
+      .compact-note {
+        display: block;
+        font-size: 10px;
+        padding: 10px;
+        color: var(--muted);
+      }
+      .dialog {
+        width: 100%;
+      }
+      .staged {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+    @media (max-width: 620px) {
+      .workspace {
+        grid-template-columns: 145px minmax(170px, 1fr);
+      }
+      .scenes {
+        grid-template-columns: 1fr;
+      }
+      .scene .thumb {
+        height: 43px;
+      }
+      .source {
+        font-size: 10px;
+        padding: 8px 5px;
+        gap: 4px;
+      }
+      .source .type {
+        display: none;
+      }
+      .menubar button {
+        font-size: 10px;
+      }
+      .menubar .more {
+        display: none;
+      }
+      .toolbar {
+        height: 51px;
+        gap: 5px;
+      }
+      .toolbar .divider,
+      .toolbar .format,
+      .toolbar .transition-top {
+        display: none;
+      }
+      .seg button {
+        padding: 5px 8px;
+      }
+      .toolbar .output-label {
+        display: none;
+      }
+      .toolbar .output-time {
+        font-size: 10px;
+      }
+      .canvas-stage {
+        padding: 8px;
+      }
+      .canvas-head {
+        padding: 0 8px;
+        gap: 8px;
+        font-size: 10px;
+      }
+      .canvas-head .canvas-tools {
+        display: none;
+      }
+      .mixer {
+        height: 203px;
+      }
+      .studio-stage {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .studio-stage > div:first-child {
+        order: 2;
+      }
+      .studio-stage > div:first-child > .canvas-wrap {
+        width: min(100%, 165px);
+        margin-inline: auto;
+      }
+      .status {
+        font-size: 9px;
+        gap: 8px;
+      }
+      .gallery h1 {
+        font-size: 12px;
+      }
+      .gallery {
+        gap: 6px;
+        height: 56px;
+      }
+      .gallery select {
+        max-width: 170px;
+        font-size: 11px;
+      }
+      .gallery button {
+        font-size: 11px;
+        padding: 7px;
+      }
+      .review-note {
+        min-height: 46px;
+      }
+      .banner {
+        font-size: 11px;
+        padding: 8px;
+      }
+      .banner .detail {
+        display: none;
+      }
+      .dialog-layer {
+        padding: 8px;
+      }
+      .dialog-head,
+      .dialog-body {
+        padding: 14px;
+      }
+      .dialog-head h2 {
+        font-size: 15px;
+      }
+      .destination {
+        padding: 10px;
+      }
+      .destination .details {
+        padding-left: 0;
+      }
+      .staged {
+        grid-template-columns: 1fr 1fr;
+      }
+      .audio-table th,
+      .audio-table td {
+        font-size: 10px;
+        padding: 10px 4px;
+      }
+      .dialog .hide-small {
+        display: none;
+      }
+      .event {
+        gap: 7px;
+        font-size: 10px;
+      }
+      .canvas-foot {
+        font-size: 9px;
+        padding: 0 8px;
+      }
+    }
+  </style>
+  <header class="gallery">
+    <div>
+      <h1>StudioCraft workspace prototype</h1>
+      <p>Proposed interface · Simulated controls</p>
+    </div>
+    <span class="grow"></span><label for="screen" class="muted">View</label
+    ><select id="screen"></select
+    ><button id="theme" aria-label="Switch to light theme">Light</button>
+  </header>
+  <div class="review-note" id="review-note"></div>
+  <main id="app" class="app"></main>
+  <script>
+    const views = [
+      ["setup", "Set up a scene"],
+      ["live", "Live production"],
+      ["destinations", "Destinations and diagnostics"],
+      ["audio", "Audio routing and tracks"],
+      ["markers", "Markers and files"],
+      ["staged", "Staged windows"],
+      ["pause", "Pause screen"],
+      ["settings", "Output settings"],
+      ["safe", "Safe Mode"],
+      ["empty", "First scene"],
+    ];
+    const notes = {
+      setup:
+        "Design proposal: a persistent source inspector, a larger canvas, and a compact mixer. All source types shown exist on current main.",
+      live: "Design proposal: Preview and Program, independent output controls, and a health rail. Values are illustrative.",
+      destinations:
+        "Design proposal: show the destination failure, retry countdown, and connection check together. Other destinations keep sending.",
+      audio:
+        "Design proposal: group application routing, monitoring, separate tracks, and camera microphone choices in one audio workspace.",
+      markers:
+        "Design proposal: expose shared marker commands and output files. Markers reach only outputs that are configured to keep them.",
+      staged:
+        "Design proposal: a visual picker for the six existing staged-window slots. Staged capture is available on Windows and macOS.",
+      pause:
+        "Design proposal: keep the pause screen and its audio state visible while outputs continue. The resume action uses the configured transition.",
+      settings:
+        "Design proposal: keep recording, stream-copy, and audio-track settings together. Displayed choices and values are illustrative.",
+      safe: "Design proposal: explain which sources are stopped and provide one action to leave Safe Mode.",
+      empty:
+        "Design proposal: start with a scene and a source. The empty state keeps capture and output actions separate.",
+    };
+    const sampleMarkers = [
+      ["00:02:14", "Opening"],
+      ["00:08:32", "Demo begins"],
+      ["00:17:06", "Audience questions"],
+    ];
+    let view = new URLSearchParams(location.search).get("view") || "setup",
+      light = new URLSearchParams(location.search).get("theme") === "light",
+      studioMode = false,
+      live = false,
+      streamCopyActive = false,
+      recording = false,
+      replayActive = false,
+      paused = false,
+      scene = 1,
+      selected = "Presentation",
+      muted = new Set(),
+      markers = [];
+    const app = document.querySelector("#app"),
+      chooser = document.querySelector("#screen");
+    chooser.innerHTML = views.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
+    const esc = (s) =>
+      String(s).replace(
+        /[&<>"']/g,
+        (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+      );
+    function art(kind, index) {
+      if (index !== 1) {
+        const title = index === 2 ? "Questions & answers" : sceneNames[index];
+        return `<svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(title)} scene">
+          <rect width="960" height="540" fill="#162239"/>
+          <circle cx="808" cy="120" r="150" fill="#2a4163" opacity=".7"/>
+          <path d="M0 470L960 350V540H0Z" fill="#203352"/>
+           <g data-demo-layer="Title card" ${sourceLayer("Title card", index) ? "" : 'display="none"'}>
+             <text x="80" y="155" fill="#abc5ec" font-family="sans-serif" font-size="22" letter-spacing="4">FIELD NOTES / 028</text>
+             <text x="80" y="310" fill="#f4f7ff" font-family="sans-serif" font-size="60">${esc(title)}</text>
+           </g>
+        </svg>`;
+      }
+      return `<svg viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${presentedSlot === 0 ? "Illustrative presentation scene" : esc(stagedNames[presentedSlot]) + " scene"}"><defs><linearGradient id="bg-${kind}" x2="1" y2="1"><stop stop-color="#192c50"/><stop offset="1" stop-color="#0d172b"/></linearGradient></defs><rect width="960" height="540" fill="url(#bg-${kind})"/><path d="M660 0L960 260V0Z M560 540L960 160V540Z" fill="#35608b" opacity=".16"/><circle cx="850" cy="100" r="160" fill="none" stroke="#6089b3" opacity=".15"/><g data-demo-layer="Presentation" ${sourceLayer("Presentation", index) ? "" : 'display="none"'}>${presentationArtwork()}</g><g data-demo-layer="Camera" ${sourceLayer("Camera", index) ? "" : 'display="none"'}><rect x="720" y="274" width="204" height="202" rx="9" fill="#29435a" stroke="#7d9ebd"/><path d="M723 465q100-135 200 0" fill="#22364d"/><ellipse cx="822" cy="361" rx="44" ry="51" fill="#c7a58d"/><path d="M777 351q-8-70 47-63 50 4 42 66l-13-27q-34 12-56-4z" fill="#26313d"/><path d="M807 386q14 12 30 0" fill="none" stroke="#8e6d61" stroke-width="3"/><rect x="747" y="429" width="72" height="14" rx="4" fill="#162b43"/><text x="751" y="439" fill="#e7f0fa" font-family="sans-serif" font-size="9">ALEX / HOST</text></g><g data-demo-layer="Lower third" ${sourceLayer("Lower third", index) ? "" : 'display="none"'}><rect x="62" y="466" width="390" height="35" rx="4" fill="#25446b"/><text x="77" y="489" fill="#eef5ff" font-family="sans-serif" font-size="15">FIELD NOTES    /    Live workshop</text></g></svg>`;
+    }
+    function presentationArtwork() {
+      if (presentedSlot === 0) return `<rect x="62" y="74" width="640" height="362" rx="5" fill="#f0f3f8"/><rect x="62" y="74" width="640" height="34" rx="5" fill="#dce4ef"/><circle cx="79" cy="91" r="4" fill="#a5b4c6"/><circle cx="93" cy="91" r="4" fill="#a5b4c6"/><circle cx="107" cy="91" r="4" fill="#a5b4c6"/><text x="101" y="166" fill="#4c6380" font-family="sans-serif" font-size="13" letter-spacing="3">FIELD NOTES / 028</text><text x="101" y="220" fill="#172d4b" font-family="sans-serif" font-size="39" font-weight="600">A closer look.</text><text x="101" y="250" fill="#5a6d85" font-family="sans-serif" font-size="15">Small ideas. Better ways to make things.</text><rect x="102" y="284" width="168" height="106" rx="4" fill="#c4d7e8"/><rect x="283" y="284" width="168" height="106" rx="4" fill="#d5d1e8"/><rect x="464" y="284" width="194" height="106" rx="4" fill="#c7ded7"/><path d="M125 367l30-55 30 55z M163 367l30-35 30 35z" fill="#7299bb"/><circle cx="368" cy="337" r="33" fill="#9b8fbb"/><rect x="509" y="309" width="26" height="60" fill="#699b88"/><rect x="545" y="327" width="26" height="42" fill="#86b2a0"/><rect x="581" y="300" width="26" height="69" fill="#4c806d"/>`;
+      return `<rect x="62" y="74" width="640" height="362" rx="5" fill="#203352"/>
+        <text x="100" y="160" fill="#abc5ec" font-family="sans-serif" font-size="18">STAGED WINDOW</text>
+        <text x="100" y="250" fill="#f4f7ff" font-family="sans-serif" font-size="44">${esc(stagedNames[presentedSlot])}</text>`;
+    }
+
+    function source(name, type, hasArtwork = false) {
+      const hidden = sourceFlags.get(sourceKey(name))?.hidden === true;
+      const locked = sourceFlags.get(sourceKey(name))?.locked === true;
+      const visibility = hasArtwork ? `<button data-eye="${esc(name)}" aria-label="Toggle visibility of ${esc(name)}" aria-pressed="${hidden}">${hidden ? "○" : "◉"}</button>` : "";
+      return `<div class="source ${selected === name ? "selected" : ""}"><button data-source="${esc(name)}" aria-pressed="${selected === name}" class="row" style="color:inherit;padding:0;flex:1;text-align:left"><span class="type">${type}</span>${esc(name)}</button>${visibility}<button data-lock="${esc(name)}" aria-label="Toggle lock for ${esc(name)}" aria-pressed="${locked}">${locked ? "▣" : "◇"}</button></div>`;
+    }
+    function scenes() {
+      const sources = [...sampleSources(), ...sceneSources()].map(([name, icon, hasArtwork]) => source(name, icon, hasArtwork)).join("");
+      return `<div class="panel-head">Scenes<button data-action="add-scene" aria-label="Add scene">+</button></div><div class="scenes">${sceneNames.map((n, i) => `<button class="scene ${scene === i ? "chosen" : ""}" data-scene="${i}" aria-pressed="${scene === i}"><span class="thumb" style="background:${["#24324d", "#304f68", "#3c3058", "#24463f"][i]}">${i === 1 ? "FIELD NOTES" : esc(n.toUpperCase())}<span class="key">${i + 1}</span></span><span class="label">${esc(n)}</span></button>`).join("")}</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sources}<div class="compact-note">Use the Inspector button to edit a source.</div><div class="left-foot"><button data-action="add-source" style="width:100%">+ Add source</button><p class="muted" style="font-size:10px;margin:10px 0 0">Workshop collection · Saved</p></div>`;
+    }
+    function channel(name, db, level) {
+      const safe = view === "safe";
+      const off = muted.has(name);
+      const offProgram = paused || audioControls.get("Program " + name) === false;
+      db = channelLevels.get(name) ?? db;
+      return `<div class="channel"><div class="row between name"><b>${name}</b><span class="${safe ? "muted" : off ? "warning" : offProgram ? "muted" : "good"}" style="font-size:10px">${safe ? "Idle" : off ? "Muted" : offProgram ? "Off Program" : "Active"}</span></div><div class="meter" style="--level:${safe || off ? "0" : level}%"></div><div class="scale mono"><span>−60</span><span>−30</span><span>−12</span><span>0</span></div><label><span class="sr" style="font-size:10px;color:var(--muted)">${name} volume</span><input data-gain="${name}" ${safe ? "disabled" : ""} aria-label="${name} volume" type="range" min="-60" max="6" value="${db}"></label><div class="row"><button data-mute="${name}" ${safe ? "disabled" : ""} aria-pressed="${off}">${off ? "Unmute" : "Mute"}</button><button data-monitor="${name}" ${safe ? "disabled" : ""} aria-label="Change monitoring for ${name}" aria-pressed="${audioControls.get("Monitor " + name) ?? false}">Monitor ${audioControls.get("Monitor " + name) ? "on" : "off"}</button><span class="grow"></span><span data-db class="mono" style="font-size:10px">${db} dB</span></div></div>`;
+    }
+    function mixer() {
+      if (view === "empty") {
+        return '<div class="mixer"><div class="panel-head">Audio mixer</div><p class="helptext" style="padding:0 14px">This example has no sample audio.</p></div>';
+      }
+      return `<div class="mixer"><div class="panel-head"><span>Audio mixer <span class="muted" style="font-weight:400;margin-left:10px">48 kHz · Stereo</span></span><button data-view="audio" ${view === "safe" ? "disabled" : ""} style="font-size:11px">Routing & tracks ↗</button></div><div class="mixer-body">${channel("Microphone", -3, 75)}${channel("Presentation audio", -9, 53)}${channel("Music", -18, 39)}</div></div>`;
+    }
+    function pauseArtwork() {
+      return `<div class="paused-art"><p>FIELD NOTES</p><h2>We’ll be right back.</h2><div class="clock mono">${pauseClock()}</div><p>EXAMPLE COUNTDOWN</p></div>`;
+    }
+    function canvas() {
+      if (view === "empty" && paused)
+        return `<div class="canvas-stage"><div class="canvas-wrap">${pauseArtwork()}</div></div>`;
+      if (view === "empty" && sceneSources().length)
+        return `<div class="canvas-stage"><div class="safe-canvas"><h2>${esc(selected)}</h2><p>Set up this source in the Inspector.</p></div></div>`;
+      if (view === "empty")
+        return `<div class="canvas-stage"><div class="safe-canvas"><div class="brand" style="width:46px;height:46px;font-size:24px">S</div><h2>Build your first scene</h2><p>Add your screen, a camera, or a media file. Arrange the sources here before starting an output.</p><button class="primary" data-action="add-source">+ Add a source</button><button data-action="import">Import a scene collection</button></div></div>`;
+      if (view === "safe")
+        return `<div class="canvas-stage"><div class="safe-canvas"><div class="pill warning">SAFE MODE</div><h2>Your sources are stopped</h2><p>You can edit this collection. Cameras, capture, audio, and media start when you leave Safe Mode.</p><button class="primary" data-action="leave-safe">Leave Safe Mode</button></div></div>`;
+      const picture = `<div class="canvas-wrap ${studioMode ? "program" : ""} ${showGuides && !studioMode ? "guides" : ""}">${art("program", studioMode ? programScene : scene)}<span class="tally ${onAir() ? "onair" : ""}">${onAir() ? "PGM · LIVE" : studioMode ? "PGM" : "CANVAS"}</span>${paused ? pauseArtwork() : ""}</div>`;
+      return `<div class="canvas-stage">${studioMode ? `<div class="studio-stage"><div><div class="canvas-wrap ${showGuides ? "guides" : ""}">${art("preview", scene)}<span class="tally">PVW · ${esc(sceneNames[scene])}</span></div><div class="transition"><button data-action="cut">Cut</button><button class="primary" data-action="transition">Transition</button><button data-action="fade">Fade</button></div><p class="muted" style="text-align:center;font-size:10px">Fade · 300 ms</p></div><div>${picture}</div></div>` : picture}</div>`;
+    }
+
+    function showCanvasSelection() {
+      if (studioMode || paused) return;
+      const layer = app.querySelector(`.canvas-wrap svg [data-demo-layer="${CSS.escape(selected)}"]:not([display="none"])`);
+      if (!layer) return;
+      const { x, y, width, height } = layer.getBBox();
+      layer.ownerSVGElement.insertAdjacentHTML("beforeend", `<g class="selection" aria-hidden="true">
+        <rect class="outline" x="${x}" y="${y}" width="${width}" height="${height}"/>
+        <rect class="handle" x="${x - 4}" y="${y - 4}" width="8" height="8"/>
+        <rect class="handle" x="${x + width - 4}" y="${y + height - 4}" width="8" height="8"/>
+      </g>`);
+    }
+    function transformContent() {
+      return `<div class="field"><span>Position</span><span class="value mono">X 124 &nbsp; Y 148</span></div><div class="field"><span>Size</span><span class="value mono">1280 × 724</span></div><div class="field"><span>Rotation</span><span class="value mono">0°</span></div><div class="row"><button data-action="fit">Fit to screen</button><button data-action="reset-transform">Reset</button></div>`;
+    }
+    function inspectorContent() {
+      if (inspectorTab === "Properties") {
+        const staged = selected === "Presentation" ? '<button data-view="staged">Choose staged window</button>' : "";
+        return `<p class="helptext">${esc(selected)} properties</p>${staged}`;
+      }
+      if (inspectorTab === "Filters") {
+        return '<p class="helptext">No filters on this source.</p><button data-action="add-filter">+ Add filter</button>';
+      }
+      return transformContent();
+    }
+    function inspector() {
+      if (!selected) return '<div class="card"><h2>Source inspector</h2><p class="helptext">Select a source to inspect it.</p></div>';
+      return `<div class="card"><div class="eyebrow">Selected source</div><div class="row between"><h2>${esc(selected)}</h2><span class="pill">${selected === "Presentation" ? "Staged windows" : "Source"}</span></div><div class="tabs">${["Transform", "Properties", "Filters"].map((tab) => `<button class="${inspectorTab === tab ? "active" : ""}" data-tab="${tab}" aria-pressed="${inspectorTab === tab}">${tab}</button>`).join("")}</div><div data-inspector-content>${inspectorContent()}</div></div>`;
+    }
+    function replayControls() {
+      const safe = view === "safe";
+      return `<button data-action="toggle-replay" ${safe ? "disabled" : ""}>${replayActive ? "Stop replay" : "Start replay"}</button><button data-action="save-replay" ${replayActive && !safe ? "" : "disabled"}>Save replay</button>`;
+    }
+    function health() {
+return `<div class="card"><div class="eyebrow">Outputs</div><div class="row between"><h2>Destinations</h2><button data-view="destinations">Manage ↗</button></div><div class="field"><span>${destinations[0].name}</span>${destinationStatus(0)}</div><div class="field"><span>${destinations[1].name}</span>${destinationStatus(1)}</div>${live && destinations[1].state === "retrying" ? "<p>One destination is reconnecting.</p>" : ""}</div><div class="card"><div class="eyebrow">Program health</div><div class="field"><span>Video</span><span class="mono">1920 × 1080 · 60 fps</span></div><div class="field"><span>Encoder</span><span>H.264</span></div><div class="field"><span>Skipped frames</span><span class="good mono">0</span></div><div class="field"><span>Bitrate</span><span class="mono">6,000 kb/s</span></div><button data-action="stats">Open Stats</button></div><div class="card"><div class="eyebrow">Files and replay</div><div class="field"><span>Stream copy</span><span class="${live ? "good" : "muted"}">${live && streamCopyActive ? "Writing MKV" : "Stopped"}</span></div><div class="field"><span>Audio tracks</span><span>${audioTracksStatus()}</span></div><div class="field"><span>Replay buffer</span><span class="mono">${replayActive ? "Running" : "Off"}</span></div><div class="row replay-controls">${replayControls()}<button data-view="markers">Markers ↗</button></div></div><div class="card"><div class="eyebrow">Scopes</div><div class="row between"><span style="font-size:12px">Program waveform</span><button data-action="scopes">Open ↗</button></div><div class="scope"></div></div>`;
+    }
+    function setupRail() {
+      const connected = destinations.filter(({ state, checkPassed }) => live ? state === "live" : checkPassed).length;
+      const pending = destinations.length - connected;
+      const readiness = connected === 0
+        ? "No destinations are ready"
+        : connected === destinations.length ? "All destinations are ready" : "One destination is ready";
+      return `<div class="card"><div class="row between"><div class="eyebrow" style="margin:0">Before you go live</div><span class="pill ${pending ? "warning" : "good"}">${pending ? connected + " of " + destinations.length + " ready" : "Ready"}</span></div><div class="check"><span class="symbol">✓</span>Camera is available</div><div class="check"><span class="symbol">✓</span>Microphone has a signal</div><div class="check"><span class="${pending ? "warning" : "good"}">${pending ? "○" : "✓"}</span>${readiness}</div><button data-view="destinations">Review destinations</button></div>${inspector()}<div class="card"><div class="eyebrow">Presented window</div><h2>${stagedNames[presentedSlot]}</h2><p>Three windows are staged. Only the presented window appears in the program.</p><button data-view="staged">Choose a staged window ↗</button></div>`;
+    }
+    function render() {
+      if (!views.some(([id]) => id === view)) view = "setup";
+      chooser.closest(".gallery").inert = false;
+      const focus = focusedControl();
+      const mixerScroll = app.querySelector(".mixer-body")?.scrollLeft ?? 0;
+      const sourcesScroll = app.querySelector(".left")?.scrollTop ?? 0;
+      chooser.value = activeDialog ?? view;
+      chooser.querySelector('[value="audio"]').disabled = view === "safe";
+      document.querySelector("#review-note").textContent = notes[activeDialog ?? view];
+      applyTheme();
+      const safe = view === "safe";
+      app.innerHTML = `<div class="menubar"><span class="brand">S</span><button data-menu="File">File</button><button data-menu="Edit">Edit</button><button data-menu="View">View</button><button data-menu="Docks">Docks</button><button class="more" data-menu="Profile">Profile</button><button class="more" data-menu="Scene Collection">Scene Collection</button><button class="extra" data-menu="Tools">Tools</button><button class="extra" data-menu="Help">Help</button><span class="grow"></span><span class="muted" style="font-size:10px">StudioCraft</span></div><div class="toolbar"><div class="seg"><button data-mode="edit" aria-pressed="${!studioMode}" class="${!studioMode ? "active" : ""}">Edit</button><button data-mode="studio" aria-pressed="${studioMode}" ${view === "empty" ? "disabled" : ""} class="${studioMode ? "active" : ""}">Studio</button></div><div class="divider"></div><span class="project title">Field Notes <span class="muted" style="font-weight:400;font-size:11px">/ Workshop</span></span><span class="grow"></span><span class="format muted" style="font-size:11px">1080p · 60 fps</span><button data-action="record" aria-label="${recording ? "Stop recording" : "Start recording"}" ${safe ? "disabled" : ""} class="${recording ? "danger" : ""}">${recording ? "■" : "●"} <span class="output-label">${recording ? "REC" : "Record"}</span>${recording ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button class="${live ? "danger" : "primary"}" data-action="live" aria-label="${live ? "Stop streaming" : "Go Live"}" ${safe ? "disabled" : ""}>${live ? "◈" : "↗"} <span class="output-label">${onAir() ? "LIVE" : live ? "STREAM" : "Go Live"}</span>${live ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button data-action="pause" aria-label="${paused ? "Resume program" : "Pause program"}" ${safe ? "disabled" : ""}>${paused ? "▶" : "Ⅱ"} <span class="output-label">${paused ? "Resume " + pauseClock() : "Pause"}</span></button></div>${safe ? '<div class="banner"><b>Safe Mode is on.</b><span class="detail">No source is running. The control server is stopped.</span><span class="grow"></span><button data-action="leave-safe">Leave Safe Mode</button></div>' : paused ? `<div class="banner"><b>Viewers see the pause screen.</b><span class="detail">Scene audio is muted · Example countdown ${pauseClock()}</span><span class="grow"></span><button data-action="extend">+1 min</button><button data-action="pause">Resume</button></div>` : ""}<div class="workspace"><aside class="left">${view === "empty" ? `<div class="panel-head">Scenes<button data-action="add-scene">+</button></div><div class="source selected">Scene 1</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sceneSources().length ? sceneSources().map(([name, icon]) => source(name, icon)).join("") : '<p class="helptext" style="padding:14px">This scene has no sources.</p>'}` : scenes()}</aside><section class="center"><div class="canvas-head"><b>${studioMode ? "Studio" : "Preview"}</b><span class="muted">1920 × 1080</span><span class="grow"></span><button class="canvas-tools" data-action="guides" aria-pressed="${showGuides}">Safe areas</button><button data-action="inspector" ${selected ? "" : "disabled"}>Inspector</button></div>${canvas()}<div class="canvas-foot"><span class="muted">${studioMode ? `Program: ${esc(sceneNames[programScene])} · Preview: ${esc(sceneNames[scene])}` : `${view === "empty" ? "Scene 1" : esc(sceneNames[scene])} · ${esc(selected)}`}</span><span class="muted mono">${live ? "Output 60 fps" : "Fit · 42%"}</span></div>${mixer()}</section><aside class="rail">${safe || view === "empty" ? (selected ? inspector() : "") : studioMode ? health() : setupRail()}</aside></div><footer class="status"><span class="${onAir() ? "good" : "muted"}">● ${streamLabel()}</span><span class="${recording ? "warning" : "muted"}">${recording ? "● REC 00:18:42" : "Recording idle"}</span><span class="optional muted">${replayActive ? "Replay active" : "Replay off"}</span><span class="grow"></span><span class="muted optional">Profile: Workshop</span><span class="mono muted">60 fps</span><span class="mono good">0 skipped</span></footer>`;
+      const mixerBody = app.querySelector(".mixer-body");
+      if (mixerBody) mixerBody.scrollLeft = mixerScroll;
+      showCanvasSelection();
+      app.querySelector(".left").scrollTop = sourcesScroll;
+      if (activeDialog) showDialog(activeDialog);
+      restoreFocus(focus);
+    }
+
+    function themeLabel() {
+      return `Switch to ${light ? "dark" : "light"} theme`;
+    }
+
+    function applyTheme() {
+      for (const button of document.querySelectorAll('#theme,[data-action="toggle-theme"]')) {
+        button.textContent = light ? "Dark" : "Light";
+        button.setAttribute("aria-label", themeLabel());
+      }
+      app.classList.toggle("light", light);
+    }
+
+    function focusedControl(element = document.activeElement) {
+      if (!app.contains(element)) return null;
+      const attribute = [...element.attributes].find(({ name }) => name.startsWith("data-"));
+      if (!attribute) return null;
+      const selector = `[${attribute.name}="${CSS.escape(attribute.value)}"]`;
+      const scope = element.closest("[role=dialog]") ?? app;
+      return { selector, modal: scope !== app, index: [...scope.querySelectorAll(selector)].indexOf(element) };
+    }
+
+    function restoreFocus(focus) {
+      if (!focus) return;
+      const scope = focus.modal ? app.querySelector("[role=dialog]") : app;
+      const control = scope?.querySelectorAll(focus.selector)[focus.index];
+      control?.focus();
+      return control === document.activeElement;
+    }
+    function dialog(title, sub, body, foot = "", closeLabel = "Done") {
+      return `<div class="dialog-layer"><section role="dialog" aria-modal="true" aria-label="${title}" class="dialog"><div class="dialog-head"><div><h2>${title}</h2><p>${sub}</p></div><span class="grow"></span><button data-action="toggle-theme" aria-label="${themeLabel()}">${light ? "Dark" : "Light"}</button><button data-action="close-dialog" aria-label="Close dialog">×</button></div><div class="dialog-body">${body}</div><div class="dialog-foot">${foot}<span class="grow"></span><button data-action="close-dialog">${closeLabel}</button></div></section></div>`;
+    }
+    function showDialog(which) {
+      let html = "";
+      if (which === "destinations")
+        html = dialog(
+          "Streaming destinations",
+          returnOutputs
+            ? "Closing this dialog stops the sample stream. The setup checklist can retain connection checks."
+            : "Two destinations · Each connection runs independently",
+          `<div class="destination"><div class="row"><div class="service">W</div><div><h3>Workshop broadcast</h3><small class="muted">rtmps://stream.example.com/live · Session key</small></div><span class="grow"></span>${destinationStatus(0)}${destinationButton(0)}</div><div class="details row muted"><small class="mono">${live && destinations[0].state === "live" ? "6,000 kb/s · Connected for 18:42" : "Not sending"}</small><span class="grow"></span><button data-action="check-connection" data-index="0">Check connection</button></div></div><div class="destination"><div class="row"><div class="service">B</div><div><h3>Backup destination</h3><small class="muted">rtmps://backup.example.com/live · Profile key</small></div><span class="grow"></span>${destinationStatus(1)}${destinationButton(1)}</div><div class="details row"><span class="grow"></span><button data-action="check-connection" data-index="1">Check connection</button></div><div class="details"${live && destinations[1].state === "retrying" ? "" : " hidden"}><div class="row"><span class="warning" style="font-size:12px">Connection lost · Try 3 of 10 in 8 s</span><span class="grow"></span><button data-action="try-now">Try now</button></div><p>The connection check completed after this destination failed.</p><div class="diagnosis">The server answers on port 443. The streaming connection timed out.</div><div class="field"><span>Network route</span><span class="good">Available</span></div><div class="field"><span>DNS lookup</span><span class="good">Answered</span></div><div class="field"><span>Streaming connection</span><span class="warning">Timed out</span></div></div></div><p class="helptext">Changes to a server, key, or destination take effect when the stream next starts.</p>`,
+          `<button data-action="add-destination">+ Add destination</button><small class="muted hide-small">2 of 16 destinations</small>`,
+        );
+      if (which === "audio")
+        html = dialog(
+          "Audio routing and tracks",
+          view === "empty" ? "Try the audio controls with the Workshop example." : "Choose what viewers hear, what you monitor, and what gets a separate file.",
+          `<table class="audio-table"><thead><tr><th>Source</th><th>To program</th><th>Monitor</th><th>Own track</th><th>Level</th></tr></thead><tbody>${routingChannels
+            .map(
+              (r) =>
+                `<tr><td>${r[0]}</td><td>${toggleButton("Program " + r[0], r[1])}</td><td>${toggleButton("Monitor " + r[0], false)}</td><td>${toggleButton("Track " + r[0], r[2])}</td><td class="mono">${routingLevel(r[0], r[3])}</td></tr>`,
+            )
+            .join(
+              "",
+            )}</tbody></table><div class="row" style="margin-top:20px;align-items:start"><div class="grow"><div class="eyebrow">Application audio</div><p class="helptext">${routingSummary().presentation} Desktop audio is off.</p><button data-action="choose-app">Choose an application</button></div><div class="grow"><div class="eyebrow">Audio tracks</div><p class="helptext">Program and ${routingSummary().tracks}<br>32-bit float WAV · 48 kHz stereo</p><button data-view="settings">Output settings ↗</button></div></div><div class="diagnosis" style="margin-top:15px">${routingSummary().camera}</div>`,
+          `<small class="muted">Monitoring device: System default</small>`,
+        );
+      if (which === "markers")
+        html = dialog(
+          "Markers and files",
+          returnOutputs
+            ? "Try markers with a sample take. Closing the dialog returns to your previous session."
+            : "One session marker can mark the recording, stream copy, and audio tracks.",
+          `<div class="row between"><span class="pill ${markerTargets().length ? "good" : ""}">${markerTargets().length ? "● Session running" : completedFiles.length ? "Last session" : "No session yet"}</span><button class="primary" data-action="marker" ${markerTargets().length ? "" : "disabled"}>+ Add marker</button></div>${markerTargets().length || completedFiles.length ? `<div class="timeline mono"><span>00:00</span>${markers.map(([time]) => `<span>◆ ${esc(time.slice(3))}</span>`).join("")}<span>18:42</span></div>` : ""}<div class="events">${markers.map(([t, n, targets], i) => `<div class="event"><span class="mono muted">${t}</span><span style="color:var(--accent)">◆</span><input aria-label="Marker ${i + 1} name" data-marker="${i}" value="${esc(markerDrafts.get(i) ?? n)}"><span class="muted hide-small">${esc(targets)}</span><button data-action="rename-marker" data-index="${i}">Save name</button></div>`).join("")}</div>${markerFiles()}<p class="helptext">A recording or stream copy writes its .otio timeline when its file finishes successfully and has at least one marker. The audio session is completed when its take ends.</p>`,
+          `<button data-action="show-folder">Show recording folder</button>`,
+        );
+      if (which === "staged")
+        html = dialog(
+          "Staged windows",
+          "Presentation · Windows and macOS",
+          `<div class="staged">${[...stagedNames, "Empty slot", "Empty slot", "Empty slot"].map((n, i) => `<div class="slot ${i === presentedSlot ? "active" : ""}"><div class="row between"><b style="font-size:11px">Window ${i + 1}</b>${i === presentedSlot ? '<small class="good">Presented</small>' : ""}</div><div class="slotart" style="margin-top:10px">${i < 3 ? ["SLIDES / 028", "DEMO / WORKSPACE", "SECOND DISPLAY"][i] : "+"}</div><b style="font-size:12px">${n}</b><p>${i < 3 ? "Capture is available" : "Choose a window or display"}</p><button data-stage="${i}" ${i === presentedSlot ? "disabled" : ""}>${i < 3 ? "Present" : "Choose…"}</button></div>`).join("")}</div><div class="field" style="margin-top:20px"><span>While the presented window cannot be shown</span><select data-staged-fallback aria-label="Missing window behavior">${["Show a color", "Keep its last picture"].map((label) => `<option ${stagedFallback === label ? "selected" : ""}>${label}</option>`).join("")}</select></div><p class="helptext">Switching the presented slot does not add an undo step. Set next, previous, and slot shortcuts in Settings › Hotkeys.</p>`,
+        );
+      if (which === "settings")
+        html = dialog(
+          "Output settings",
+          "Profile: Workshop",
+          `<div class="tabs"><button class="active" data-setting-tab="Recording" aria-pressed="true">Recording</button><button data-setting-tab="Stream copy" aria-pressed="false">Stream copy</button><button data-setting-tab="Audio tracks" aria-pressed="false">Audio tracks</button></div><div id="settings-content">${recordSettings()}</div>`,
+          `<button data-action="apply-settings" class="primary">Apply changes</button>`,
+          "Cancel",
+        );
+      openModal(html);
+      if (which === "settings") restoreSettings();
+    }
+    function openModal(html) {
+      chooser.closest(".gallery").inert = true;
+      for (const child of app.children) child.inert = true;
+      app.insertAdjacentHTML("beforeend", html);
+      app.lastElementChild.querySelector('[data-action="close-dialog"]').focus({ preventScroll: true });
+    }
+    function recordSettings() {
+      return `<div class="field"><span>Recording folder</span><button data-action="choose-folder">Videos / StudioCraft…</button></div><div class="field"><span>Format</span><select aria-label="Recording format"><option>MKV</option><option>MP4</option><option>MOV</option></select></div><div class="field"><span>Quality</span><select aria-label="Recording quality"><option>High</option><option>Compact</option><option>Pristine</option><option>Lossless</option></select></div><div class="field"><span>Video encoder</span><select aria-label="Video encoder"><option>x264</option><option>H.264 (built in)</option><option>Hardware</option></select></div><p class="helptext">MP4, MOV, Lossless, and x264 require a separately installed ffmpeg.</p><div class="eyebrow" style="margin-top:22px">Replay buffer</div><div class="field"><span>Length</span><span class="value mono">20 seconds</span></div><div class="field"><span>Memory limit</span><span class="value mono">512 MB</span></div>`;
+    }
+    let toastOpener;
+    function toast(s) {
+      toastOpener = focusedControl();
+      app.querySelector(".toast")?.remove();
+      const host = app.querySelector("[role=dialog]") ?? app;
+      host.insertAdjacentHTML(
+        "beforeend",
+        `<div role="status" class="toast">${esc(s)} <button data-action="dismiss-toast" aria-label="Dismiss message">×</button></div>`,
+      );
+    }
+    const dialogViews = new Set(["destinations", "audio", "markers", "staged", "settings"]);
+    const sceneNames = ["Welcome", "Workshop", "Questions", "Be right back"];
+    const stagedNames = ["Workshop slides", "Demo application", "Display 2"];
+    let activeDialog = null;
+    let programScene = 1;
+    let recordingName = "Workshop.mkv";
+    const completedFiles = [];
+    let showGuides = false;
+    let presentedSlot = 0;
+    let inspectorTab = "Transform";
+    let stagedFallback = "Show a color";
+    let pauseSeconds = 272;
+    let menuOpener = null;
+    let modalOpener = null;
+    const addedSources = new Map();
+    const sourceFlags = new Map();
+    const audioControls = new Map();
+    const channelLevels = new Map();
+    const settingsValues = new Map();
+    let settingsDraft = new Map();
+    let returnOutputs = null;
+    const markerDrafts = new Map();
+    const workshopSources = [["Presentation", "▣", true], ["Camera", "▧", true], ["Lower third", "T", true], ["Microphone", "♩"]];
+    const routingChannels = [
+      ["Microphone", true, true, "−3 dB"],
+      ["Presentation audio", true, true, "−9 dB"],
+      ["Music", true, true, "−18 dB"],
+      ["Camera microphone", false, false, "Muted"],
+    ];
+    const destinations = [
+      { name: "Workshop broadcast", state: "live", reachable: true, checkPassed: false },
+      { name: "Backup destination", state: "retrying", reachable: false, checkPassed: false },
+    ];
+
+    function resetDestinations() {
+      destinations[0].state = "live";
+      destinations[1].state = "retrying";
+      destinations[1].reachable = false;
+      destinations[1].checkPassed = false;
+    }
+
+    function pauseClock() {
+      return String(Math.floor(pauseSeconds / 60)).padStart(2, "0") + ":" + String(pauseSeconds % 60).padStart(2, "0");
+    }
+
+    function sourceKey(name) {
+      return (view === "empty" ? "empty" : scene) + "/" + name;
+    }
+
+    function sourceLayer(name, index) {
+      return sourceFlags.get(index + "/" + name)?.hidden !== true;
+    }
+
+    function toggleSourceFlag(name, flag) {
+      const key = sourceKey(name);
+      const flags = sourceFlags.get(key) ?? {};
+      flags[flag] = !flags[flag];
+      sourceFlags.set(key, flags);
+      render();
+    }
+
+    function destinationStatus(index) {
+      const state = live ? destinations[index].state : "stopped";
+      const labels = { live: "● Live", retrying: "↻ Reconnecting", connecting: "Connecting", stopped: "Stopped" };
+      const style = state === "live" ? "good" : state === "stopped" ? "muted" : "warning";
+      return `<span class="pill ${style}">${labels[state]}</span>`;
+    }
+
+    function destinationButton(index) {
+      if (!live) return "";
+      const stopped = destinations[index].state === "stopped";
+      return `<button data-destination="${index}">${stopped ? "Start" : "Stop"}</button>`;
+    }
+
+    function onAir() {
+      return live && destinations.some(({ state }) => state === "live");
+    }
+
+    function streamLabel() {
+      if (!live) return "Stream idle";
+      const retrying = destinations.some(({ state }) => state === "retrying");
+      if (onAir()) return retrying ? "LIVE · 1 reconnecting" : "LIVE";
+      return retrying ? "Reconnecting" : "No destinations sending";
+    }
+
+    function sceneSources() {
+      return addedSources.get(view === "empty" ? "empty" : scene) ?? [];
+    }
+
+    function sampleSources() {
+      if (view === "empty") return [];
+      return scene === 1 ? workshopSources : [["Title card", "T", true]];
+    }
+
+    function reconcileSelection() {
+      const names = [...sampleSources(), ...sceneSources()].map(([name]) => name);
+      if (!names.includes(selected)) selected = names[0] ?? "";
+    }
+
+    function toggleButton(key, initial, values = audioControls) {
+      const on = values.get(key) ?? initial;
+      return `<button data-toggle="${esc(key)}" aria-label="${esc(key)}" aria-pressed="${on}">${on ? "On" : "Off"}</button>`;
+    }
+
+    function routingSummary() {
+      const tracks = routingChannels.filter(([name, , track]) => audioControls.get("Track " + name) ?? track).length;
+      const camera = audioControls.get("Program Camera microphone") ?? false;
+      return {
+        count: tracks,
+        tracks: tracks + (tracks === 1 ? " source track" : " source tracks"),
+        camera: camera ? "The camera microphone is routed to Program." : "The camera microphone is off.",
+        presentation: (audioControls.get("Program Presentation audio") ?? true)
+          ? (muted.has("Presentation audio") ? "Presentation audio is muted." : "Presentation audio is routed to Program.")
+          : "Presentation audio is off.",
+      };
+    }
+
+    function audioTracksStatus() {
+      if (settingsValues.get("audio tracks") === false) return "Off";
+      if (!tracksActive()) return "Stopped";
+      const files = routingSummary().count + 1;
+      return files + (files === 1 ? " WAV file" : " WAV files");
+    }
+
+    function trackedOutput() {
+      if (settingsValues.get("audio tracks") === false) return "";
+      const follow = settingsValues.get("Audio tracks follow");
+      if (recording && follow !== "Stream") return "Recording";
+      return live && follow !== "Recording" ? "Stream" : "";
+    }
+
+    function tracksActive() {
+      return Boolean(trackedOutput());
+    }
+
+    function recordingSettingsSupported() {
+      return settingsValues.get("Video encoder") !== "H.264 (built in)" ||
+        ((settingsValues.get("Recording format") ?? "MKV") === "MKV" &&
+         settingsValues.get("Recording quality") !== "Lossless");
+    }
+
+    function updateRecordingName() {
+      const format = settingsValues.get("Recording format") ?? "MKV";
+      recordingName = recordingSettingsSupported()
+        ? outputFileName("Recording", "Workshop", format.toLowerCase())
+        : "Workshop.mkv (sample)";
+    }
+
+    function completedTakeCount(target) {
+      return returnOutputs ? 0 : completedFiles.filter(([type]) => type === target).length;
+    }
+
+    function outputFileName(target, stem, extension) {
+      const completed = completedTakeCount(target);
+      const suffix = completed ? " " + (completed + 1) : "";
+      return `${stem}${suffix}.${extension}`;
+    }
+
+    function routingLevel(name, fallback) {
+      if (muted.has(name)) return "Muted";
+      if (name === "Camera microphone") return audioControls.get("Program " + name) ? "−18 dB" : "Muted";
+      return channelLevels.has(name) ? channelLevels.get(name) + " dB" : fallback;
+    }
+
+    function markerTargets() {
+      return [
+        recording && "Recording",
+        live && streamCopyActive && "Copy",
+        tracksActive() && "Tracks",
+      ].filter(Boolean);
+    }
+
+    function seedMarkerSample() {
+      const targets = markerTargets().join(" · ");
+      return sampleMarkers.map(([time, label]) => [time, label, targets]);
+    }
+
+    function currentOutputFiles() {
+      const targets = markerTargets();
+      const streamName = "Stream 2026-11-28 14-30-00";
+      const streamCopyName = outputFileName("Copy", streamName, "mkv");
+      const audioOutput = trackedOutput();
+      const audioStem = audioOutput === "Recording"
+        ? recordingName.split(".")[0]
+        : streamCopyActive ? streamCopyName.split(".")[0] : streamName;
+      const audioTakes = returnOutputs ? 0 : completedFiles.filter(([type, , , , stem]) =>
+        type === "Tracks" && stem === audioStem).length;
+      const audioName = audioTakes ? `${audioStem} (${audioTakes + 1})` : audioStem;
+      return [
+        ["Recording", "Recording", recordingName],
+        ["Copy", "Stream copy", streamCopyName],
+        ["Tracks", "Audio session", `${audioName} Audio/${audioName}.scraft`, audioOutput, audioStem],
+      ].filter(([target]) => targets.includes(target));
+    }
+
+    function updateMarkerSession(previous) {
+      const active = markerTargets();
+      if (!previous.length && active.length) {
+        completedFiles.length = 0;
+        markers.length = 0;
+        markerDrafts.clear();
+      }
+      for (const file of previous) {
+        const [target, , , output] = file;
+        if (!active.includes(target) || (target === "Tracks" && output !== trackedOutput())) {
+          completedFiles.push(file);
+        }
+      }
+    }
+
+    function markerFiles() {
+      const active = currentOutputFiles();
+      const finished = returnOutputs ? [] : completedFiles;
+      const groups = [
+        ["Current output files", active],
+        [active.length ? "Completed output files" : "Last session files", finished],
+      ];
+      return groups.filter(([, files]) => files.length).map(([heading, files]) =>
+        `<div class="eyebrow" style="margin-top:24px">${heading}</div>${files.map(([, label, name]) =>
+          `<div class="field"><span>${label}</span><span class="mono">${esc(name)}</span></div>`
+        ).join("")}`
+      ).join("") || '<p class="helptext">No sample files to show.</p>';
+    }
+
+    function restoreSettings() {
+      for (const field of app.querySelectorAll("#settings-content select")) {
+        const saved = settingsDraft.get(field.getAttribute("aria-label"));
+        if (saved !== undefined) field.value = saved;
+      }
+    }
+
+    function setView(v, loadScenario = true) {
+      view = v;
+      modalOpener = null;
+      returnOutputs = null;
+      activeDialog = dialogViews.has(v) ? v : null;
+      settingsDraft = new Map(settingsValues);
+      markerDrafts.clear();
+      if (loadScenario) {
+        studioMode = ["live", "destinations", "markers", "pause"].includes(v);
+        scene = studioMode ? 2 : 1;
+        programScene = 1;
+        resetDestinations();
+        live = studioMode;
+        streamCopyActive = settingsValues.get("stream copy") ?? true;
+        destinations[0].checkPassed = false;
+        recording = ["live", "markers", "pause"].includes(v);
+        markers = recording ? seedMarkerSample() : [];
+        completedFiles.length = 0;
+        replayActive = recording;
+        if (recording) updateRecordingName();
+        paused = v === "pause";
+        pauseSeconds = 272;
+      }
+      reconcileSelection();
+      render();
+      if (location.protocol === "file:") return;
+      const u = new URL(location.href);
+      u.searchParams.set("view", v);
+      u.searchParams.set("theme", light ? "light" : "dark");
+      history.replaceState(null, "", u);
+    }
+    function restoreSampleOutputs() {
+      if (returnOutputs) {
+        live = returnOutputs.live;
+        streamCopyActive = returnOutputs.streamCopyActive;
+        recording = returnOutputs.recording;
+        recordingName = returnOutputs.recordingName;
+        markers = returnOutputs.markers;
+        destinations.forEach((destination, index) => Object.assign(destination, returnOutputs.destinations[index]));
+        returnOutputs = null;
+      }
+    }
+
+    function closeDialog() {
+      const opener = modalOpener;
+      modalOpener = null;
+      restoreSampleOutputs();
+      settingsDraft = new Map(settingsValues);
+      markerDrafts.clear();
+      if (dialogViews.has(view)) {
+        setView(studioMode ? "live" : "setup", false);
+      } else {
+        activeDialog = null;
+        render();
+      }
+      if (!restoreFocus(opener)) chooser.focus();
+    }
+    function openWorkspaceDialog(name, opener = null) {
+      if (!modalOpener) modalOpener = opener;
+      if (activeDialog !== name) {
+        settingsDraft = new Map(settingsValues);
+        markerDrafts.clear();
+      }
+      activeDialog = name;
+      render();
+    }
+
+    chooser.addEventListener("change", () => {
+      const next = chooser.value;
+      restoreSampleOutputs();
+      if (!dialogViews.has(next)) {
+        setView(next);
+        return;
+      }
+      const needsSample = view !== "safe" && !live &&
+        (next === "destinations" || (next === "markers" && !recording && !completedFiles.length));
+      if (needsSample) {
+        returnOutputs = { live, streamCopyActive, recording, recordingName, markers, destinations: destinations.map((destination) => ({ ...destination })) };
+        live = true;
+        streamCopyActive = settingsValues.get("stream copy") ?? true;
+        recording = next === "markers" || returnOutputs.recording;
+        if (next === "markers") markers = seedMarkerSample();
+        if (recording && !returnOutputs.recording) updateRecordingName();
+        resetDestinations();
+      }
+      openWorkspaceDialog(next);
+    });
+    function toggleTheme() {
+      light = !light;
+      applyTheme();
+      if (location.protocol === "file:") return;
+      const u = new URL(location.href);
+      u.searchParams.set("theme", light ? "light" : "dark");
+      history.replaceState(null, "", u);
+    }
+    document.querySelector("#theme").onclick = toggleTheme;
+    app.addEventListener("change", (event) => {
+      const select = event.target.closest("#settings-content select");
+      if (select) settingsDraft.set(select.getAttribute("aria-label"), select.value);
+      if (event.target.matches("[data-staged-fallback]")) stagedFallback = event.target.value;
+    });
+    app.addEventListener("input", (event) => {
+      const marker = event.target.closest("[data-marker]");
+      if (marker) markerDrafts.set(Number(marker.dataset.marker), marker.value);
+      const gain = event.target.closest("[data-gain]");
+      if (gain) {
+        channelLevels.set(gain.dataset.gain, Number(gain.value));
+        gain.closest(".channel").querySelector("[data-db]").textContent = gain.value + " dB";
+      }
+    });
+    app.addEventListener("click", (e) => {
+      let b = e.target.closest("button");
+      if (!b) return;
+      const d = b.dataset;
+      if (d.view) {
+        if (dialogViews.has(d.view)) {
+          openWorkspaceDialog(d.view, b.closest(".popover") ? menuOpener : focusedControl(b));
+        } else {
+          setView(d.view);
+        }
+        return;
+      }
+      if (d.mode) {
+        const next = d.mode === "studio";
+        if (next !== studioMode) {
+          studioMode = next;
+          scene = programScene;
+          reconcileSelection();
+        }
+        render();
+        if (b.closest(".popover")) restoreFocus(menuOpener);
+        return;
+      }
+      if (d.scene !== undefined) {
+        scene = Number(d.scene);
+        if (!studioMode) programScene = scene;
+        reconcileSelection();
+        render();
+        return;
+      }
+      if (d.source) {
+        selected = d.source;
+        render();
+        return;
+      }
+      if (d.eye) {
+        toggleSourceFlag(d.eye, "hidden");
+        return;
+      }
+      if (d.lock) {
+        toggleSourceFlag(d.lock, "locked");
+        return;
+      }
+      if (d.destination !== undefined) {
+        const destination = destinations[Number(d.destination)];
+        destination.state = destination.state === "stopped"
+          ? (destination.reachable ? "live" : "retrying")
+          : "stopped";
+        render();
+        return;
+      }
+      if (d.mute) {
+        muted.has(d.mute) ? muted.delete(d.mute) : muted.add(d.mute);
+        render();
+        return;
+      }
+      if (d.monitor) {
+        const key = "Monitor " + d.monitor;
+        audioControls.set(key, !(audioControls.get(key) ?? false));
+        render();
+        return;
+      }
+      if (d.toggle) {
+        const on = b.getAttribute("aria-pressed") !== "true";
+        (b.closest("#settings-content") ? settingsDraft : audioControls).set(d.toggle, on);
+        b.setAttribute("aria-pressed", on);
+        b.textContent = on ? "On" : "Off";
+        if (activeDialog === "audio") render();
+        return;
+      }
+      if (d.tab) {
+        const inspector = b.closest(".card");
+        inspectorTab = d.tab;
+        inspector.querySelectorAll("[data-tab]").forEach((tab) => {
+          tab.classList.toggle("active", tab === b);
+          tab.setAttribute("aria-pressed", tab === b);
+        });
+        inspector.querySelector("[data-inspector-content]").innerHTML = inspectorContent();
+        return;
+      }
+      if (d.settingTab) {
+        app.querySelectorAll("[data-setting-tab]").forEach((tab) => {
+          tab.classList.toggle("active", tab === b);
+          tab.setAttribute("aria-pressed", tab === b);
+        });
+        app.querySelector("#settings-content").innerHTML =
+          d.settingTab === "Recording"
+            ? recordSettings()
+            : d.settingTab === "Stream copy"
+              ? `<div class="field"><span>Save a copy of the stream</span>${toggleButton("stream copy", true, settingsDraft)}</div><p class="helptext">StudioCraft saves the encoded stream in an MKV file in the recording folder. The copy does not need another encoder. A disk failure stops the copy while the stream continues.</p>`
+              : `<div class="field"><span>Write audio tracks</span>${toggleButton("audio tracks", true, settingsDraft)}</div><div class="field"><span>Follow</span><select aria-label="Audio tracks follow"><option>Either recording or stream</option><option>Recording</option><option>Stream</option></select></div><div class="field"><span>After a take</span><select aria-label="After a take"><option>Nothing</option><option>Show the folder</option><option>Open in the audio editor</option></select></div><p class="helptext">Each source and the program mix get a 32-bit float 48 kHz stereo WAV file and a .scraft session.</p>`;
+        restoreSettings();
+        return;
+      }
+      if (d.stage !== undefined) {
+        const slot = Number(d.stage);
+        if (slot < 3) {
+          presentedSlot = slot;
+          render();
+          app.querySelector('[role="dialog"] [data-stage]:not(:disabled)')?.focus();
+          toast("The selected slot is presented in this design preview.");
+        } else {
+          toast("The native window picker would open here.");
+        }
+        return;
+      }
+      if (d.menu) {
+        menuOpener = focusedControl(b);
+        app.querySelector(".popover")?.remove();
+        app.insertAdjacentHTML(
+          "beforeend",
+          `<nav class="popover" aria-label="${d.menu} menu"><button data-mode="edit">Edit workspace</button><button data-view="destinations">Streaming destinations</button><button data-view="audio" ${view === "safe" || view === "empty" ? "disabled" : ""}>Audio routing and tracks</button><button data-view="markers">Markers and files</button><button data-view="settings">Output settings</button><button data-view="safe">Safe Mode</button>${d.menu === "File" ? replayControls() : ""}</nav>`,
+        );
+        app.querySelector(".popover button").focus();
+        return;
+      }
+      switch (d.action) {
+        case "toggle-theme":
+          toggleTheme();
+          break;
+        case "record": {
+          if (!recording && !recordingSettingsSupported()) {
+            toast("Choose MKV and Compact, High, or Pristine quality for H.264 (built in).");
+            break;
+          }
+          const previous = currentOutputFiles();
+          recording = !recording;
+          updateMarkerSession(previous);
+          if (recording) updateRecordingName();
+          render();
+          break;
+        }
+        case "live": {
+          const previous = currentOutputFiles();
+          live = !live;
+          if (live) {
+            streamCopyActive = settingsValues.get("stream copy") ?? true;
+            resetDestinations();
+          }
+          updateMarkerSession(previous);
+          render();
+          break;
+        }
+        case "pause":
+          paused = !paused;
+          if (paused) pauseSeconds = 272;
+          render();
+          break;
+        case "extend":
+          pauseSeconds += 60;
+          render();
+          break;
+        case "close-dialog":
+          closeDialog();
+          break;
+        case "leave-safe":
+          setView("setup");
+          break;
+        case "marker": {
+          const targets = markerTargets();
+          if (!targets.length) break;
+          const label = targets.join(" · ");
+          markers.push(["00:18:42", `Marker ${markers.length + 1}`, label]);
+          render();
+          toast("Marker added to " + label + ".");
+          break;
+        }
+        case "rename-marker": {
+          let input = app.querySelector(`[data-marker="${d.index}"]`);
+          markers[Number(d.index)][1] = input.value;
+          markerDrafts.delete(Number(d.index));
+          toast("Marker name saved in this preview.");
+          break;
+        }
+        case "dismiss-toast":
+          b.closest(".toast").remove();
+          if (!restoreFocus(toastOpener)) app.querySelector('[role="dialog"] [data-action="close-dialog"]')?.focus();
+          break;
+        case "cut":
+        case "transition":
+        case "fade":
+          programScene = scene;
+          render();
+          break;
+        case "add-source":
+          modalOpener = focusedControl(b);
+          openModal(
+            dialog(
+              "Add a source",
+              "Choose the source for this scene.",
+              `<div class="staged">${["Camera", "Display capture", "Window capture", "Staged windows", "Image", "Text", "Media file", "Audio input capture", "Audio output capture", "Application audio capture", "Live Captions", "Color"].map((n) => `<button data-add-source="${n}">${n}</button>`).join("")}</div>`,
+            ),
+          );
+          break;
+        case "inspector": {
+          const railTab = app.querySelector(".rail [data-tab]");
+          if (railTab?.getClientRects().length) {
+            railTab.focus();
+          } else {
+            modalOpener = focusedControl(b);
+            openModal(dialog("Source inspector", esc(selected), inspector()));
+          }
+          break;
+        }
+        case "guides":
+          showGuides = !showGuides;
+          render();
+          break;
+        case "save-replay":
+          toast("Design preview: Save Replay writes an MKV file while the buffer continues.");
+          break;
+        case "toggle-replay":
+          replayActive = !replayActive;
+          render();
+          if (b.closest(".popover")) restoreFocus(menuOpener);
+          break;
+        case "try-now":
+          destinations[1].state = "live";
+          destinations[1].reachable = true;
+          render();
+          toast("Backup destination connected in this preview.");
+          break;
+        case "apply-settings": {
+          const previous = currentOutputFiles();
+          settingsValues.clear();
+          for (const [key, value] of settingsDraft) settingsValues.set(key, value);
+          updateMarkerSession(previous);
+          closeDialog();
+          toast("Output settings applied in this preview.");
+          break;
+        }
+        case "check-connection": {
+          const index = Number(d.index);
+          const destination = destinations[index];
+          destination.checkPassed = destination.reachable;
+          const previous = returnOutputs?.destinations[index];
+          if (previous?.reachable === destination.reachable) previous.checkPassed = destination.checkPassed;
+          toast(destination.checkPassed
+            ? "Sample check: the server is reachable and the connection succeeded."
+            : "Sample check: the network route and DNS are available. The streaming connection timed out.");
+          break;
+        }
+        default:
+          toast("Design preview: " + (b.textContent.trim() || d.action) + ". No device or output is changed.");
+      }
+    });
+    app.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-add-source]");
+      if (!b) return;
+      const kind = b.dataset.addSource;
+      const sources = sceneSources();
+      const taken = new Set([...sampleSources(), ...sources].map(([name]) => name));
+      let name = kind;
+      for (let n = 2; taken.has(name); n++) name = kind + " " + n;
+      sources.push([name, "▣"]);
+      addedSources.set(view === "empty" ? "empty" : scene, sources);
+      selected = name;
+      modalOpener = null;
+      render();
+      app.querySelector(`[data-source="${CSS.escape(name)}"]`)?.focus();
+      toast(`${selected} selected in this design preview.`);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (app.querySelector(".dialog-layer")) closeDialog();
+        else if (app.querySelector(".popover")) {
+          app.querySelector(".popover").remove();
+          restoreFocus(menuOpener);
+        }
+      }
+      const dialog = app.querySelector("[role=dialog]");
+      if (e.key !== "Tab" || !dialog) return;
+      const controls = [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')]
+        .filter((control) => control.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (!dialog.contains(document.activeElement) ||
+          (e.shiftKey && document.activeElement === first) ||
+          (!e.shiftKey && document.activeElement === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    });
+    setView(view);
+  </script>
+</html>
