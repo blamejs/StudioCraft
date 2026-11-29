@@ -1301,15 +1301,18 @@
     }
     function scenes() {
       const sources = [...sampleSources(), ...sceneSources()].map(([name, icon, hasArtwork]) => source(name, icon, hasArtwork)).join("");
-      return `<div class="panel-head">Scenes<button data-action="add-scene" aria-label="Add scene">+</button></div><div class="scenes">${sceneNames.map((n, i) => `<button class="scene ${scene === i ? "chosen" : ""}" data-scene="${i}"><span class="thumb" style="background:${["#24324d", "#304f68", "#3c3058", "#24463f"][i]}">${i === 1 ? "FIELD NOTES" : esc(n.toUpperCase())}<span class="key">${i + 1}</span></span><span class="label">${esc(n)}</span></button>`).join("")}</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sources}<div class="compact-note">Use the Inspector button to edit a source.</div><div class="left-foot"><button data-action="add-source" style="width:100%">+ Add source</button><p class="muted" style="font-size:10px;margin:10px 0 0">Workshop collection · Saved</p></div>`;
+      return `<div class="panel-head">Scenes<button data-action="add-scene" aria-label="Add scene">+</button></div><div class="scenes">${sceneNames.map((n, i) => `<button class="scene ${scene === i ? "chosen" : ""}" data-scene="${i}" aria-pressed="${scene === i}"><span class="thumb" style="background:${["#24324d", "#304f68", "#3c3058", "#24463f"][i]}">${i === 1 ? "FIELD NOTES" : esc(n.toUpperCase())}<span class="key">${i + 1}</span></span><span class="label">${esc(n)}</span></button>`).join("")}</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sources}<div class="compact-note">Use the Inspector button to edit a source.</div><div class="left-foot"><button data-action="add-source" style="width:100%">+ Add source</button><p class="muted" style="font-size:10px;margin:10px 0 0">Workshop collection · Saved</p></div>`;
     }
     function channel(name, db, level) {
       const safe = view === "safe";
       const off = muted.has(name);
       db = channelLevels.get(name) ?? db;
-      return `<div class="channel"><div class="row between name"><b>${name}</b><span class="${off ? "warning" : "good"}" style="font-size:10px">${safe ? "Idle" : off ? "Muted" : "Active"}</span></div><div class="meter" style="--level:${safe || off ? "0" : level}%"></div><div class="scale mono"><span>−60</span><span>−30</span><span>−12</span><span>0</span></div><label><span class="sr" style="font-size:10px;color:var(--muted)">${name} volume</span><input data-gain="${name}" ${safe ? "disabled" : ""} aria-label="${name} volume" type="range" min="-60" max="6" value="${db}"></label><div class="row"><button data-mute="${name}" ${safe ? "disabled" : ""} aria-pressed="${off}">${off ? "Unmute" : "Mute"}</button><button data-monitor="${name}" ${safe ? "disabled" : ""} aria-label="Change monitoring for ${name}" aria-pressed="${audioControls.get("Monitor " + name) ?? false}">Monitor ${audioControls.get("Monitor " + name) ? "on" : "off"}</button><span class="grow"></span><span data-db class="mono" style="font-size:10px">${db} dB</span></div></div>`;
+      return `<div class="channel"><div class="row between name"><b>${name}</b><span class="${safe ? "muted" : off ? "warning" : paused ? "muted" : "good"}" style="font-size:10px">${safe ? "Idle" : off ? "Muted" : paused ? "Off Program" : "Active"}</span></div><div class="meter" style="--level:${safe || off ? "0" : level}%"></div><div class="scale mono"><span>−60</span><span>−30</span><span>−12</span><span>0</span></div><label><span class="sr" style="font-size:10px;color:var(--muted)">${name} volume</span><input data-gain="${name}" ${safe ? "disabled" : ""} aria-label="${name} volume" type="range" min="-60" max="6" value="${db}"></label><div class="row"><button data-mute="${name}" ${safe ? "disabled" : ""} aria-pressed="${off}">${off ? "Unmute" : "Mute"}</button><button data-monitor="${name}" ${safe ? "disabled" : ""} aria-label="Change monitoring for ${name}" aria-pressed="${audioControls.get("Monitor " + name) ?? false}">Monitor ${audioControls.get("Monitor " + name) ? "on" : "off"}</button><span class="grow"></span><span data-db class="mono" style="font-size:10px">${db} dB</span></div></div>`;
     }
     function mixer() {
+      if (view === "empty") {
+        return '<div class="mixer"><div class="panel-head">Audio mixer</div><p class="helptext" style="padding:0 14px">This example has no sample audio.</p></div>';
+      }
       return `<div class="mixer"><div class="panel-head"><span>Audio mixer <span class="muted" style="font-weight:400;margin-left:10px">48 kHz · Stereo</span></span><button data-view="audio" ${view === "safe" ? "disabled" : ""} style="font-size:11px">Routing & tracks ↗</button></div><div class="mixer-body">${channel("Microphone", -3, 75)}${channel("Presentation audio", -9, 53)}${channel("Music", -18, 39)}</div></div>`;
     }
     function pauseArtwork() {
@@ -1342,7 +1345,7 @@
     }
     function inspector() {
       if (!selected) return '<div class="card"><h2>Source inspector</h2><p class="helptext">Select a source to inspect it.</p></div>';
-      return `<div class="card"><div class="eyebrow">Selected source</div><div class="row between"><h2>${esc(selected)}</h2><span class="pill">${selected === "Presentation" ? "Staged windows" : "Source"}</span></div><div class="tabs">${["Transform", "Properties", "Filters"].map((tab) => `<button class="${inspectorTab === tab ? "active" : ""}" data-tab="${tab}">${tab}</button>`).join("")}</div><div data-inspector-content>${inspectorContent()}</div></div>`;
+      return `<div class="card"><div class="eyebrow">Selected source</div><div class="row between"><h2>${esc(selected)}</h2><span class="pill">${selected === "Presentation" ? "Staged windows" : "Source"}</span></div><div class="tabs">${["Transform", "Properties", "Filters"].map((tab) => `<button class="${inspectorTab === tab ? "active" : ""}" data-tab="${tab}" aria-pressed="${inspectorTab === tab}">${tab}</button>`).join("")}</div><div data-inspector-content>${inspectorContent()}</div></div>`;
     }
     function replayControls() {
       const safe = view === "safe";
@@ -1370,8 +1373,9 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       document.querySelector("#review-note").textContent = notes[activeDialog ?? view];
       applyTheme();
       const safe = view === "safe";
-      app.innerHTML = `<div class="menubar"><span class="brand">S</span><button data-menu="File">File</button><button data-menu="Edit">Edit</button><button data-menu="View">View</button><button data-menu="Docks">Docks</button><button class="more" data-menu="Profile">Profile</button><button class="more" data-menu="Scene Collection">Scene Collection</button><button class="extra" data-menu="Tools">Tools</button><button class="extra" data-menu="Help">Help</button><span class="grow"></span><span class="muted" style="font-size:10px">StudioCraft</span></div><div class="toolbar"><div class="seg"><button data-mode="edit" class="${!studioMode ? "active" : ""}">Edit</button><button data-mode="studio" ${view === "empty" ? "disabled" : ""} class="${studioMode ? "active" : ""}">Studio</button></div><div class="divider"></div><span class="project title">Field Notes <span class="muted" style="font-weight:400;font-size:11px">/ Workshop</span></span><span class="grow"></span><span class="format muted" style="font-size:11px">1080p · 60 fps</span><button data-action="record" aria-label="${recording ? "Stop recording" : "Start recording"}" ${safe ? "disabled" : ""} class="${recording ? "danger" : ""}">${recording ? "■" : "●"} <span class="output-label">${recording ? "REC" : "Record"}</span>${recording ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button class="${live ? "danger" : "primary"}" data-action="live" aria-label="${live ? "Stop streaming" : "Go Live"}" ${safe ? "disabled" : ""}>${live ? "◈" : "↗"} <span class="output-label">${onAir() ? "LIVE" : live ? "STREAM" : "Go Live"}</span>${live ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button data-action="pause" aria-label="${paused ? "Resume program" : "Pause program"}" ${safe ? "disabled" : ""}>${paused ? "▶" : "Ⅱ"} <span class="output-label">${paused ? "Resume " + pauseClock() : "Pause"}</span></button></div>${safe ? '<div class="banner"><b>Safe Mode is on.</b><span class="detail">No source is running. The control server is stopped.</span><span class="grow"></span><button data-action="leave-safe">Leave Safe Mode</button></div>' : paused ? `<div class="banner"><b>Viewers see the pause screen.</b><span class="detail">Scene audio is muted · Example countdown ${pauseClock()}</span><span class="grow"></span><button data-action="extend">+1 min</button><button data-action="pause">Resume</button></div>` : ""}<div class="workspace"><aside class="left">${view === "empty" ? `<div class="panel-head">Scenes<button data-action="add-scene">+</button></div><div class="source selected">Scene 1</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sceneSources().length ? sceneSources().map(([name, icon]) => source(name, icon)).join("") : '<p class="helptext" style="padding:14px">This scene has no sources.</p>'}` : scenes()}</aside><section class="center"><div class="canvas-head"><b>${studioMode ? "Studio" : "Preview"}</b><span class="muted">1920 × 1080</span><span class="grow"></span><button class="canvas-tools" data-action="guides" aria-pressed="${showGuides}">Safe areas</button><button data-action="inspector">Inspector</button></div>${canvas()}<div class="canvas-foot"><span class="muted">${studioMode ? `Program: ${esc(sceneNames[programScene])} · Preview: ${esc(sceneNames[scene])}` : `${view === "empty" ? "Scene 1" : esc(sceneNames[scene])} · ${esc(selected)}`}</span><span class="muted mono">${live ? "Output 60 fps" : "Fit · 42%"}</span></div>${mixer()}</section><aside class="rail">${safe ? inspector() : studioMode ? health() : setupRail()}</aside></div><footer class="status"><span class="${onAir() ? "good" : "muted"}">● ${streamLabel()}</span><span class="${recording ? "warning" : "muted"}">${recording ? "● REC 00:18:42" : "Recording idle"}</span><span class="optional muted">${replayActive ? "Replay active" : "Replay off"}</span><span class="grow"></span><span class="muted optional">Profile: Workshop</span><span class="mono muted">60 fps</span><span class="mono good">0 skipped</span></footer>`;
-      app.querySelector(".mixer-body").scrollLeft = mixerScroll;
+      app.innerHTML = `<div class="menubar"><span class="brand">S</span><button data-menu="File">File</button><button data-menu="Edit">Edit</button><button data-menu="View">View</button><button data-menu="Docks">Docks</button><button class="more" data-menu="Profile">Profile</button><button class="more" data-menu="Scene Collection">Scene Collection</button><button class="extra" data-menu="Tools">Tools</button><button class="extra" data-menu="Help">Help</button><span class="grow"></span><span class="muted" style="font-size:10px">StudioCraft</span></div><div class="toolbar"><div class="seg"><button data-mode="edit" aria-pressed="${!studioMode}" class="${!studioMode ? "active" : ""}">Edit</button><button data-mode="studio" aria-pressed="${studioMode}" ${view === "empty" ? "disabled" : ""} class="${studioMode ? "active" : ""}">Studio</button></div><div class="divider"></div><span class="project title">Field Notes <span class="muted" style="font-weight:400;font-size:11px">/ Workshop</span></span><span class="grow"></span><span class="format muted" style="font-size:11px">1080p · 60 fps</span><button data-action="record" aria-label="${recording ? "Stop recording" : "Start recording"}" ${safe ? "disabled" : ""} class="${recording ? "danger" : ""}">${recording ? "■" : "●"} <span class="output-label">${recording ? "REC" : "Record"}</span>${recording ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button class="${live ? "danger" : "primary"}" data-action="live" aria-label="${live ? "Stop streaming" : "Go Live"}" ${safe ? "disabled" : ""}>${live ? "◈" : "↗"} <span class="output-label">${onAir() ? "LIVE" : live ? "STREAM" : "Go Live"}</span>${live ? '<span class="output-time mono"> 00:18:42</span>' : ""}</button><button data-action="pause" aria-label="${paused ? "Resume program" : "Pause program"}" ${safe ? "disabled" : ""}>${paused ? "▶" : "Ⅱ"} <span class="output-label">${paused ? "Resume " + pauseClock() : "Pause"}</span></button></div>${safe ? '<div class="banner"><b>Safe Mode is on.</b><span class="detail">No source is running. The control server is stopped.</span><span class="grow"></span><button data-action="leave-safe">Leave Safe Mode</button></div>' : paused ? `<div class="banner"><b>Viewers see the pause screen.</b><span class="detail">Scene audio is muted · Example countdown ${pauseClock()}</span><span class="grow"></span><button data-action="extend">+1 min</button><button data-action="pause">Resume</button></div>` : ""}<div class="workspace"><aside class="left">${view === "empty" ? `<div class="panel-head">Scenes<button data-action="add-scene">+</button></div><div class="source selected">Scene 1</div><div class="panel-head">Sources<button data-action="add-source" aria-label="Add source">+</button></div>${sceneSources().length ? sceneSources().map(([name, icon]) => source(name, icon)).join("") : '<p class="helptext" style="padding:14px">This scene has no sources.</p>'}` : scenes()}</aside><section class="center"><div class="canvas-head"><b>${studioMode ? "Studio" : "Preview"}</b><span class="muted">1920 × 1080</span><span class="grow"></span><button class="canvas-tools" data-action="guides" aria-pressed="${showGuides}">Safe areas</button><button data-action="inspector">Inspector</button></div>${canvas()}<div class="canvas-foot"><span class="muted">${studioMode ? `Program: ${esc(sceneNames[programScene])} · Preview: ${esc(sceneNames[scene])}` : `${view === "empty" ? "Scene 1" : esc(sceneNames[scene])} · ${esc(selected)}`}</span><span class="muted mono">${live ? "Output 60 fps" : "Fit · 42%"}</span></div>${mixer()}</section><aside class="rail">${safe ? inspector() : studioMode ? health() : setupRail()}</aside></div><footer class="status"><span class="${onAir() ? "good" : "muted"}">● ${streamLabel()}</span><span class="${recording ? "warning" : "muted"}">${recording ? "● REC 00:18:42" : "Recording idle"}</span><span class="optional muted">${replayActive ? "Replay active" : "Replay off"}</span><span class="grow"></span><span class="muted optional">Profile: Workshop</span><span class="mono muted">60 fps</span><span class="mono good">0 skipped</span></footer>`;
+      const mixerBody = app.querySelector(".mixer-body");
+      if (mixerBody) mixerBody.scrollLeft = mixerScroll;
       app.querySelector(".left").scrollTop = sourcesScroll;
       if (activeDialog) showDialog(activeDialog);
       restoreFocus(focus);
@@ -1413,14 +1417,16 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       if (which === "destinations")
         html = dialog(
           "Streaming destinations",
-          "Two destinations · Each connection runs independently",
+          returnOutputs
+            ? "Closing this dialog stops the sample stream. The setup checklist can retain connection checks."
+            : "Two destinations · Each connection runs independently",
           `<div class="destination"><div class="row"><div class="service">W</div><div><h3>Workshop broadcast</h3><small class="muted">rtmps://stream.example.com/live · Session key</small></div><span class="grow"></span>${destinationStatus(0)}${destinationButton(0)}</div><div class="details row muted"><small class="mono">${live && destinations[0].state === "live" ? "6,000 kb/s · Connected for 18:42" : "Not sending"}</small><span class="grow"></span><button data-action="check-connection" data-index="0">Check connection</button></div></div><div class="destination"><div class="row"><div class="service">B</div><div><h3>Backup destination</h3><small class="muted">rtmps://backup.example.com/live · Profile key</small></div><span class="grow"></span>${destinationStatus(1)}${destinationButton(1)}</div><div class="details row"><span class="grow"></span><button data-action="check-connection" data-index="1">Check connection</button></div><div class="details"${live && destinations[1].state === "retrying" ? "" : " hidden"}><div class="row"><span class="warning" style="font-size:12px">Connection lost · Try 3 of 10 in 8 s</span><span class="grow"></span><button data-action="try-now">Try now</button></div><p>The connection check completed after this destination failed.</p><div class="diagnosis">The server answers on port 443. The streaming connection timed out.</div><div class="field"><span>Network route</span><span class="good">Available</span></div><div class="field"><span>DNS lookup</span><span class="good">Answered</span></div><div class="field"><span>Streaming connection</span><span class="warning">Timed out</span></div></div></div><p class="helptext">Changes to a server, key, or destination take effect when the stream next starts.</p>`,
           `<button data-action="add-destination">+ Add destination</button><small class="muted hide-small">2 of 16 destinations</small>`,
         );
       if (which === "audio")
         html = dialog(
           "Audio routing and tracks",
-          "Choose what viewers hear, what you monitor, and what gets a separate file.",
+          view === "empty" ? "Try the audio controls with the Workshop example." : "Choose what viewers hear, what you monitor, and what gets a separate file.",
           `<table class="audio-table"><thead><tr><th>Source</th><th>To program</th><th>Monitor</th><th>Own track</th><th>Level</th></tr></thead><tbody>${routingChannels
             .map(
               (r) =>
@@ -1435,7 +1441,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         html = dialog(
           "Markers and files",
           "One session marker can mark the recording, stream copy, and audio tracks.",
-          `<div class="row between"><span class="pill ${markerTargets().length ? "good" : ""}">${markerTargets().length ? "● Session running" : "Last session"}</span><button class="primary" data-action="marker" ${markerTargets().length ? "" : "disabled"}>+ Add marker</button></div><div class="timeline mono"><span>00:00</span>${markers.map(([time]) => `<span>◆ ${esc(time.slice(3))}</span>`).join("")}<span>18:42</span></div><div class="events">${markers.map(([t, n, targets], i) => `<div class="event"><span class="mono muted">${t}</span><span style="color:var(--accent)">◆</span><input aria-label="Marker ${i + 1} name" data-marker="${i}" value="${esc(markerDrafts.get(i) ?? n)}"><span class="muted hide-small">${targets ?? "Recording · Copy · Tracks"}</span><button data-action="rename-marker" data-index="${i}">Save name</button></div>`).join("")}</div><div class="eyebrow" style="margin-top:24px">Output files</div><div class="field"><span>Recording</span><span class="mono">${esc(recordingName)}</span></div><div class="field"><span>Stream copy</span><span class="mono">Stream 2026-11-28 14-30-00.mkv</span></div><div class="field"><span>Audio session</span><span class="mono">Workshop Audio/Workshop.scraft</span></div><p class="helptext">The recording and stream copy write their .otio timelines when they finish. The audio session is completed when its take ends.</p>`,
+          `<div class="row between"><span class="pill ${markerTargets().length ? "good" : ""}">${markerTargets().length ? "● Session running" : "Last session"}</span><button class="primary" data-action="marker" ${markerTargets().length ? "" : "disabled"}>+ Add marker</button></div><div class="timeline mono"><span>00:00</span>${markers.map(([time]) => `<span>◆ ${esc(time.slice(3))}</span>`).join("")}<span>18:42</span></div><div class="events">${markers.map(([t, n, targets], i) => `<div class="event"><span class="mono muted">${t}</span><span style="color:var(--accent)">◆</span><input aria-label="Marker ${i + 1} name" data-marker="${i}" value="${esc(markerDrafts.get(i) ?? n)}"><span class="muted hide-small">${targets ?? "Recording · Copy · Tracks"}</span><button data-action="rename-marker" data-index="${i}">Save name</button></div>`).join("")}</div><div class="eyebrow" style="margin-top:24px">Output files</div><div class="field"><span>Recording</span><span class="mono">${esc(recordingName)}</span></div><div class="field"><span>Stream copy</span><span class="mono">Stream 2026-11-28 14-30-00.mkv</span></div><div class="field"><span>Audio session</span><span class="mono">Workshop Audio/Workshop.scraft</span></div><p class="helptext">A recording or stream copy writes its .otio timeline when its file finishes successfully and has at least one marker. The audio session is completed when its take ends.</p>`,
           `<button data-action="show-folder">Show recording folder</button>`,
         );
       if (which === "staged")
@@ -1448,7 +1454,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         html = dialog(
           "Output settings",
           "Profile: Workshop",
-          `<div class="tabs"><button class="active" data-setting-tab="Recording">Recording</button><button data-setting-tab="Stream copy">Stream copy</button><button data-setting-tab="Audio tracks">Audio tracks</button></div><div id="settings-content">${recordSettings()}</div>`,
+          `<div class="tabs"><button class="active" data-setting-tab="Recording" aria-pressed="true">Recording</button><button data-setting-tab="Stream copy" aria-pressed="false">Stream copy</button><button data-setting-tab="Audio tracks" aria-pressed="false">Audio tracks</button></div><div id="settings-content">${recordSettings()}</div>`,
           `<button data-action="apply-settings" class="primary">Apply changes</button>`,
           "Cancel",
         );
@@ -1462,7 +1468,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       app.lastElementChild.querySelector('[data-action="close-dialog"]').focus({ preventScroll: true });
     }
     function recordSettings() {
-      return `<div class="field"><span>Recording folder</span><button data-action="choose-folder">Videos / StudioCraft…</button></div><div class="field"><span>Format</span><select aria-label="Recording format"><option>MKV</option><option>MP4</option><option>MOV</option></select></div><div class="field"><span>Quality</span><select aria-label="Recording quality"><option>High</option><option>Compact</option><option>Pristine</option><option>Lossless</option></select></div><div class="field"><span>Video encoder</span><select aria-label="Video encoder"><option>H.264 (built in)</option><option>x264</option><option>Hardware</option></select></div><p class="helptext">MP4, MOV, Lossless, and x264 require a separately installed ffmpeg.</p><div class="eyebrow" style="margin-top:22px">Replay buffer</div><div class="field"><span>Length</span><span class="value mono">20 seconds</span></div><div class="field"><span>Memory limit</span><span class="value mono">512 MB</span></div>`;
+      return `<div class="field"><span>Recording folder</span><button data-action="choose-folder">Videos / StudioCraft…</button></div><div class="field"><span>Format</span><select aria-label="Recording format"><option>MKV</option><option>MP4</option><option>MOV</option></select></div><div class="field"><span>Quality</span><select aria-label="Recording quality"><option>High</option><option>Compact</option><option>Pristine</option><option>Lossless</option></select></div><div class="field"><span>Video encoder</span><select aria-label="Video encoder"><option>x264</option><option>H.264 (built in)</option><option>Hardware</option></select></div><p class="helptext">MP4, MOV, Lossless, and x264 require a separately installed ffmpeg.</p><div class="eyebrow" style="margin-top:22px">Replay buffer</div><div class="field"><span>Length</span><span class="value mono">20 seconds</span></div><div class="field"><span>Memory limit</span><span class="value mono">512 MB</span></div>`;
     }
     let toastOpener;
     function toast(s) {
@@ -1585,7 +1591,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         tracks: tracks + (tracks === 1 ? " source track" : " source tracks"),
         camera: camera ? "The camera microphone is routed to Program." : "The camera microphone is off.",
         presentation: (audioControls.get("Program Presentation audio") ?? true)
-          ? "Presentation audio is heard in every scene."
+          ? (muted.has("Presentation audio") ? "Presentation audio is muted." : "Presentation audio is routed to Program.")
           : "Presentation audio is off.",
       };
     }
@@ -1603,9 +1609,15 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       return follow === "Recording" ? recording : follow === "Stream" ? live : live || recording;
     }
 
+    function recordingSettingsSupported() {
+      return settingsValues.get("Video encoder") !== "H.264 (built in)" ||
+        ((settingsValues.get("Recording format") ?? "MKV") === "MKV" &&
+         settingsValues.get("Recording quality") !== "Lossless");
+    }
+
     function updateRecordingName() {
       const format = settingsValues.get("Recording format") ?? "MKV";
-      recordingName = "Workshop." + format.toLowerCase();
+      recordingName = recordingSettingsSupported() ? "Workshop." + format.toLowerCase() : "Workshop.mkv (sample)";
     }
 
     function routingLevel(name, fallback) {
@@ -1811,12 +1823,18 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       if (d.tab) {
         const inspector = b.closest(".card");
         inspectorTab = d.tab;
-        inspector.querySelectorAll("[data-tab]").forEach((t) => t.classList.toggle("active", t === b));
+        inspector.querySelectorAll("[data-tab]").forEach((tab) => {
+          tab.classList.toggle("active", tab === b);
+          tab.setAttribute("aria-pressed", tab === b);
+        });
         inspector.querySelector("[data-inspector-content]").innerHTML = inspectorContent();
         return;
       }
       if (d.settingTab) {
-        app.querySelectorAll("[data-setting-tab]").forEach((t) => t.classList.toggle("active", t === b));
+        app.querySelectorAll("[data-setting-tab]").forEach((tab) => {
+          tab.classList.toggle("active", tab === b);
+          tab.setAttribute("aria-pressed", tab === b);
+        });
         app.querySelector("#settings-content").innerHTML =
           d.settingTab === "Recording"
             ? recordSettings()
@@ -1831,6 +1849,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         if (slot < 3) {
           presentedSlot = slot;
           render();
+          app.querySelector('[role="dialog"] [data-stage]:not(:disabled)')?.focus();
           toast("The selected slot is presented in this design preview.");
         } else {
           toast("The native window picker would open here.");
@@ -1842,7 +1861,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
         app.querySelector(".popover")?.remove();
         app.insertAdjacentHTML(
           "beforeend",
-          `<nav class="popover" aria-label="${d.menu} menu"><button data-mode="edit">Edit workspace</button><button data-view="destinations">Streaming destinations</button><button data-view="audio" ${view === "safe" ? "disabled" : ""}>Audio routing and tracks</button><button data-view="markers">Markers and files</button><button data-view="settings">Output settings</button><button data-view="safe">Safe Mode</button>${d.menu === "File" ? replayControls() : ""}</nav>`,
+          `<nav class="popover" aria-label="${d.menu} menu"><button data-mode="edit">Edit workspace</button><button data-view="destinations">Streaming destinations</button><button data-view="audio" ${view === "safe" || view === "empty" ? "disabled" : ""}>Audio routing and tracks</button><button data-view="markers">Markers and files</button><button data-view="settings">Output settings</button><button data-view="safe">Safe Mode</button>${d.menu === "File" ? replayControls() : ""}</nav>`,
         );
         app.querySelector(".popover button").focus();
         return;
@@ -1852,6 +1871,10 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
           toggleTheme();
           break;
         case "record":
+          if (!recording && !recordingSettingsSupported()) {
+            toast("Choose MKV and Compact, High, or Pristine quality for H.264 (built in).");
+            break;
+          }
           recording = !recording;
           if (recording) updateRecordingName();
           render();
@@ -1975,6 +1998,7 @@ return `<div class="card"><div class="eyebrow">Outputs</div><div class="row betw
       sources.push([name, "▣"]);
       addedSources.set(view === "empty" ? "empty" : scene, sources);
       selected = name;
+      modalOpener = null;
       render();
       app.querySelector(`[data-source="${CSS.escape(name)}"]`)?.focus();
       toast(`${selected} selected in this design preview.`);
