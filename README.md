@@ -29,6 +29,7 @@
 
 <p align="center">
   <a href="#a-look-around">A look around</a> ·
+  <a href="#future-workspace-design">Future workspace design</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features-at-a-glance">Features</a> ·
@@ -79,6 +80,32 @@ and Linux.
 </td>
 </tr>
 </table>
+
+## Future workspace design
+
+The proposed workspace keeps Scenes and Sources beside the canvas and the mixer below it.
+In Edit mode, the Inspector shows the selected source and its settings. In Studio mode,
+the Program view gets more space and an output panel shows stream, recording and replay status.
+The design also gives destination diagnostics, audio routing, session markers and staged windows
+their own views.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workspace-prototype-edit.png" alt="Proposed Edit workspace with scene tiles and sources on the left, a canvas and mixer in the center, and the source inspector on the right" width="100%">
+  <p align="center"><sub><b>Proposed Edit workspace.</b> Arrange scenes and inspect the selected source.</sub></p>
+</td>
+<td width="50%" valign="top">
+  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/workspace-prototype-studio.png" alt="Proposed Studio workspace with a larger Program pane, transition controls under Preview, and destination and recording status on the right" width="100%">
+  <p align="center"><sub><b>Proposed Studio workspace.</b> See Program and output status at the same time.</sub></p>
+</td>
+</tr>
+</table>
+
+Download the [interactive prototype](https://github.com/blamejs/StudioCraft/blob/main/docs/prototypes/workspace.html)
+using **Download raw file**, then open `workspace.html` in your browser. Use the View selector above the workspace to
+switch between ten screens and the theme button to try light and dark. The controls simulate
+a workshop session using sample scenes, files and output states.
 
 ## Download and install
 

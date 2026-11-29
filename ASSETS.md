@@ -77,6 +77,8 @@ The font files and their license texts have these authors, sources and licenses:
 | `docs/images/workshop-studio.png` | StudioCraft contributors | Screenshot of StudioCraft with original workshop artwork | MIT OR Apache-2.0 |
 | `docs/images/workshop-destinations.png` | StudioCraft contributors | Screenshot of StudioCraft with example destinations | MIT OR Apache-2.0 |
 | `docs/images/workshop-stream-settings.png` | StudioCraft contributors | Screenshot of StudioCraft stream settings | MIT OR Apache-2.0 |
+| `docs/images/workspace-prototype-edit.png` | StudioCraft contributors | Render of the proposed Edit workspace | MIT OR Apache-2.0 |
+| `docs/images/workspace-prototype-studio.png` | StudioCraft contributors | Render of the proposed Studio workspace | MIT OR Apache-2.0 |
 
 ## Streaming service logos
 
