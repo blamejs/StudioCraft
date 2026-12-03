@@ -17,7 +17,9 @@ use crate::Notice;
 /// the pass's parameters.
 struct VideoFilter {
     kind: String,
-    settings: Settings,
+    /// The settings the instance last took; `None` after work it did off the interface thread
+    /// with them failed.
+    settings: Option<Settings>,
     instance: Box<dyn FilterInstance>,
 }
 
@@ -204,6 +206,13 @@ impl Wiring {
         Reframe::chain(reframes, native)
     }
 
+    /// Whether an enabled video filter of `source` has work off the interface thread that
+    /// [`Wiring::poll_video_filters`] has not taken yet ([`FilterInstance::busy`]).
+    pub(crate) fn filters_busy(&self, c: &SceneCollection, source: SourceId) -> bool {
+        c.source(source)
+            .is_some_and(|src| src.filters.iter().filter(|f| f.enabled).any(|f| self.video_filters.get(&f.id).is_some_and(|v| v.instance.busy())))
+    }
+
     fn sync_video_filters(&mut self, c: &SceneCollection, registry: &Registry, notices: &mut Vec<Notice>) {
         let mut seen = HashSet::new();
         for src in &c.sources {
@@ -217,16 +226,16 @@ impl Wiring {
                     Some(v) if v.kind == f.kind => {
                         // `settings` are the last ones the filter took, so rejected settings
                         // reach it again at the next sync.
-                        if v.settings != f.settings {
+                        if v.settings.as_ref() != Some(&f.settings) {
                             match v.instance.update(&f.settings) {
-                                Ok(()) => v.settings = f.settings.clone(),
+                                Ok(()) => v.settings = Some(f.settings.clone()),
                                 Err(e) => notices.push(problem(&f.name, &e)),
                             }
                         }
                     }
                     _ => match plugin.create(&f.settings) {
                         Ok(instance) => {
-                            self.video_filters.insert(f.id, VideoFilter { kind: f.kind.clone(), settings: f.settings.clone(), instance });
+                            self.video_filters.insert(f.id, VideoFilter { kind: f.kind.clone(), settings: Some(f.settings.clone()), instance });
                         }
                         Err(e) => notices.push(problem(&f.name, &e)),
                     },
@@ -234,6 +243,25 @@ impl Wiring {
             }
         }
         self.video_filters.retain(|id, _| seen.contains(id));
+    }
+
+    /// Take the work the video filters finished off the interface thread
+    /// ([`FilterInstance::poll`]), with a notice for each that failed. A filter whose work failed
+    /// gets its settings again at the next sync, as one that rejected them does. `true` when a
+    /// filter's pass changed, so the compositor needs a new plan.
+    pub(crate) fn poll_video_filters(&mut self, c: &SceneCollection, notices: &mut Vec<Notice>) -> bool {
+        let mut changed = false;
+        for (id, v) in &mut self.video_filters {
+            match v.instance.poll() {
+                Ok(new) => changed |= new,
+                Err(e) => {
+                    let name = c.sources.iter().flat_map(|s| &s.filters).find(|f| f.id == *id).map_or_else(|| id.to_string(), |f| f.name.clone());
+                    notices.push(problem(&name, &e));
+                    v.settings = None;
+                }
+            }
+        }
+        changed
     }
 
     /// Mixer commands that bring it in line with the collection: a new set of inputs when the
