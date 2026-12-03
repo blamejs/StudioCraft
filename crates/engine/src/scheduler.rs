@@ -28,17 +28,23 @@ impl Scheduler {
         let s = Arc::clone(&stop);
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
             let mut pacer = Pacer::new(clock, rate);
-            while !s.load(Ordering::Relaxed) {
-                let t = pacer.wait();
-                if s.load(Ordering::Relaxed) {
-                    break;
-                }
-                let start = Instant::now();
-                frame(t);
-                stats.record(start.elapsed(), t.skipped);
-            }
+            run_frames(&s, || pacer.wait(), &stats, &mut frame);
         })?;
         Ok(Scheduler { stop, thread: Some(thread) })
+    }
+}
+
+/// Run `frame` once per tick that `wait` returns, until `stop` is set. A stop set while `wait`
+/// sleeps ends the loop without running the frame for the tick it returns.
+fn run_frames(stop: &AtomicBool, mut wait: impl FnMut() -> PaceTick, stats: &RenderStats, frame: &mut impl FnMut(PaceTick)) {
+    while !stop.load(Ordering::Relaxed) {
+        let t = wait();
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let start = Instant::now();
+        frame(t);
+        stats.record(start.elapsed(), t.skipped);
     }
 }
 
@@ -114,5 +120,41 @@ mod tests {
         assert_eq!(Arc::strong_count(&alive), 1);
         while rx.try_recv().is_ok() {}
         assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_runs_no_more_frames() {
+        let rate = FrameRate::new(30, 1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(RenderStats::default());
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (frame_tx, frame_rx) = std::sync::mpsc::channel();
+        let (s, st) = (Arc::clone(&stop), Arc::clone(&stats));
+        let thread = std::thread::spawn(move || {
+            let mut index = 0;
+            let wait = || {
+                index += 1;
+                // From the second tick on, the wait tells the test it has started and returns
+                // only once the test has stopped the scheduler.
+                if index > 1 {
+                    let _ = waiting_tx.send(());
+                    let _ = go_rx.recv();
+                }
+                PaceTick { index, pts: rate.tick_of(index), skipped: 0 }
+            };
+            run_frames(&s, wait, &st, &mut |t| {
+                let _ = frame_tx.send(t);
+            });
+        });
+        assert_eq!(frame_rx.recv().unwrap().index, 1);
+        // The thread is waiting for the second tick.
+        waiting_rx.recv().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        go_tx.send(()).unwrap();
+        thread.join().unwrap();
+        // The thread has ended and dropped the frame closure without running the second tick.
+        assert_eq!(frame_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(stats.frames.load(Ordering::Relaxed), 1);
     }
 }
