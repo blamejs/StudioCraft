@@ -109,6 +109,9 @@ fn a_cut_switches_at_once() {
 }
 
 mod scene_thumbnails {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
     use super::*;
 
     /// The source ids each requested scene picture draws, bottom to top, in slot order.
@@ -234,6 +237,164 @@ mod scene_thumbnails {
         assert!(s.thumbnail_views().is_none(), "one slot for two scenes");
         s.run("scene.thumbnails", &json!({"scenes": ["Two"]})).unwrap();
         assert!(s.thumbnail_views().is_some());
+    }
+
+    /// What a [`Later`] filter's work comes to at its next poll: its pass, or an error.
+    type Outcome = Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+
+    /// A video filter whose pass appears once the test finishes its work, as a filter that reads a
+    /// file on a thread of its own does. It counts the settings it takes, and is busy from when the
+    /// test sets `busy` until a poll takes the outcome.
+    struct Later {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+    }
+    impl studiocraft_plugin::Plugin for Later {
+        fn id(&self) -> &'static str {
+            "test_later"
+        }
+        fn name(&self) -> &'static str {
+            "Later"
+        }
+        fn schema(&self) -> studiocraft_plugin::SettingsSchema {
+            studiocraft_plugin::SettingsSchema::new(vec![])
+        }
+    }
+    impl studiocraft_plugin::Filter for Later {
+        fn target(&self) -> studiocraft_plugin::FilterTarget {
+            studiocraft_plugin::FilterTarget::Video
+        }
+        fn create(&self, _: &Settings) -> Result<Box<dyn studiocraft_plugin::FilterInstance>, PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(Box::new(LaterInstance {
+                outcome: Arc::clone(&self.outcome),
+                updates: Arc::clone(&self.updates),
+                busy: Arc::clone(&self.busy),
+                ready: false,
+            }))
+        }
+    }
+    struct LaterInstance {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+        ready: bool,
+    }
+    impl studiocraft_plugin::FilterInstance for LaterInstance {
+        fn update(&mut self, _: &Settings) -> Result<(), PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<bool, PluginError> {
+            let outcome = self.outcome.lock().unwrap().take();
+            if outcome.is_some() {
+                self.busy.store(false, SeqCst);
+            }
+            match outcome {
+                None => Ok(false),
+                Some(Ok(())) => {
+                    self.ready = true;
+                    Ok(true)
+                }
+                Some(Err(e)) => Err(PluginError::Failed(e)),
+            }
+        }
+        fn busy(&self) -> bool {
+            self.busy.load(SeqCst)
+        }
+        fn video_effect(&self) -> Option<studiocraft_plugin::VideoEffect> {
+            let wgsl = "fn effect(color: vec4<f32>, uv: vec2<f32>, size: vec2<f32>, p0: vec4<f32>, p1: vec4<f32>) -> vec4<f32> { return color; }";
+            self.ready.then(|| studiocraft_plugin::VideoEffect::new("test_later", wgsl, [0.0; studiocraft_plugin::VIDEO_EFFECT_PARAMS]))
+        }
+    }
+
+    /// A studio that has the [`Later`] filter, with its outcome, its count of settings taken and
+    /// its busy flag.
+    fn later_studio() -> (Studio, Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let ffmpeg: FfmpegSetting = Arc::new(RwLock::new(String::new()));
+        let captions = Arc::new(CaptionBoard::new());
+        let mut registry = builtin_registry(&ffmpeg, &captions).unwrap();
+        let (outcome, updates, busy): (Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) = Default::default();
+        let later = Later { outcome: Arc::clone(&outcome), updates: Arc::clone(&updates), busy: Arc::clone(&busy) };
+        registry.register_filter(Arc::new(later)).unwrap();
+        let s = Studio::new(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), small_profile(), Arc::new(registry), ffmpeg, captions);
+        (s, outcome, updates, busy)
+    }
+
+    /// A video filter whose pass changes after work it did off the interface thread reaches the
+    /// compositor at the next tick, without another change to the collection. Work that failed is
+    /// reported, and the filter takes its settings again at the next sync.
+    #[test]
+    fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
+        let (mut s, outcome, updates, _) = later_studio();
+        s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        s.run("scene.thumbnails", &json!({"scenes": ["Scene"]})).unwrap();
+        s.tick();
+        let passes = |s: &Studio| {
+            let sent = s.video.as_ref().and_then(|v| v.thumbnails_sent.clone()).expect("the scene picture is asked for");
+            sent.scenes[0].items.iter().map(|i| i.effects.len()).sum::<usize>()
+        };
+        let sends = |s: &Studio| s.video.as_ref().map_or(0, |v| v.thumbnail_sends);
+        assert_eq!(passes(&s), 0, "the filter has no pass yet");
+        let before = sends(&s);
+        s.tick();
+        assert_eq!(sends(&s), before, "nothing changed");
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "the new pass is sent at once");
+        assert_eq!(passes(&s), 1);
+        s.take_notices();
+
+        let taken = updates.load(SeqCst);
+        *outcome.lock().unwrap() = Some(Err("the picture cannot be read".into()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "a failure leaves the pass as it was");
+        let notices: Vec<String> = s.take_notices().iter().map(Notice::text).collect();
+        assert!(notices.iter().any(|n| n == "Later: the picture cannot be read"), "{notices:?}");
+        s.run("source.add", &json!({"kind": "color", "name": "Other"})).unwrap();
+        s.tick();
+        assert_eq!(updates.load(SeqCst), taken + 1, "the filter takes its settings again");
+    }
+
+    /// A picture taken while an enabled video filter of a shown source still reads its picture
+    /// would show the filter as it was, so the view is not settled until a poll takes the work.
+    #[test]
+    fn a_view_waits_for_a_shown_source_s_filter_to_finish_its_work() {
+        let (mut s, outcome, _, busy) = later_studio();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
+        s.tick();
+        let (tx, shown) = std::sync::mpsc::sync_channel(1);
+        assert!(s.notify_source_shown(card, tx), "the card runs");
+        shown.recv().unwrap();
+        assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
+
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+        let enable = |s: &mut Studio, enabled: bool| {
+            s.run("filter.enable", &json!({"source": "Card", "filter": filter, "enabled": enabled})).unwrap();
+            s.tick();
+        };
+        enable(&mut s, false);
+        assert!(s.view_settled(View::Program), "a disabled filter is not drawn");
+        enable(&mut s, true);
+        assert!(!s.view_settled(View::Program));
+        s.run("item.visible", &json!({"item": "Card", "visible": false})).unwrap();
+        s.tick();
+        assert!(s.view_settled(View::Program), "a hidden item is not drawn");
+        s.run("item.visible", &json!({"item": "Card", "visible": true})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program));
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert!(s.view_settled(View::Program), "the tick took the picture");
     }
 }
 

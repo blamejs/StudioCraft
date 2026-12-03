@@ -1,9 +1,12 @@
 //! Built-in filters.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft_audio_dsp::{AudioEffect, create_effect};
 use craft_color_transform::{Mat3, SRGB, cct};
+use crossbeam_queue::ArrayQueue;
 use studiocraft_media::audio::{BLOCK_FRAMES, CHANNELS, SAMPLE_RATE};
 use studiocraft_media::mix::{METER_FLOOR_DB, from_db, to_db};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, PathMode, Settings, SettingsSchema};
@@ -881,17 +884,37 @@ impl Filter for ImageMask {
         FilterTarget::Video
     }
     fn create(&self, settings: &Settings) -> Result<Box<dyn FilterInstance>, PluginError> {
-        let mut f = MaskInstance { file: String::new(), image: None, params: [0.0; VIDEO_EFFECT_PARAMS] };
-        f.update(settings)?;
-        Ok(Box::new(f))
+        Ok(Box::new(MaskInstance::new(settings, Arc::new(load_mask))?))
     }
 }
+
+/// Reads what a filter needs from a file.
+type ReadFile<T> = Arc<dyn Fn(&str) -> Result<T, PluginError> + Send + Sync>;
+
+/// Reads a mask picture from a file.
+type ReadMask = ReadFile<EffectImage>;
 
 struct MaskInstance {
     /// The file `image` was read from.
     file: String,
     image: Option<EffectImage>,
+    /// The shader's parameters without the picture's size, which [`MaskInstance::video_effect`]
+    /// adds.
     params: Params,
+    /// The file being read for the filter, with the number of its request.
+    pending: Option<(u64, String)>,
+    /// The number of the last request.
+    requests: u64,
+    loader: FileLoader<EffectImage>,
+}
+
+impl MaskInstance {
+    fn new(settings: &Settings, read: ReadMask) -> Result<Self, PluginError> {
+        let loader = FileLoader::new("image mask loader", read);
+        let mut f = MaskInstance { file: String::new(), image: None, params: [0.0; VIDEO_EFFECT_PARAMS], pending: None, requests: 0, loader };
+        f.update(settings)?;
+        Ok(f)
+    }
 }
 
 /// Read `path` as a mask picture.
@@ -902,20 +925,27 @@ fn load_mask(path: &str) -> Result<EffectImage, PluginError> {
 }
 
 impl FilterInstance for MaskInstance {
-    /// A rejected update, a file that cannot be read included, leaves the filter as it was.
+    /// A rejected update leaves the filter as it was. A new file is read on the mask's loader
+    /// thread: the filter draws its current picture until [`poll`](FilterInstance::poll) takes
+    /// the new one, and `poll` reports a file that cannot be read.
     fn update(&mut self, s: &Settings) -> Result<(), PluginError> {
         let kind = checked_choice(s, "type", "alpha_color", IMAGE_MASK_TYPES)?;
         let file = checked_text(s, "file")?;
         let [r, g, b, _] = checked_color(s, "color", [255; 4])?;
         let opacity = checked(s, "opacity", 100.0, 0.0, 100.0, false)?;
         let stretch = checked_bool(s, "stretch", false)?;
-        let image = if file == self.file {
-            self.image.clone()
-        } else if file.trim().is_empty() {
-            None
-        } else {
-            Some(load_mask(file)?)
-        };
+        if file == self.file || file.trim().is_empty() {
+            // A read still running for another file is not used, and one waiting does not start.
+            self.pending = None;
+            self.loader.cancel();
+            if file != self.file {
+                (self.file, self.image) = (file.to_string(), None);
+            }
+        } else if self.pending.as_ref().is_none_or(|(_, pending)| pending != file) {
+            let id = self.requests.wrapping_add(1);
+            self.loader.request(id, file)?;
+            (self.requests, self.pending) = (id, Some((id, file.to_string())));
+        }
         let kind = IMAGE_MASK_TYPES.iter().position(|t| *t == kind).unwrap_or(0);
         let mut p = [0.0; VIDEO_EFFECT_PARAMS];
         p[..6].copy_from_slice(&[
@@ -926,16 +956,142 @@ impl FilterInstance for MaskInstance {
             kind as f32,
             f32::from(u8::from(stretch)),
         ]);
-        if let Some(image) = &image {
-            p[6] = image.width() as f32;
-            p[7] = image.height() as f32;
-        }
-        (self.file, self.image, self.params) = (file.to_string(), image, p);
+        self.params = p;
         Ok(())
+    }
+    fn poll(&mut self) -> Result<bool, PluginError> {
+        while let Some((id, result)) = self.loader.take() {
+            // A read for a file the filter no longer wants is dropped.
+            let Some((_, file)) = self.pending.take_if(|(wanted, _)| *wanted == id) else { continue };
+            let image = result?;
+            (self.file, self.image) = (file, Some(image));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    /// A file is being read, or its picture waits for [`poll`](FilterInstance::poll).
+    fn busy(&self) -> bool {
+        self.pending.is_some()
     }
     fn video_effect(&self) -> Option<VideoEffect> {
         let image = self.image.clone()?;
-        Some(VideoEffect { image: Some(image), ..VideoEffect::new("image_mask", IMAGE_MASK, self.params) })
+        let mut params = self.params;
+        params[6] = image.width() as f32;
+        params[7] = image.height() as f32;
+        Some(VideoEffect { image: Some(image), ..VideoEffect::new("image_mask", IMAGE_MASK, params) })
+    }
+}
+
+/// Reads a filter's files on a thread of its own, so a large file does not hold the interface:
+/// an Image mask's pictures and an Apply LUT filter's tables. Only the newest request waits: a
+/// request replaces one the thread has not started, and a result replaces one that was not
+/// taken, so the loader holds at most one waiting file name and one finished result besides the
+/// one being read. The thread starts with a request and ends when none is waiting. A read that
+/// panics finishes as an error. Once the loader is dropped, the thread starts no other read and
+/// ends when the read it runs returns.
+struct FileLoader<T> {
+    shared: Arc<LoaderShared<T>>,
+}
+
+struct LoaderShared<T> {
+    /// The thread's name.
+    name: &'static str,
+    read: ReadFile<T>,
+    requests: ArrayQueue<(u64, String)>,
+    results: ArrayQueue<(u64, Result<T, PluginError>)>,
+    /// Set while a thread takes requests.
+    running: AtomicBool,
+    /// Set when the [`FileLoader`] is dropped.
+    closed: AtomicBool,
+    /// The number of the last request the thread finished, for tests to wait on.
+    #[cfg(test)]
+    finished: (std::sync::Mutex<u64>, std::sync::Condvar),
+}
+
+impl<T: Send + 'static> FileLoader<T> {
+    fn new(name: &'static str, read: ReadFile<T>) -> Self {
+        Self {
+            shared: Arc::new(LoaderShared {
+                name,
+                read,
+                requests: ArrayQueue::new(1),
+                results: ArrayQueue::new(1),
+                running: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                #[cfg(test)]
+                finished: Default::default(),
+            }),
+        }
+    }
+
+    /// Read `file` as request `id`, starting the thread when none runs.
+    fn request(&self, id: u64, file: &str) -> Result<(), PluginError> {
+        self.shared.requests.force_push((id, file.to_string()));
+        if self.shared.running.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let shared = Arc::clone(&self.shared);
+        let spawned = std::thread::Builder::new().name(self.shared.name.into()).spawn(move || shared.run());
+        if let Err(e) = spawned {
+            self.shared.running.store(false, Ordering::SeqCst);
+            return Err(PluginError::Failed(format!("{file} cannot be read: no thread could be started ({e})")));
+        }
+        Ok(())
+    }
+
+    /// Drop the request waiting for the thread, if any.
+    fn cancel(&self) {
+        while self.shared.requests.pop().is_some() {}
+    }
+
+    /// The newest finished read that was not taken, with its request number.
+    fn take(&self) -> Option<(u64, Result<T, PluginError>)> {
+        self.shared.results.pop()
+    }
+
+    /// Wait until the thread has finished request `id`.
+    #[cfg(test)]
+    fn wait_for(&self, id: u64) {
+        let (last, changed) = &self.shared.finished;
+        let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *last < id {
+            last = changed.wait(last).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+impl<T> Drop for FileLoader<T> {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl<T> LoaderShared<T> {
+    fn run(&self) {
+        loop {
+            while let Some((id, file)) = self.requests.pop() {
+                if self.closed.load(Ordering::SeqCst) {
+                    return;
+                }
+                // A reader that panics fails this read only: the filter hears the file could not
+                // be read, and the thread goes on with the next request.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(&file)))
+                    .unwrap_or_else(|_| Err(PluginError::Failed(format!("{file} could not be read: the reader stopped on an internal error"))));
+                self.results.force_push((id, result));
+                #[cfg(test)]
+                {
+                    let (last, changed) = &self.finished;
+                    *last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+                    changed.notify_all();
+                }
+            }
+            self.running.store(false, Ordering::SeqCst);
+            // A request that came after the last `pop` and before `running` was cleared did not
+            // start a thread; this one takes it, unless a new thread already did.
+            if self.requests.is_empty() || self.running.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
     }
 }
 
@@ -1704,8 +1860,53 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    impl MaskInstance {
+        /// Wait until the loader thread has finished the read of the file the filter wants, then
+        /// [`poll`](FilterInstance::poll).
+        fn settle(&mut self) -> Result<bool, PluginError> {
+            if let Some((wanted, _)) = self.pending {
+                self.wait_for(wanted);
+            }
+            self.poll()
+        }
+
+        /// Wait until the loader thread has finished request `id`.
+        fn wait_for(&self, id: u64) {
+            self.loader.wait_for(id);
+        }
+    }
+
+    /// An Image mask with `s`, once its picture is read.
+    fn loaded(s: &Settings) -> MaskInstance {
+        let mut f = MaskInstance::new(s, Arc::new(load_mask)).unwrap();
+        f.settle().unwrap();
+        f
+    }
+
     fn mask(s: &Settings) -> VideoEffect {
-        ImageMask.create(s).unwrap().video_effect().unwrap()
+        loaded(s).video_effect().unwrap()
+    }
+
+    /// A mask reader that sends each file it starts on to the first receiver and then waits for a
+    /// word, or for the second sender to be dropped, before it reads the file. The reader holds
+    /// the third sender, so that sender's receiver hears the reader is gone once nothing holds it.
+    fn gated() -> (ReadMask, std::sync::mpsc::Receiver<String>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        use std::sync::{Mutex, mpsc};
+        let (started_tx, started) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        let (alive, gone) = mpsc::channel::<()>();
+        let (started_tx, gate) = (Mutex::new(started_tx), Mutex::new(gate));
+        let read: ReadMask = Arc::new(move |file: &str| {
+            let _held = &alive;
+            let _ = started_tx.lock().unwrap().send(file.to_string());
+            let _ = gate.lock().unwrap().recv();
+            load_mask(file)
+        });
+        (read, started, go, gone)
+    }
+
+    fn mask_file(file: &str) -> Settings {
+        Settings::new().with("file", file).with("stretch", true)
     }
 
     fn near(got: [u8; 4], want: [u8; 4]) -> bool {
@@ -1764,7 +1965,7 @@ mod tests {
         assert!(ImageMask.create(&ImageMask.schema().defaults()).unwrap().video_effect().is_none());
         let s =
             Settings::new().with("type", "subtract").with("file", file.as_str()).with("color", "#336699").with("opacity", 25.0).with("stretch", true);
-        let mut f = ImageMask.create(&s).unwrap();
+        let mut f = loaded(&s);
         let e = f.video_effect().unwrap();
         assert_eq!(e.params[..8], [0.2, 0.4, 0.6, 0.25, 4.0, 1.0, 3.0, 2.0]);
         let image = e.image.clone().unwrap();
@@ -1773,9 +1974,11 @@ mod tests {
         // even after the file is gone.
         std::fs::remove_file(&file).unwrap();
         f.update(&s.clone().with("opacity", 50.0)).unwrap();
+        assert!(f.pending.is_none(), "no read starts");
         let e = f.video_effect().unwrap();
         assert_eq!(e.image, Some(image));
         assert_eq!(e.params[3], 0.5);
+        assert_eq!(e.params[6..8], [3.0, 2.0]);
         // Clearing the file removes the pass.
         f.update(&Settings::new().with("file", "")).unwrap();
         assert!(f.video_effect().is_none());
@@ -1783,23 +1986,14 @@ mod tests {
     }
 
     #[test]
-    fn image_mask_rejects_bad_settings_and_missing_files_and_keeps_the_last_good_ones() {
+    fn image_mask_rejects_bad_settings_and_keeps_the_last_good_ones() {
         use serde_json::{Value, json};
         let dir = scratch("image-mask-bad");
         let file = png(&dir, "mask.png", 1, 1, &[[255; 4]]);
-        let missing = dir.join("missing.png").to_string_lossy().into_owned();
-        let broken = dir.join("broken.png");
-        std::fs::write(&broken, b"not a picture").unwrap();
-        let empty = dir.join("empty.png");
-        std::fs::write(&empty, b"").unwrap();
-        let bad: [(&str, Value); 11] = [
+        let bad: [(&str, Value); 7] = [
             ("type", json!("blur")),
             ("type", json!(1)),
             ("file", json!(5)),
-            ("file", json!(missing)),
-            ("file", json!(broken.to_string_lossy())),
-            ("file", json!(empty.to_string_lossy())),
-            ("file", json!(dir.to_string_lossy())),
             ("color", json!("white")),
             ("opacity", json!(101)),
             ("opacity", Value::from(f64::NAN)),
@@ -1809,11 +2003,265 @@ mod tests {
         for (key, v) in bad {
             let s = good.clone().with(key, v.clone());
             assert!(ImageMask.create(&s).is_err(), "{key} = {v}");
-            let mut f = ImageMask.create(&good).unwrap();
+            let mut f = loaded(&good);
             let before = f.video_effect();
             assert!(f.update(&s).is_err(), "{key} = {v}");
             assert_eq!(f.video_effect(), before, "{key} = {v}: the last good settings stay");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that cannot be read as a mask picture, a missing, empty, broken, oversized or
+    /// hostile one or a folder, is reported by the poll after its read. The filter keeps its
+    /// picture, and the same settings read the file again.
+    #[test]
+    fn image_mask_reports_a_file_it_cannot_read_after_the_read_and_keeps_its_picture() {
+        let dir = scratch("image-mask-unreadable");
+        let file = png(&dir, "mask.png", 1, 1, &[[255; 4]]);
+        let missing = dir.join("missing.png").to_string_lossy().into_owned();
+        let broken = dir.join("broken.png");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        let empty = dir.join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        let wide = png(&dir, "wide.png", MAX_EFFECT_SIDE + 1, 1, &vec![[255; 4]; MAX_EFFECT_SIDE as usize + 1]);
+        // A PNG whose header claims 65,535 x 65,535 pixels and holds none.
+        let mut huge = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xff\xff\0\0\xff\xff\x08\x06\0\0\0".to_vec();
+        huge.extend_from_slice(&crc32(&huge[12..]).to_be_bytes());
+        let huge_path = dir.join("huge.png");
+        std::fs::write(&huge_path, huge).unwrap();
+        let unreadable = [
+            missing,
+            broken.to_string_lossy().into_owned(),
+            empty.to_string_lossy().into_owned(),
+            wide,
+            huge_path.to_string_lossy().into_owned(),
+            dir.to_string_lossy().into_owned(),
+        ];
+        for bad in unreadable {
+            let mut f = MaskInstance::new(&mask_file(&bad), Arc::new(load_mask)).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert!(f.settle().is_err(), "{bad}");
+            assert!(!f.busy(), "{bad}: a failed read is finished");
+            assert!(f.video_effect().is_none(), "{bad}");
+
+            let mut f = loaded(&mask_file(&file));
+            let before = f.video_effect();
+            assert!(before.is_some());
+            f.update(&mask_file(&bad)).unwrap();
+            assert_eq!(f.video_effect(), before, "{bad}: the picture stays while the file is read");
+            assert!(f.settle().is_err(), "{bad}");
+            assert_eq!(f.video_effect(), before, "{bad}: the picture stays after the read failed");
+            assert!(matches!(f.poll(), Ok(false)), "{bad}: the failure is reported once");
+            f.update(&mask_file(&bad)).unwrap();
+            assert!(f.settle().is_err(), "{bad}: the same settings read the file again");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The CRC-32 of a PNG chunk's type and data.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    /// An update returns while the new file is read on the loader thread, and the filter draws
+    /// its old picture until the poll that takes the new one.
+    #[test]
+    fn image_mask_reads_a_new_file_off_the_caller_and_draws_the_old_picture_meanwhile() {
+        let dir = scratch("image-mask-loader");
+        let (first, second) = (png(&dir, "first.png", 1, 1, &[[255; 4]]), png(&dir, "second.png", 2, 1, &[[255; 4]; 2]));
+        let caller = std::thread::current().id();
+        let (tx, readers) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let read: ReadMask = Arc::new(move |file: &str| {
+            let _ = tx.lock().unwrap().send(std::thread::current().id());
+            load_mask(file)
+        });
+        let mut f = MaskInstance::new(&mask_file(&first), read).unwrap();
+        assert_ne!(readers.recv().unwrap(), caller, "the picture is read on the caller's thread");
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![1.0, 1.0]));
+
+        let (read, started, go, _gone) = gated();
+        let mut f = MaskInstance::new(&mask_file(&first), read).unwrap();
+        assert_eq!(started.recv().unwrap(), first);
+        assert!(f.video_effect().is_none() && matches!(f.poll(), Ok(false)), "nothing is drawn before the picture is read");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        let old = f.video_effect().unwrap();
+        // The read of the second file waits at the gate after the update returned.
+        f.update(&mask_file(&second).with("opacity", 50.0)).unwrap();
+        assert_eq!(started.recv().unwrap(), second);
+        let drawn = f.video_effect().unwrap();
+        assert_eq!((drawn.image.as_ref(), drawn.params[6..8].to_vec()), (old.image.as_ref(), vec![1.0, 1.0]), "the old picture stays");
+        assert_eq!(drawn.params[3], 0.5, "the other settings apply at once");
+        assert!(matches!(f.poll(), Ok(false)));
+        assert!(f.busy(), "the second file is read");
+        // Another setting changed during the read neither restarts it nor asks for it again.
+        let reading = f.requests;
+        f.update(&mask_file(&second).with("opacity", 25.0)).unwrap();
+        assert_eq!(f.requests, reading, "the file being read is not asked for again");
+        assert!(f.loader.shared.requests.is_empty(), "no second read of the file waits");
+        assert_eq!(f.video_effect().map(|e| e.params[3]), Some(0.25));
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert!(!f.busy(), "the poll took the picture");
+        assert!(started.try_recv().is_err(), "the second file is read once");
+        let new = f.video_effect().unwrap();
+        assert_ne!(new.image, old.image);
+        assert_eq!(new.params[6..8], [2.0, 1.0]);
+        assert!(matches!(f.poll(), Ok(false)), "a picture is taken once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Of files chosen while a read runs, only the newest is read; going back to the drawn file
+    /// drops the read that runs and the one waiting; clearing the file removes the picture at
+    /// once.
+    #[test]
+    fn image_mask_reads_only_the_newest_file() {
+        let dir = scratch("image-mask-newest");
+        let [a, b, c] = ["a.png", "b.png", "c.png"].map(|name| png(&dir, name, 1, 1, &[[255; 4]]));
+        let (read, started, go, gone) = gated();
+        let mut f = MaskInstance::new(&mask_file(&a), read).unwrap();
+        assert_eq!(started.recv().unwrap(), a);
+        f.update(&mask_file(&b)).unwrap();
+        f.update(&mask_file(&c)).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(started.recv().unwrap(), c, "the request for b was replaced");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.file, c);
+        let drawn = f.video_effect();
+
+        // Back to the drawn file while a is read and b waits: neither is used.
+        f.update(&mask_file(&a)).unwrap();
+        let reading = f.requests;
+        assert_eq!(started.recv().unwrap(), a);
+        f.update(&mask_file(&b)).unwrap();
+        f.update(&mask_file(&c)).unwrap();
+        assert!(f.pending.is_none(), "c is drawn already");
+        assert!(f.loader.shared.requests.is_empty(), "the request for b was dropped while a is read");
+        go.send(()).unwrap();
+        f.wait_for(reading);
+        assert!(matches!(f.poll(), Ok(false)), "the finished read of a is dropped");
+        assert_eq!(f.file, c);
+        assert_eq!(f.video_effect(), drawn);
+        assert!(f.loader.take().is_none());
+
+        f.update(&mask_file("")).unwrap();
+        assert!(f.video_effect().is_none(), "no file, no pass");
+        drop(f);
+        drop(go);
+        assert!(gone.recv().is_err());
+        assert!(started.try_recv().is_err(), "b is not read");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read that finished before the filter chose another file, and that no poll took yet, is
+    /// not used for the new file: the filter keeps waiting for the new file's picture.
+    #[test]
+    fn image_mask_does_not_use_a_finished_read_for_the_file_chosen_after_it() {
+        let dir = scratch("image-mask-stale");
+        let (a, b) = (png(&dir, "a.png", 1, 1, &[[255; 4]]), png(&dir, "b.png", 2, 1, &[[255; 4]; 2]));
+        let (read, started, go, _gone) = gated();
+        let mut f = MaskInstance::new(&mask_file(&a), read).unwrap();
+        assert_eq!(started.recv().unwrap(), a);
+        go.send(()).unwrap();
+        f.wait_for(f.requests);
+        // The picture of a waits for a poll when b is chosen.
+        f.update(&mask_file(&b)).unwrap();
+        assert_eq!(started.recv().unwrap(), b);
+        assert!(matches!(f.poll(), Ok(false)), "the finished read of a is used for b");
+        assert!(f.video_effect().is_none(), "nothing is drawn until b is read");
+        assert!(f.busy(), "b is still read");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.file, b);
+        assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reader that panics fails that read only: the poll reports the file, the filter is no
+    /// longer busy, and a later file is read, by the same thread when it waits behind the read
+    /// that panicked or by a new one once the thread has ended.
+    #[test]
+    fn image_mask_reports_a_read_that_panics_and_reads_a_later_file() {
+        use std::cell::RefCell;
+        use std::sync::{Mutex, mpsc};
+        thread_local! {
+            /// Dropped when the loader thread ends.
+            static ON_EXIT: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let dir = scratch("image-mask-panic");
+        let (good, bad) = (png(&dir, "good.png", 2, 1, &[[255; 4]; 2]), dir.join("bad.png").to_string_lossy().into_owned());
+        let (exit_tx, exited) = mpsc::channel::<()>();
+        let exit_tx = Mutex::new(Some(exit_tx));
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let bad_name = bad.clone();
+        let read: ReadMask = Arc::new(move |file: &str| {
+            if file != bad_name {
+                return load_mask(file);
+            }
+            if let Some(tx) = exit_tx.lock().unwrap().take() {
+                ON_EXIT.with(|s| *s.borrow_mut() = Some(tx));
+            }
+            let _ = started_tx.lock().unwrap().send(());
+            let _ = gate.lock().unwrap().recv();
+            panic!("the reader of {file} panics");
+        });
+
+        let mut f = MaskInstance::new(&mask_file(&bad), read).unwrap();
+        started.recv().unwrap();
+        go.send(()).unwrap();
+        // The receiver hears the loader thread end once the thread-local sender is dropped.
+        assert!(exited.recv().is_err());
+        let e = f.poll().err().map(|e| e.to_string());
+        assert!(e.as_deref().is_some_and(|e| e.contains(&bad)), "the read that panicked is reported: {e:?}");
+        assert!(!f.busy(), "the filter is no longer busy");
+        assert!(f.video_effect().is_none());
+        f.update(&mask_file(&good)).unwrap();
+        assert!(matches!(f.settle(), Ok(true)), "a later file is read");
+        assert_eq!(f.file, good);
+        let drawn = f.video_effect();
+        assert_eq!(drawn.as_ref().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
+
+        // A file chosen while a read panics is read next by the same thread, and the filter draws
+        // its picture meanwhile.
+        let other = png(&dir, "other.png", 1, 1, &[[255; 4]]);
+        f.update(&mask_file(&bad)).unwrap();
+        started.recv().unwrap();
+        f.update(&mask_file(&other)).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(f.video_effect(), drawn, "the picture stays while the files are read");
+        assert!(matches!(f.settle(), Ok(true)), "the file chosen while the read panicked is read");
+        assert_eq!(f.file, other);
+        assert!(!f.busy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A filter dropped while its picture is read leaves the thread to end after that read,
+    /// without reading the file asked for next.
+    #[test]
+    fn a_dropped_image_mask_ends_its_loader_after_the_running_read() {
+        let dir = scratch("image-mask-dropped");
+        let [a, b] = ["a.png", "b.png"].map(|name| png(&dir, name, 1, 1, &[[255; 4]]));
+        let (read, started, go, gone) = gated();
+        let mut f = MaskInstance::new(&mask_file(&a), read).unwrap();
+        assert_eq!(started.recv().unwrap(), a);
+        f.update(&mask_file(&b)).unwrap();
+        drop(f);
+        drop(go);
+        // The receiver hears the reader is gone once the thread has ended and dropped it.
+        assert!(gone.recv().is_err());
+        assert!(started.try_recv().is_err(), "b is not read");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1836,7 +2284,7 @@ mod tests {
     }
 
     fn lut(s: &Settings) -> VideoEffect {
-        ApplyLut.create(s).unwrap().video_effect().unwrap()
+        lut::loaded(s).unwrap().video_effect().unwrap()
     }
 
     /// Each table over two opaque pixels, drawn over black.

@@ -12,11 +12,12 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use studiocraft_model::{Field, FieldKind, PathMode, Settings, SettingsSchema};
 use studiocraft_plugin::{EffectImage, Filter, FilterInstance, FilterTarget, MAX_EFFECT_SIDE, Plugin, PluginError, VIDEO_EFFECT_PARAMS, VideoEffect};
 
-use super::{Params, checked, checked_text, float_field};
+use super::{FileLoader, Params, ReadFile, checked, checked_text, float_field};
 use crate::image::{load_within, open_file};
 
 /// The largest 3D table, in colors along each side: its picture is `n * n` pixels wide, which
@@ -351,9 +352,9 @@ fn effect(color: vec4<f32>, uv: vec2<f32>, size: vec2<f32>, p0: vec4<f32>, p1: v
 
 /// Changes a source's colors through a color lookup table read from a `.cube` or `.png` file.
 ///
-/// Amount blends the original colors (0%) with the table's (100%). The table is read when the
-/// filter starts or its file changes; with no file the filter leaves the source as it is.
-/// Transparency is kept.
+/// Amount blends the original colors (0%) with the table's (100%). The table is read on a thread
+/// of the filter's own when the filter starts or its file changes; with no file the filter leaves
+/// the source as it is. Transparency is kept.
 pub struct ApplyLut;
 
 impl Plugin for ApplyLut {
@@ -377,14 +378,11 @@ impl Filter for ApplyLut {
         FilterTarget::Video
     }
     fn create(&self, settings: &Settings) -> Result<Box<dyn FilterInstance>, PluginError> {
-        let mut f = LutInstance { file: String::new(), table: None, params: [0.0; VIDEO_EFFECT_PARAMS] };
-        f.update(settings)?;
-        Ok(Box::new(f))
+        Ok(Box::new(LutInstance::new(settings, Arc::new(load_table))?))
     }
 }
 
 /// A table as the shader reads it.
-#[derive(Clone)]
 struct Table {
     image: EffectImage,
     size: u32,
@@ -395,45 +393,103 @@ struct Table {
     below: [f32; 3],
 }
 
+/// Read the table in `path` and lay it out as the shader reads it.
+fn load_table(path: &str) -> Result<Table, PluginError> {
+    let lut = load_lut(path)?;
+    let image = lut.picture().ok_or_else(|| PluginError::Failed(format!("{path}: the table is too large")))?;
+    let (above, below) = lut.outside_widths();
+    Ok(Table { image, size: lut.size, domain_min: lut.domain_min, domain_max: lut.domain_max, above, below })
+}
+
 struct LutInstance {
     /// The file `table` was read from.
     file: String,
     table: Option<Table>,
-    params: Params,
+    /// Amount, from 0 to 1.
+    amount: f32,
+    /// The file being read for the filter, with the number of its request.
+    pending: Option<(u64, String)>,
+    /// The number of the last request.
+    requests: u64,
+    loader: FileLoader<Table>,
+}
+
+impl LutInstance {
+    fn new(settings: &Settings, read: ReadFile<Table>) -> Result<Self, PluginError> {
+        let loader = FileLoader::new("lut loader", read);
+        let mut f = LutInstance { file: String::new(), table: None, amount: 1.0, pending: None, requests: 0, loader };
+        f.update(settings)?;
+        Ok(f)
+    }
 }
 
 impl FilterInstance for LutInstance {
-    /// A rejected update, a file that cannot be read included, leaves the filter as it was.
+    /// A rejected update leaves the filter as it was. A new file is read on the filter's loader
+    /// thread: the filter draws with its current table until [`poll`](FilterInstance::poll)
+    /// takes the new one, and `poll` reports a file that cannot be read.
     fn update(&mut self, s: &Settings) -> Result<(), PluginError> {
         let file = checked_text(s, "file")?;
         let amount = checked(s, "amount", 100.0, 0.0, 100.0, false)?;
-        let table = if file == self.file {
-            self.table.clone()
-        } else if file.trim().is_empty() {
-            None
-        } else {
-            let lut = load_lut(file)?;
-            let image = lut.picture().ok_or_else(|| PluginError::Failed(format!("{file}: the table is too large")))?;
-            let (above, below) = lut.outside_widths();
-            Some(Table { image, size: lut.size, domain_min: lut.domain_min, domain_max: lut.domain_max, above, below })
-        };
-        let mut p = [0.0; VIDEO_EFFECT_PARAMS];
-        p[1] = (amount / 100.0) as f32;
-        if let Some(t) = &table {
-            p[0] = t.size as f32;
-            p[4..7].copy_from_slice(&t.domain_min);
-            for c in 0..3 {
-                p[8 + c] = 1.0 / (t.domain_max[c] - t.domain_min[c]);
+        if file == self.file || file.trim().is_empty() {
+            // A read still running for another file is not used, and one waiting does not start.
+            self.pending = None;
+            self.loader.cancel();
+            if file != self.file {
+                (self.file, self.table) = (file.to_string(), None);
             }
-            p[12..15].copy_from_slice(&t.above);
-            p[16..19].copy_from_slice(&t.below);
+        } else if self.pending.as_ref().is_none_or(|(_, pending)| pending != file) {
+            let id = self.requests.wrapping_add(1);
+            self.loader.request(id, file)?;
+            (self.requests, self.pending) = (id, Some((id, file.to_string())));
         }
-        (self.file, self.table, self.params) = (file.to_string(), table, p);
+        self.amount = (amount / 100.0) as f32;
         Ok(())
     }
+    fn poll(&mut self) -> Result<bool, PluginError> {
+        while let Some((id, result)) = self.loader.take() {
+            // A read for a file the filter no longer wants is dropped.
+            let Some((_, file)) = self.pending.take_if(|(wanted, _)| *wanted == id) else { continue };
+            let table = result?;
+            (self.file, self.table) = (file, Some(table));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    /// A file is being read, or its table waits for [`poll`](FilterInstance::poll).
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     fn video_effect(&self) -> Option<VideoEffect> {
-        let table = self.table.as_ref()?;
-        Some(VideoEffect { image: Some(table.image.clone()), ..VideoEffect::new("apply_lut", APPLY_LUT, self.params) })
+        let t = self.table.as_ref()?;
+        let mut p: Params = [0.0; VIDEO_EFFECT_PARAMS];
+        (p[0], p[1]) = (t.size as f32, self.amount);
+        p[4..7].copy_from_slice(&t.domain_min);
+        for c in 0..3 {
+            p[8 + c] = 1.0 / (t.domain_max[c] - t.domain_min[c]);
+        }
+        p[12..15].copy_from_slice(&t.above);
+        p[16..19].copy_from_slice(&t.below);
+        Some(VideoEffect { image: Some(t.image.clone()), ..VideoEffect::new("apply_lut", APPLY_LUT, p) })
+    }
+}
+
+/// An Apply LUT filter with `s`, once its table is read; for tests of the filters that draw it.
+#[cfg(test)]
+pub(super) fn loaded(s: &Settings) -> Result<Box<dyn FilterInstance>, PluginError> {
+    let mut f = LutInstance::new(s, Arc::new(load_table))?;
+    f.settle()?;
+    Ok(Box::new(f))
+}
+
+#[cfg(test)]
+impl LutInstance {
+    /// Wait until the loader thread has finished the read of the file the filter wants, then
+    /// [`poll`](FilterInstance::poll).
+    fn settle(&mut self) -> Result<bool, PluginError> {
+        if let Some((wanted, _)) = self.pending {
+            self.loader.wait_for(wanted);
+        }
+        self.poll()
     }
 }
 
@@ -659,7 +715,7 @@ mod tests {
         assert!(ApplyLut.create(&Settings::new()).unwrap().video_effect().is_none());
         assert!(ApplyLut.create(&ApplyLut.schema().defaults()).unwrap().video_effect().is_none());
         let s = Settings::new().with("file", file.as_str()).with("amount", 25.0);
-        let mut f = ApplyLut.create(&s).unwrap();
+        let mut f = loaded(&s).unwrap();
         let e = f.video_effect().unwrap();
         assert_eq!(e.params[..2], [3.0, 0.25]);
         assert_eq!((&e.params[12..15], &e.params[16..19]), (&[0.0; 3][..], &[0.0; 3][..]));
@@ -670,17 +726,44 @@ mod tests {
         // Amount changes without reading the file again, even after it is gone.
         std::fs::remove_file(&file).unwrap();
         f.update(&s.clone().with("amount", 50.0)).unwrap();
+        assert!(!f.busy(), "no read starts");
         let e = f.video_effect().unwrap();
         assert_eq!((e.image, e.params[1]), (Some(image), 0.5));
+        assert_eq!(e.params[4..7], [0.1, 0.2, 0.3], "the table's parameters stay");
         f.update(&Settings::new().with("file", "")).unwrap();
         assert!(f.video_effect().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_filter_refuses_bad_settings_and_files_and_keeps_the_last_good_ones() {
+    fn the_filter_refuses_bad_settings_and_keeps_the_last_good_ones() {
         use serde_json::{Value, json};
         let dir = std::env::temp_dir().join(format!("studiocraft-lut-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.cube");
+        std::fs::write(&good, identity_cube(2)).unwrap();
+        let bad: [(&str, Value); 3] = [("file", json!(5)), ("amount", json!(101)), ("amount", Value::from(f64::NAN))];
+        let good = Settings::new().with("file", &*good.to_string_lossy()).with("amount", 40.0);
+        for (key, v) in bad {
+            let s = good.clone().with(key, v.clone());
+            assert!(ApplyLut.create(&s).is_err(), "{key} = {v}");
+            let mut f = loaded(&good).unwrap();
+            let before = f.video_effect();
+            assert!(before.is_some());
+            assert!(f.update(&s).is_err(), "{key} = {v}");
+            assert!(!f.busy(), "{key} = {v}: no read starts");
+            assert_eq!(f.video_effect(), before, "{key} = {v}: the last good settings stay");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that cannot be read as a table, a missing, short, binary, empty, broken, oddly
+    /// sized or oversized one or a folder, is reported by the poll after its read. The filter
+    /// keeps its table, and the same settings read the file again.
+    #[test]
+    fn the_filter_reports_a_file_it_cannot_read_after_the_read_and_keeps_its_table() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
@@ -690,27 +773,228 @@ mod tests {
         std::fs::write(path("empty.cube"), "").unwrap();
         std::fs::write(path("broken.png"), b"not a picture").unwrap();
         ::image::RgbaImage::new(10, 3).save(path("odd.png")).unwrap();
-        let bad: [(&str, Value); 10] = [
-            ("file", json!(5)),
-            ("file", json!(path("missing.cube"))),
-            ("file", json!(path("short.cube"))),
-            ("file", json!(path("binary.cube"))),
-            ("file", json!(path("empty.cube"))),
-            ("file", json!(path("broken.png"))),
-            ("file", json!(path("odd.png"))),
-            ("file", json!(dir.to_string_lossy())),
-            ("amount", json!(101)),
-            ("amount", Value::from(f64::NAN)),
+        std::fs::File::create(path("large.cube")).unwrap().set_len(LUT_MAX_FILE + 1).unwrap();
+        let unreadable = [
+            (path("missing.cube"), ""),
+            (path("short.cube"), "has 1 of its 8 entries"),
+            (path("binary.cube"), "the file is not text"),
+            (path("empty.cube"), "no LUT_3D_SIZE"),
+            (path("broken.png"), ""),
+            (path("odd.png"), "is not a color table"),
+            (path("large.cube"), "larger than 64 MB"),
+            (dir.to_string_lossy().into_owned(), ""),
         ];
         let good = Settings::new().with("file", path("good.cube")).with("amount", 40.0);
-        for (key, v) in bad {
-            let s = good.clone().with(key, v.clone());
-            assert!(ApplyLut.create(&s).is_err(), "{key} = {v}");
-            let mut f = ApplyLut.create(&good).unwrap();
+        for (bad, why) in unreadable {
+            let s = good.clone().with("file", bad.as_str());
+            let mut f = LutInstance::new(&s, Arc::new(load_table)).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            let err = f.settle().err().unwrap_or_else(|| panic!("{bad}: the read fails")).to_string();
+            assert!(err.starts_with(&bad) && err.contains(why), "{bad}: {err}");
+            assert!(!f.busy(), "{bad}: a failed read is finished");
+            assert!(f.video_effect().is_none(), "{bad}");
+
+            let mut f = LutInstance::new(&good, Arc::new(load_table)).unwrap();
+            assert!(matches!(f.settle(), Ok(true)));
             let before = f.video_effect();
-            assert!(f.update(&s).is_err(), "{key} = {v}");
-            assert_eq!(f.video_effect(), before, "{key} = {v}: the last good settings stay");
+            assert!(before.is_some());
+            f.update(&s).unwrap();
+            assert_eq!(f.video_effect(), before, "{bad}: the table stays while the file is read");
+            assert!(f.settle().is_err(), "{bad}");
+            assert_eq!(f.video_effect(), before, "{bad}: the table stays after the read failed");
+            assert!(matches!(f.poll(), Ok(false)), "{bad}: the failure is reported once");
+            f.update(&s).unwrap();
+            assert!(f.busy(), "{bad}: the same settings read the file again");
+            assert!(f.settle().is_err(), "{bad}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table reader that panics fails that read only: the poll reports the file, the filter is
+    /// no longer busy, and a later file is read, by the same thread when it waits behind the read
+    /// that panicked or by a new one once the thread has ended.
+    #[test]
+    fn the_filter_reports_a_read_that_panics_and_reads_a_later_file() {
+        use std::cell::RefCell;
+        use std::sync::{Mutex, mpsc};
+        thread_local! {
+            /// Dropped when the loader thread ends.
+            static ON_EXIT: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (good, other, bad) = (path("good.cube"), path("other.cube"), path("bad.cube"));
+        std::fs::write(&good, identity_cube(2)).unwrap();
+        std::fs::write(&other, identity_cube(3)).unwrap();
+        std::fs::write(&bad, identity_cube(4)).unwrap();
+        let (exit_tx, exited) = mpsc::channel::<()>();
+        let exit_tx = Mutex::new(Some(exit_tx));
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let bad_name = bad.clone();
+        let read: ReadFile<Table> = Arc::new(move |file: &str| {
+            if file != bad_name {
+                return load_table(file);
+            }
+            if let Some(tx) = exit_tx.lock().unwrap().take() {
+                ON_EXIT.with(|s| *s.borrow_mut() = Some(tx));
+            }
+            let _ = started_tx.lock().unwrap().send(());
+            let _ = gate.lock().unwrap().recv();
+            panic!("the table reader of {file} panics");
+        });
+        let with = |file: &str| Settings::new().with("file", file);
+
+        let mut f = LutInstance::new(&with(&bad), read).unwrap();
+        started.recv().unwrap();
+        go.send(()).unwrap();
+        // The receiver hears the loader thread end once the thread-local sender is dropped.
+        assert!(exited.recv().is_err());
+        let e = f.poll().err().map(|e| e.to_string());
+        assert!(e.as_deref().is_some_and(|e| e.starts_with(&bad)), "the read that panicked is reported: {e:?}");
+        assert!(!f.busy(), "the filter is no longer busy");
+        assert!(f.video_effect().is_none());
+        f.update(&with(&good)).unwrap();
+        assert!(matches!(f.settle(), Ok(true)), "a later file is read");
+        assert_eq!(f.file, good);
+        let drawn = f.video_effect();
+        assert_eq!(drawn.as_ref().map(|e| e.params[0]), Some(2.0));
+
+        // A file chosen while a read panics is read next by the same thread, and the filter draws
+        // its table meanwhile.
+        f.update(&with(&bad)).unwrap();
+        started.recv().unwrap();
+        f.update(&with(&other)).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(f.video_effect(), drawn, "the table stays while the files are read");
+        assert!(matches!(f.settle(), Ok(true)), "the file chosen while the read panicked is read");
+        assert_eq!(f.file, other);
+        assert_eq!(f.video_effect().map(|e| e.params[0]), Some(3.0));
+        assert!(!f.busy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table reader that sends each file it starts on to the first receiver and then waits for a
+    /// word, or for the sender to be dropped, before it reads the file.
+    fn gated() -> (ReadFile<Table>, std::sync::mpsc::Receiver<String>, std::sync::mpsc::Sender<()>) {
+        use std::sync::{Mutex, mpsc};
+        let (started_tx, started) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        let (started_tx, gate) = (Mutex::new(started_tx), Mutex::new(gate));
+        let read: ReadFile<Table> = Arc::new(move |file: &str| {
+            let _ = started_tx.lock().unwrap().send(file.to_string());
+            let _ = gate.lock().unwrap().recv();
+            load_table(file)
+        });
+        (read, started, go)
+    }
+
+    /// An update returns while the new file is read on the loader thread, and the filter draws
+    /// with its old table until the poll that takes the new one. Amount applies at once.
+    #[test]
+    fn the_filter_reads_a_new_file_off_the_caller_and_draws_the_old_table_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-loader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("first.cube"), dir.join("second.cube"));
+        std::fs::write(&first, identity_cube(2)).unwrap();
+        std::fs::write(&second, identity_cube(3)).unwrap();
+        let (first, second) = (first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned());
+        let with = |file: &str, amount: f64| Settings::new().with("file", file).with("amount", amount);
+
+        let caller = std::thread::current().id();
+        let (tx, readers) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let read: ReadFile<Table> = Arc::new(move |file: &str| {
+            let _ = tx.lock().unwrap().send(std::thread::current().id());
+            load_table(file)
+        });
+        let mut f = LutInstance::new(&with(&first, 100.0), read).unwrap();
+        assert_ne!(readers.recv().unwrap(), caller, "the table is read on the caller's thread");
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.video_effect().map(|e| e.params[0]), Some(2.0));
+
+        let (read, started, go) = gated();
+        let mut f = LutInstance::new(&with(&first, 100.0), read).unwrap();
+        assert_eq!(started.recv().unwrap(), first);
+        assert!(f.video_effect().is_none() && matches!(f.poll(), Ok(false)), "nothing is drawn before the table is read");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        let old = f.video_effect().unwrap();
+        // The read of the second file waits at the gate after the update returned.
+        f.update(&with(&second, 50.0)).unwrap();
+        assert_eq!(started.recv().unwrap(), second);
+        let drawn = f.video_effect().unwrap();
+        assert_eq!((drawn.image.as_ref(), drawn.params[0]), (old.image.as_ref(), 2.0), "the old table stays");
+        assert_eq!(drawn.params[1], 0.5, "Amount applies at once");
+        assert!(matches!(f.poll(), Ok(false)));
+        assert!(f.busy(), "the second file is read");
+        // Amount changed during the read neither restarts it nor asks for it again.
+        let reading = f.requests;
+        f.update(&with(&second, 25.0)).unwrap();
+        assert_eq!(f.requests, reading, "the file being read is not asked for again");
+        assert!(f.loader.shared.requests.is_empty(), "no second read of the file waits");
+        assert_eq!(f.video_effect().map(|e| e.params[1]), Some(0.25));
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert!(!f.busy(), "the poll took the table");
+        assert!(started.try_recv().is_err(), "the second file is read once");
+        let new = f.video_effect().unwrap();
+        assert_ne!(new.image, old.image);
+        assert_eq!(new.params[..2], [3.0, 0.25]);
+        assert!(matches!(f.poll(), Ok(false)), "a table is taken once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read that finished before the filter chose another file, and that no poll took yet, is
+    /// not used for the new file. Going back to the drawn file drops the read that runs and the
+    /// one that waits, and clearing the file removes the pass at once.
+    #[test]
+    fn the_filter_uses_only_the_read_of_the_file_it_wants() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-wanted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let [a, b, c] = [("a.cube", 2), ("b.cube", 3), ("c.cube", 4)].map(|(name, n)| {
+            let path = dir.join(name);
+            std::fs::write(&path, identity_cube(n)).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        let (read, started, go) = gated();
+        let mut f = LutInstance::new(&Settings::new().with("file", a.as_str()), read).unwrap();
+        assert_eq!(started.recv().unwrap(), a);
+        go.send(()).unwrap();
+        f.loader.wait_for(f.requests);
+        // The table of a waits for a poll when b is chosen.
+        f.update(&Settings::new().with("file", b.as_str())).unwrap();
+        assert_eq!(started.recv().unwrap(), b);
+        assert!(matches!(f.poll(), Ok(false)), "the finished read of a is used for b");
+        assert!(f.video_effect().is_none(), "nothing is drawn until b is read");
+        assert!(f.busy(), "b is still read");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.file, b);
+        let drawn = f.video_effect();
+        assert_eq!(drawn.as_ref().map(|e| e.params[0]), Some(3.0));
+
+        // Back to the drawn file while a is read and c waits: neither is used.
+        f.update(&Settings::new().with("file", a.as_str())).unwrap();
+        let reading = f.requests;
+        assert_eq!(started.recv().unwrap(), a);
+        f.update(&Settings::new().with("file", c.as_str())).unwrap();
+        f.update(&Settings::new().with("file", b.as_str())).unwrap();
+        assert!(!f.busy(), "b is drawn already");
+        assert!(f.loader.shared.requests.is_empty(), "the request for c was dropped while a is read");
+        go.send(()).unwrap();
+        f.loader.wait_for(reading);
+        assert!(matches!(f.poll(), Ok(false)), "the finished read of a is dropped");
+        assert_eq!(f.video_effect(), drawn);
+        assert!(started.try_recv().is_err(), "c is not read");
+
+        f.update(&Settings::new().with("file", "")).unwrap();
+        assert!(f.video_effect().is_none(), "no file, no pass");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -796,7 +1080,7 @@ mod tests {
         let file = dir.join("wide.cube");
         std::fs::write(&file, "LUT_3D_SIZE 2\n-1 0 0\n1 0 0\n-1 1 0\n1 1 0\n-1 0 1\n1 0 1\n-1 1 1\n1 1 1\n").unwrap();
         let s = Settings::new().with("file", &*file.to_string_lossy());
-        let e = ApplyLut.create(&s).unwrap().video_effect().unwrap();
+        let e = loaded(&s).unwrap().video_effect().unwrap();
         let image = e.image.clone().unwrap();
         // The value the shader reads back for red at red index `x`, from the high bytes of its
         // three parts: 0 to 1, the width above 1 (params[12]) and the width below 0 (params[16]).
