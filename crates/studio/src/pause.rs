@@ -485,7 +485,11 @@ mod tests {
     fn adding_time_extends_the_countdown_up_to_twelve_hours() {
         let mut p = PauseState::new(0, settings(60, PauseAtZero::Keep));
         p.extend(30_000, 60);
-        assert_eq!(p.remaining_ms(30_000), Some(90_000));
+        assert_eq!((p.remaining_ms(30_000), p.total_s), (Some(90_000), 90));
+        // The length is the time left rounded up to a whole second.
+        let mut part = PauseState::new(0, settings(60, PauseAtZero::Keep));
+        part.extend(30_500, 60);
+        assert_eq!((part.remaining_ms(30_500), part.total_s), (Some(89_500), 90));
         // At zero, the added time counts from now and the zero step can run again.
         let mut z = PauseState::new(0, settings(1, PauseAtZero::Keep));
         assert_eq!(z.step(2_000), Some(Zero::Keep));
