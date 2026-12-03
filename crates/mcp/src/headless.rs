@@ -10,7 +10,7 @@ use studiocraft_engine::command::Undo;
 use studiocraft_engine::{Command, EngineError, SourceRef};
 use studiocraft_model::{FieldKind, PathMode, Profile, SceneCollection, Settings, SettingsSchema, SourceConfig};
 use studiocraft_render::Gpu;
-use studiocraft_studio::capture::{MAX_PNG_SIDE, png, scaled_size};
+use studiocraft_studio::capture::{MAX_PNG_SIDE, Tries, png, scaled_size};
 use studiocraft_studio::files::read_collection_file;
 use studiocraft_studio::{
     CaptionBoard, CaptionState, OutputKind, Studio, StudioError, View, builtin_registry, default_collection, pause_media_extensions, recording_folder,
@@ -545,12 +545,14 @@ impl Headless {
             }
             std::thread::sleep(SETTLE_STEP);
         }
+        // A try takes the late answer to an earlier try instead of asking again.
+        let series = Tries::new();
         let mut tries = 0;
         let capture = loop {
             tries += 1;
             // The latest changes reach the compositor on a tick.
             self.studio.tick();
-            match self.studio.capture(view, CAPTURE_WAIT) {
+            match self.studio.capture_try(view, CAPTURE_WAIT, &series) {
                 Err(StudioError::CaptureTimeout(_)) if tries < CAPTURE_TRIES => continue,
                 other => break other?,
             }

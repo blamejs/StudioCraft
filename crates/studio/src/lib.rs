@@ -1409,16 +1409,29 @@ impl Studio {
     /// earlier picture back, one or more frames after it took the request. Captures asked for on
     /// several threads at once take turns, each within its own `timeout`.
     pub fn capture(&self, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask(&v.shared, &v.given_up, view, timeout)
+    }
+
+    /// [`Studio::capture`] as one try of `tries`. When an earlier try of `tries` for the same
+    /// `view` timed out and its answer arrives within `timeout`, that answer is the result and
+    /// the compositor is not asked again. A caller that tries again after a timeout gets a
+    /// picture once a frame round trip ends, even when one round trip takes longer than
+    /// `timeout`.
+    pub fn capture_try(&self, view: View, timeout: Duration, tries: &capture::Tries) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask_again(&v.shared, &v.given_up, view, timeout, tries)
+    }
+
+    /// The compositor's mailboxes, when `view` can be captured.
+    fn capture_video(&self, view: View) -> Result<&Video, StudioError> {
         if self.gpu.is_none() {
             return Err(StudioError::NoGpu);
         }
         if view == View::Preview && !self.engine.studio_mode() {
             return Err(StudioError::NoPreview);
         }
-        let Some(v) = &self.video else {
-            return Err(StudioError::Gpu("the compositor is not running".into()));
-        };
-        capture::ask(&v.shared, &v.given_up, view, timeout)
+        self.video.as_ref().ok_or_else(|| StudioError::Gpu("the compositor is not running".into()))
     }
 
     /// The canvas size scenes are laid out on.

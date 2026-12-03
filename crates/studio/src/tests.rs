@@ -1413,6 +1413,60 @@ fn a_capture_waiting_for_a_turn_that_does_not_end_returns_when_its_time_runs_out
 }
 
 #[test]
+fn a_try_takes_the_late_answer_to_an_earlier_try_of_its_series() {
+    // No frame thread runs: the test takes the request and answers it itself, after two tries
+    // have timed out, as when one frame round trip takes longer than a try's wait.
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    let first = shared.captures.pop().unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert!(shared.captures.is_empty(), "a try waiting for the earlier answer adds no request");
+    first.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert!(shared.captures.is_empty(), "the try that takes the earlier answer does not ask again");
+    assert_eq!(given_up.len(), 0);
+}
+
+#[test]
+fn a_try_returns_the_error_its_earlier_try_was_answered_with() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    let tries = capture::Tries::new();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let error = studiocraft_render::RenderError::Device("the copy failed".into());
+    let expected = Err(StudioError::Gpu(error.to_string()));
+    shared.captures.pop().unwrap().reply.send(Err(error)).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), expected);
+    assert!(shared.captures.is_empty());
+    assert_eq!(given_up.len(), 0);
+}
+
+#[test]
+fn a_try_drops_late_answers_that_are_not_its_own() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    // Each try below drops the late answer before it, asks again and times out.
+    let answer_late = |value| shared.captures.pop().unwrap().reply.send(Ok(still(value))).unwrap();
+    // An answer to a capture that is not a try of any series.
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    answer_late(1);
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of the same series for the other view.
+    answer_late(2);
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of another series.
+    answer_late(3);
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &capture::Tries::new()), timed_out);
+    assert_eq!(shared.captures.len(), 1, "the last try asked again");
+    assert_eq!(given_up.len(), 1);
+}
+
+#[test]
 fn png_scales_down_keeping_the_aspect() {
     let shot = Capture { width: 1920, height: 1080, rgba: vec![200; 1920 * 1080 * 4] };
     let bytes = capture::png(&shot, 960).unwrap();

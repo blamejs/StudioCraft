@@ -83,7 +83,7 @@ code 2 without starting the server:
 | Streaming | A stream starts only with `--allow-streaming`. | A stream starts as the app's Start Streaming does. |
 | Virtual camera | The virtual camera starts only with `--allow-virtual-camera`. | The virtual camera starts as the app's Start Virtual Camera does. |
 | File roots | `--read-root` and `--write-root` apply. | The server does not accept them. |
-| `render_preview` | The tool waits up to 2 seconds for a running transition to end and for the shown scene's sources to show their first picture, then draws. It fails without a graphics device. | The tool waits up to 5 seconds for the app's compositor. |
+| `render_preview` | The tool waits up to 2 seconds for a running transition to end and for the shown scene's sources to show their first picture, then waits up to 6 seconds for the compositor's picture. It fails without a graphics device. | The tool waits up to 5 seconds for the app's compositor. |
 
 On the app backend, connecting waits at most 800 ms, and a reply may be up to 256 MiB long. When
 the connection drops after a request was sent, a request that only reads is sent once more on a

@@ -1,6 +1,7 @@
 //! Still pictures of the canvas: asking the compositor for one, and PNG files of them for render
 //! previews.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -13,6 +14,37 @@ use crate::{Capture, StudioError};
 
 /// Where the compositor's answer to one still capture request arrives.
 pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+
+/// One caller's series of still captures, each tried again after the one before it timed out.
+///
+/// A capture asked with [`crate::Studio::capture_try`] takes the answer to an earlier try of the
+/// same series and view when that answer arrives within its wait, instead of dropping it and
+/// asking again. Use a new `Tries` for each picture: a series that started before a change shows
+/// the canvas from before it.
+#[derive(Debug)]
+pub struct Tries(u64);
+
+impl Tries {
+    /// A series no earlier capture belongs to.
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for Tries {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The answer to a request whose caller stopped waiting, and what it was asked for.
+struct Kept {
+    answer: Answer,
+    view: View,
+    /// The series the request was a try of, if any.
+    tries: Option<u64>,
+}
 
 /// The answers to still captures whose callers stopped waiting before the answer arrived, and
 /// which caller's turn it is to ask the compositor.
@@ -30,7 +62,7 @@ struct Turns {
     /// Callers waiting for their turn.
     #[cfg(test)]
     waiting: usize,
-    answers: Vec<Answer>,
+    answers: Vec<Kept>,
 }
 
 impl GivenUp {
@@ -63,7 +95,7 @@ impl Drop for Turn<'_> {
 
 /// Wait until no other caller holds the turn and take it, or return `None` when `deadline`
 /// passes first. `None` for `deadline` waits as long as it takes.
-fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>, Vec<Answer>)> {
+fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>, Vec<Kept>)> {
     let mut turns = given_up.lock();
     while turns.taken {
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
@@ -101,6 +133,16 @@ fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>,
 /// Callers take turns: while one waits for the given-up answers or for its own, another waits
 /// within its own `timeout` for that turn to end before it asks.
 pub(crate) fn ask(shared: &RenderShared, given_up: &GivenUp, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+    ask_as(shared, given_up, view, timeout, None)
+}
+
+/// [`ask`] as a try of `tries`: the answer to an earlier try of the same series and view that
+/// arrives within `timeout` is the result, and no new request is made.
+pub(crate) fn ask_again(shared: &RenderShared, given_up: &GivenUp, view: View, timeout: Duration, tries: &Tries) -> Result<Capture, StudioError> {
+    ask_as(shared, given_up, view, timeout, Some(tries.0))
+}
+
+fn ask_as(shared: &RenderShared, given_up: &GivenUp, view: View, timeout: Duration, tries: Option<u64>) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
     let deadline = Instant::now().checked_add(timeout);
     let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
@@ -108,13 +150,26 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &GivenUp, view: View, timeout
         return Err(StudioError::CaptureTimeout(timeout));
     };
     // The lock is not held while waiting; the turn keeps other callers from asking meanwhile.
-    while let Some(answer) = earlier.first() {
-        if let Err(RecvTimeoutError::Timeout) = answer.recv_timeout(left()) {
-            given_up.lock().answers.append(&mut earlier);
-            return Err(StudioError::CaptureTimeout(timeout));
-        }
-        // Answered, or dropped unanswered because the frame thread stopped after taking it.
+    while let Some(kept) = earlier.first() {
+        let own = tries.is_some() && kept.tries == tries && kept.view == view;
+        let got = match kept.answer.recv_timeout(left()) {
+            Err(RecvTimeoutError::Timeout) => {
+                given_up.lock().answers.append(&mut earlier);
+                return Err(StudioError::CaptureTimeout(timeout));
+            }
+            Ok(Ok(capture)) if own => Ok(capture),
+            Ok(Err(e)) if own => Err(StudioError::Gpu(e.to_string())),
+            // Another caller's answer, or dropped unanswered because the frame thread stopped
+            // after taking it.
+            _ => {
+                earlier.remove(0);
+                continue;
+            }
+        };
         earlier.remove(0);
+        // Later requests keep their places until the next caller waits for them.
+        given_up.lock().answers.append(&mut earlier);
+        return got;
     }
     let (reply, answer) = sync_channel(1);
     if shared.captures.push(CaptureRequest { view, reply }).is_err() {
@@ -124,7 +179,7 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &GivenUp, view: View, timeout
         Ok(Ok(capture)) => Ok(capture),
         Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
         Err(RecvTimeoutError::Timeout) => {
-            given_up.lock().answers.push(answer);
+            given_up.lock().answers.push(Kept { answer, view, tries });
             Err(StudioError::CaptureTimeout(timeout))
         }
         Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
