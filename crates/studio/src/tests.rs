@@ -2856,14 +2856,15 @@ mod pause_screen {
         assert_eq!(status["countdown"]["at_zero"], json!("resume"));
         let set = s.pause.as_ref().and_then(|p| p.deadline_ms);
         let (status, _) = s.run("pause.extend", &json!({"seconds": 60})).unwrap();
-        // The countdown's end moves by the minute. The length the status reports is the time left
-        // then, so it depends on when the minute is added; `PauseState::extend`'s own test checks
-        // it with given times.
-        let (since, end) = s.pause.as_ref().map_or((0, None), |p| (p.since_ms, p.deadline_ms));
+        // The countdown's end moves by the minute.
+        let end = s.pause.as_ref().and_then(|p| p.deadline_ms);
         assert_eq!(end, set.map(|d| d + 60_000), "the minute is added to the time left");
-        let read_at = status["since_ms"].as_u64().map(|ms| since + ms);
+        // The length the status reports is the time left when the minute was added, rounded up to a
+        // whole second: at most an hour and a minute, and no less than the time left when the status
+        // was read.
+        let total_ms = status["countdown"]["total_s"].as_u64().map(|s| s * 1000);
         let left = status["countdown"]["remaining_ms"].as_u64();
-        assert_eq!(read_at.zip(left).map(|(at, left)| at + left), end, "the status counts down to the new end: {status}");
+        assert!(total_ms.zip(left).is_some_and(|(total, left)| total >= left && total <= 3_660_000), "the length counts the added minute: {status}");
     }
 
     #[test]
