@@ -1,9 +1,55 @@
-//! Still pictures of the canvas as PNG files, for render previews.
+//! Still pictures of the canvas: asking the compositor for one, and PNG files of them for render
+//! previews.
+
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
+use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
 
 use crate::{Capture, StudioError};
+
+/// Where the compositor's answer to one still capture request arrives.
+pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+
+/// Ask the compositor for a still picture of `view` after its next frame, and wait at most
+/// `timeout` for it.
+///
+/// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
+/// thread takes it, so its answer is kept in `given_up`. The next call waits for those answers
+/// first and drops them, and only then asks again: a caller that tries again after a timeout gets
+/// a picture drawn after its new request instead of [`StudioError::CaptureBusy`]. Requests still
+/// unanswered when `timeout` ends stay in `given_up`.
+pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+    // A wait too long to add to the current time has no end.
+    let deadline = Instant::now().checked_add(timeout);
+    let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+    // The lock is not held while waiting, so another caller is not kept waiting for this one.
+    let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
+    while let Some(answer) = earlier.first() {
+        if let Err(RecvTimeoutError::Timeout) = answer.recv_timeout(left()) {
+            given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut earlier);
+            return Err(StudioError::CaptureTimeout(timeout));
+        }
+        // Answered, or dropped by a compositor that stopped: the frame thread has taken it.
+        earlier.remove(0);
+    }
+    let (reply, answer) = sync_channel(1);
+    if shared.captures.push(CaptureRequest { view, reply }).is_err() {
+        return Err(StudioError::CaptureBusy);
+    }
+    match answer.recv_timeout(left()) {
+        Ok(Ok(capture)) => Ok(capture),
+        Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
+        Err(RecvTimeoutError::Timeout) => {
+            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
+            Err(StudioError::CaptureTimeout(timeout))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
+    }
+}
 
 /// Largest side of an encoded picture.
 pub const MAX_PNG_SIDE: u32 = 4096;

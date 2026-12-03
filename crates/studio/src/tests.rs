@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -1206,6 +1207,61 @@ fn capturing_needs_the_graphics_device() {
     let s = headless();
     assert_eq!(s.capture(View::Program, Duration::from_millis(10)), Err(StudioError::NoGpu));
     assert_eq!(s.capture(View::Preview, Duration::from_millis(10)), Err(StudioError::NoGpu));
+}
+
+fn still(value: u8) -> Capture {
+    Capture { width: 1, height: 1, rgba: vec![value; 4] }
+}
+
+#[test]
+fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
+        assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    }
+    assert_eq!(shared.captures.len(), 1, "the tries wait for the first request instead of adding more");
+    let asked_again = AtomicBool::new(false);
+    let got = std::thread::scope(|scope| {
+        let frame_thread = scope.spawn(|| {
+            let first = shared.captures.pop().unwrap();
+            first.reply.send(Ok(still(1))).unwrap();
+            // The waiting call asks again once the first answer has arrived, or returns.
+            while !asked_again.load(Ordering::Acquire) {
+                if let Some(second) = shared.captures.pop() {
+                    second.reply.send(Ok(still(2))).unwrap();
+                    return;
+                }
+                std::thread::yield_now();
+            }
+        });
+        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
+        asked_again.store(true, Ordering::Release);
+        frame_thread.join().unwrap();
+        got
+    });
+    assert_eq!(got, Ok(still(2)), "the picture comes from a request made after the earlier one was answered");
+    assert!(given_up.lock().unwrap().is_empty());
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
+fn a_request_given_up_and_dropped_by_the_compositor_frees_its_place() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // A compositor that stops drops the requests it holds without answering them.
+    drop(shared.captures.pop().unwrap());
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let asked = shared.captures.pop().expect("the dropped request no longer holds the next one back");
+    assert_eq!(asked.view, View::Preview);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request waits for its answer");
+    asked.reply.send(Ok(still(3))).unwrap();
+    // A later call drops the late answer and asks again.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1);
 }
 
 #[test]
