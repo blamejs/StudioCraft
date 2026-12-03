@@ -288,9 +288,10 @@ the value changed. While the lists are being read, the window does not compare t
 read ends and its lists are shown; the first frame after the read compares the value with the one
 the read took. The camera source gives the generation of the camera watch on Windows and Linux
 while the watch's notices arrive and its last listing of the cameras worked. The Application audio
-capture source gives the generation of the application list while the discovery thread runs and is
-not stuck, which changes with each new list the thread publishes, so a new list shows at the next
-frame. When a source gives `None` (the camera source on macOS, while the watch's listing fails, or after its notices
+capture source gives a generation of the application list while the discovery thread runs and is
+not stuck. It changes when the thread publishes a list in which an application started or quit,
+or its name or path changed, so the change shows at the next frame. When a source gives `None`
+(the camera source on macOS, while the watch's listing fails, or after its notices
 stopped), every 3 seconds the window asks the source on another thread for
 `Plugin::lists_stamp`, a value that changes when its devices change, and reads the lists again
 when the value changed. The camera source hashes its list of cameras, which does not open them.

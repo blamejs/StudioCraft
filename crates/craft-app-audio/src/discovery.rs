@@ -65,8 +65,14 @@ struct Inner {
     visible: AtomicBool,
     /// Peak levels are also read until this time ([`crate::now_ms`]), for readers that poll.
     peaks_until: AtomicU64,
-    /// The thread keeps running until this time ([`crate::now_ms`]) without any `DiscoveryUse`.
+    /// The thread keeps running until this time (on `clock`) without any `DiscoveryUse`.
     lease_until: AtomicU64,
+    /// The clock of the lease, in milliseconds: [`crate::now_ms`] unless the discovery was made
+    /// with [`Discovery::with_clock`].
+    clock: Clock,
+    /// The generation of the newest list whose applications differ from the list before it in
+    /// what a settings form shows: their keys, names and paths, in order. 0 until one does.
+    choices: AtomicU64,
     /// A run has started and not stopped: `run.tx` is set. Written under the run lock, read
     /// without it.
     started: AtomicBool,
@@ -138,7 +144,7 @@ fn mark_peak_pass(inner: &Inner) {
 }
 
 fn leased(inner: &Inner) -> bool {
-    crate::now_ms() < inner.lease_until.load(Ordering::Acquire)
+    (inner.clock)() < inner.lease_until.load(Ordering::Acquire)
 }
 
 /// Whether the running thread has been in one system call, or a start has waited for earlier
@@ -218,9 +224,18 @@ fn start(inner: &Arc<Inner>, run: &mut Run) {
     }
 }
 
+/// Gives the time in milliseconds.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 impl Discovery {
     /// A discovery on `backend`. Nothing runs until [`Discovery::acquire`].
     pub fn new(backend: Arc<dyn Backend>) -> Discovery {
+        Discovery::with_clock(backend, Arc::new(crate::now_ms))
+    }
+
+    /// A discovery on `backend` whose lease ([`Discovery::lease`]) runs on `clock`. Tests use it
+    /// to end a lease without waiting for it.
+    pub fn with_clock(backend: Arc<dyn Backend>, clock: Clock) -> Discovery {
         Discovery {
             inner: Arc::new(Inner {
                 backend,
@@ -233,6 +248,8 @@ impl Discovery {
                 visible: AtomicBool::new(false),
                 peaks_until: AtomicU64::new(0),
                 lease_until: AtomicU64::new(0),
+                clock,
+                choices: AtomicU64::new(0),
                 started: AtomicBool::new(false),
                 fresh: AtomicBool::new(false),
                 epoch: AtomicU64::new(0),
@@ -295,13 +312,29 @@ impl Discovery {
     /// [`Discovery::running`] is true. A thread whose lease had already ended can stop as this
     /// runs; [`Discovery::running`] then reads false, and [`Discovery::lease`] starts it again.
     pub fn extend_lease(&self, time: Duration) {
-        let until = crate::now_ms().saturating_add(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
+        let until = self.now().saturating_add(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
         self.inner.lease_until.fetch_max(until, Ordering::AcqRel);
+    }
+
+    /// The time on the lease's clock, in milliseconds.
+    pub fn now(&self) -> u64 {
+        (self.inner.clock)()
+    }
+
+    /// When the lease ends, on the lease's clock ([`Discovery::now`]); 0 before any lease.
+    pub fn lease_end(&self) -> u64 {
+        self.inner.lease_until.load(Ordering::Acquire)
     }
 
     /// Whether the thread runs. Read without a lock.
     pub fn running(&self) -> bool {
         self.inner.started.load(Ordering::Acquire)
+    }
+
+    /// Hold the lock under which the thread starts and stops until the returned value is dropped.
+    /// The thread's scans wait for it too. Tests use it to show that a reader does not take it.
+    pub fn hold_lock(&self) -> Option<impl Sized + '_> {
+        self.inner.run.lock().ok()
     }
 
     /// Whether the running thread has been inside one system call for longer than
@@ -336,6 +369,13 @@ impl Discovery {
     /// [`AppList::generation`] to tell whether [`Discovery::snapshot`] has a newer one.
     pub fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::Acquire)
+    }
+
+    /// The generation of the newest list that changed what a settings form shows: an application
+    /// came or went, or its name or path changed. A list in which only an application's processes
+    /// or whether it plays changed leaves it as it was. Read without a lock.
+    pub fn choices_generation(&self) -> u64 {
+        self.inner.choices.load(Ordering::Acquire)
     }
 
     /// Wait until a list newer than generation `after` is published, or `timeout` passes, and
@@ -504,8 +544,15 @@ fn publish(inner: &Inner, apps: Option<Vec<AppInfo>>, error: Option<String>) {
     if current.apps == apps && current.error == error && inner.generation.load(Ordering::Acquire) > 0 {
         return;
     }
+    fn shown(a: &AppInfo) -> (&AppKey, &str, &str) {
+        (&a.key, &a.name, &a.path)
+    }
+    let choices_changed = !current.apps.iter().map(shown).eq(apps.iter().map(shown));
     let generation = inner.generation.load(Ordering::Acquire).saturating_add(1);
     inner.list.store(Arc::new(AppList { generation, apps, error }));
+    if choices_changed {
+        inner.choices.store(generation, Ordering::Release);
+    }
     inner.generation.store(generation, Ordering::Release);
     drop(slot);
     inner.published.notify_all();

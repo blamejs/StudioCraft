@@ -16,7 +16,9 @@
 //! for them; a schema request keeps the discovery running for a minute, so a form opened before
 //! any source exists is filled too. An open form reads the list's generation every frame, without
 //! a lock, and at most once a second that read keeps the discovery running for another minute, so
-//! the form stays current while it is open. While the discovery does not run or is stuck, the form
+//! the form stays current while it is open. The generation changes only when an application
+//! starts or quits, or its name or path changes, so a form does not read the schema again when an
+//! application only starts or stops playing. While the discovery does not run or is stuck, the form
 //! checks the list's stamp on another thread instead, which starts or replaces the discovery.
 
 use std::sync::Arc;
@@ -531,39 +533,24 @@ impl SourceInstance for Instance {
     }
 }
 
-/// Gives the time in milliseconds, on the [`now_ms`] clock outside tests.
-type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
 /// What one application plays.
 pub struct AppAudioSource {
     discovery: Discovery,
-    clock: Clock,
-    /// When an open form's next read of the generation extends the lease, on `clock`.
+    /// When an open form's next read of the generation extends the lease, on the lease's clock
+    /// ([`Discovery::now`]).
     renew_at: AtomicU64,
-    /// The times an open form's reads extended the lease.
-    #[cfg(test)]
-    renewals: std::sync::atomic::AtomicUsize,
 }
 
 impl AppAudioSource {
     /// The source, listing applications through `discovery`.
     pub fn new(discovery: Discovery) -> Self {
-        Self::with_clock(discovery, Arc::new(now_ms))
-    }
-
-    fn with_clock(discovery: Discovery, clock: Clock) -> Self {
-        Self {
-            discovery,
-            clock,
-            renew_at: AtomicU64::new(0),
-            #[cfg(test)]
-            renewals: std::sync::atomic::AtomicUsize::new(0),
-        }
+        Self { discovery, renew_at: AtomicU64::new(0) }
     }
 
     /// The newest list for a settings form, without waiting. The request keeps the list current
     /// for [`SCHEMA_LEASE`], so a form opened before any source exists is filled too: the first
-    /// scan publishes a new list, the generation changes, and the form reads the schema again.
+    /// scan publishes a new list, the form's generation changes, and the form reads the schema
+    /// again.
     fn list(&self) -> Arc<AppList> {
         self.keep_current();
         self.discovery.snapshot()
@@ -600,28 +587,27 @@ impl Plugin for AppAudioSource {
     }
     fn lists_stamp(&self) -> Option<u64> {
         self.keep_current();
-        Some(self.discovery.generation())
+        Some(self.discovery.choices_generation())
     }
-    /// The discovery's generation, which changes with each new list. An open form reads it every
-    /// frame, and the read takes no lock and allocates nothing. The first read after each
-    /// [`RENEW`] extends the lease by [`SCHEMA_LEASE`], so a form left open longer than one lease
-    /// still sees applications start and quit; once the form closes, nothing extends it, and the
-    /// discovery stops when it ends unless a source holds it. `None` while the discovery thread
-    /// does not run or is stuck in a system call: the form then reads [`Plugin::lists_stamp`] on
-    /// another thread, which starts or replaces the thread.
+    /// The discovery's [`Discovery::choices_generation`], which changes when an application
+    /// starts or quits, so the form's list changes. An open form reads it every frame, and the
+    /// read takes no lock and allocates nothing. The first read after each [`RENEW`] extends the
+    /// lease by [`SCHEMA_LEASE`], so a form left open longer than one lease still sees
+    /// applications start and quit; once the form closes, nothing extends it, and the discovery
+    /// stops when it ends unless a source holds it. `None` while the discovery thread does not run
+    /// or is stuck in a system call: the form then reads [`Plugin::lists_stamp`] on another
+    /// thread, which starts or replaces the thread.
     fn lists_generation(&self) -> Option<u64> {
         if !self.discovery.running() || self.discovery.stalled() {
             return None;
         }
-        let now = (self.clock)();
+        let now = self.discovery.now();
         let due = self.renew_at.load(Ordering::Acquire);
         let next = now.saturating_add(u64::try_from(RENEW.as_millis()).unwrap_or(u64::MAX));
         if now >= due && self.renew_at.compare_exchange(due, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             self.discovery.extend_lease(SCHEMA_LEASE);
-            #[cfg(test)]
-            self.renewals.fetch_add(1, Ordering::AcqRel);
         }
-        Some(self.discovery.generation())
+        Some(self.discovery.choices_generation())
     }
 }
 

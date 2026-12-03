@@ -388,6 +388,50 @@ fn an_extended_lease_keeps_a_running_thread_after_the_last_use_ends() {
 }
 
 #[test]
+fn the_readers_an_open_form_calls_each_frame_do_not_wait_for_the_lock() {
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let d = discovery(&fake);
+    let _usage = d.acquire();
+    let listed = d.wait_newer(0, WAIT);
+    let held = d.hold_lock().expect("the lock");
+    let (tx, rx) = sync_channel(1);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            d.extend_lease(Duration::from_secs(600));
+            let _ = tx.send((d.running(), d.stalled(), d.generation(), d.choices_generation()));
+        });
+        let read = rx.recv_timeout(WAIT);
+        drop(held);
+        assert_eq!(read, Ok((true, false, listed.generation, listed.generation)), "a reader waited for the lock");
+    });
+}
+
+#[test]
+fn the_choices_generation_moves_only_when_an_application_comes_goes_or_moves() {
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let d = discovery(&fake);
+    let _usage = d.acquire();
+    let first = d.wait_newer(0, WAIT);
+    assert_eq!(d.choices_generation(), first.generation);
+    // Only whether it plays and its processes change.
+    fake.set_apps(vec![app("player.exe", 41, false)]);
+    let quiet = d.wait_newer(first.generation, WAIT);
+    assert_eq!(d.choices_generation(), first.generation, "a list the form shows the same way");
+    // The program moves to another path.
+    let mut moved = app("player.exe", 41, false);
+    moved.path = r"D:\other\player.exe".to_string();
+    fake.set_apps(vec![moved]);
+    let at_path = d.wait_newer(quiet.generation, WAIT);
+    assert_eq!(d.choices_generation(), at_path.generation);
+    // It quits.
+    fake.set_apps(Vec::new());
+    let none = d.wait_newer(at_path.generation, WAIT);
+    assert_eq!(d.choices_generation(), none.generation);
+}
+
+#[test]
 fn a_restarted_discovery_does_not_return_the_earlier_runs_list() {
     let fake = FakeBackend::new();
     fake.set_apps(vec![app("player.exe", 40, true)]);
