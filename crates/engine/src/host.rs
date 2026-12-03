@@ -457,6 +457,46 @@ mod tests {
         assert!(set.io(a).is_none());
     }
 
+    /// A source that fails to start and keeps the settings of each start.
+    struct Failing(Mutex<Vec<Settings>>);
+    impl Plugin for Failing {
+        fn id(&self) -> &'static str {
+            "failing"
+        }
+        fn name(&self) -> &'static str {
+            "Failing"
+        }
+        fn schema(&self) -> SettingsSchema {
+            SettingsSchema::default()
+        }
+    }
+    impl Source for Failing {
+        fn caps(&self) -> SourceCaps {
+            SourceCaps::default()
+        }
+        fn create(&self, s: &Settings, _: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
+            if let Ok(mut starts) = self.0.lock() {
+                starts.push(s.clone());
+            }
+            Err(PluginError::Unavailable("the device is busy".into()))
+        }
+    }
+
+    #[test]
+    fn new_settings_start_a_failed_source_again_before_its_retry_is_due() {
+        let plugin = Failing(Mutex::default());
+        let again = Settings::new().with("again", 1);
+        // The settings and the stop are both queued before the thread runs, so it reads them
+        // in its first wait after the failed start, before the retry is due.
+        let (ctl, rx) = channel();
+        ctl.send(Msg::Update(again.clone())).unwrap();
+        ctl.send(Msg::Stop).unwrap();
+        let status = Status { error: Arc::default(), notice: Arc::default() };
+        run(&plugin, Settings::new(), &SourceIo::new(MasterClock::new()), &rx, &status);
+        assert_eq!(*plugin.0.lock().unwrap(), vec![Settings::new(), again], "the new settings start the source at once");
+        assert_eq!(*status.error.lock().unwrap(), Some("the device is busy".into()));
+    }
+
     /// A static source whose first `produce` fails, as an image whose file is not there yet.
     struct LateFile(Mutex<Sender<u32>>);
     impl Plugin for LateFile {
