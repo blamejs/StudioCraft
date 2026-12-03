@@ -2598,11 +2598,33 @@ mod tests {
 
     #[test]
     fn the_thread_runs_and_stops() {
-        let mut mixer = Mixer::spawn(MasterClock::new()).unwrap();
+        let clock = MasterClock::new();
+        let rate = block_rate();
+        let mut mixer = Mixer::spawn(clock).unwrap();
         let out = Arc::new(Fifo::new(64));
         mixer.send(MixerCmd::AddOutput { id: 7, queue: Arc::clone(&out) });
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(out.len() >= 3, "about 7 blocks in 150 ms, got {}", out.len());
+        // Each block is sent once its period is due, on a period boundary, after the block before
+        // it. A thread that wakes late skips periods, so the blocks need not be consecutive.
+        let mut prev: Option<Tick> = None;
+        for _ in 0..3 {
+            let b = loop {
+                match out.pop() {
+                    Some(b) => break b,
+                    None => std::thread::yield_now(),
+                }
+            };
+            assert!(std::time::Instant::now() >= clock.instant_of(b.pts), "{:?} came before it was due", b.pts);
+            assert_eq!(rate.tick_of(rate.frame_at(b.pts)), b.pts, "{:?} is not on a period boundary", b.pts);
+            if let Some(p) = prev {
+                assert!(b.pts > p, "{p:?} then {:?}", b.pts);
+            }
+            prev = Some(b.pts);
+        }
         drop(mixer);
+        // The thread holds the output queue until it ends, so the queue is left with this one
+        // reference only once the thread has stopped.
+        while Arc::strong_count(&out) > 1 {
+            std::thread::yield_now();
+        }
     }
 }
