@@ -108,7 +108,9 @@ show PipeWire's devices by their descriptions, with the default device first.
 
 An Application audio capture source records what one application plays, and nothing else the
 computer plays. Its Properties list the running applications that have an audio session on any
-active playback device, sorted by name. The capture also records the processes the application
+active playback device, sorted by name. While the Properties window is open, the list shows an
+application that starts or quits as soon as the source lists the applications again, which it does
+about once a second. The capture also records the processes the application
 starts. The source names the application by its program file and folder, so it keeps capturing
 after the application quits and starts again, and after an update moves the program when no other
 program with that file name runs. Applications whose program files share a name are listed with
@@ -157,7 +159,7 @@ The camera source behaves as follows:
 | Situation | What happens |
 | --- | --- |
 | Format is Default | The camera opens at its largest picture up to 1920 × 1080 at 30 fps or more. |
-| A camera is plugged in or out while the Properties window is open | The lists update within about 3 seconds. |
+| A camera is plugged in or out while the Properties window is open | On Windows and Linux the lists update as soon as the system reports the change. On macOS they update within about 3 seconds. |
 | A saved camera is not plugged in | The camera shows as "(not connected)". |
 | The source's camera is unplugged on Windows or Linux | The source clears its picture at once, and the Properties window reports "the camera is not connected". The source does not try to open the camera while the system does not list it. |
 | The source's camera is plugged in on Windows or Linux | The source opens it at once. A camera unplugged and plugged in again so quickly that the system's list does not change is opened again as soon as its old stream fails. |
