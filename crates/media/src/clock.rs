@@ -5,6 +5,7 @@
 //! recording line up. A [`Pacer`] wakes a thread at a fixed rate on that clock: the compositor at
 //! the frame rate, the mixer once per audio block.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use craft_time::{FrameRate, Tick};
@@ -107,20 +108,33 @@ impl Pacer {
 
     /// Sleep until the next tick is due, then return it.
     pub fn wait(&mut self) -> PaceTick {
+        self.sleep_until_due(&AtomicBool::new(false), std::thread::sleep);
+        self.advance()
+    }
+
+    /// Like [`Pacer::wait`], but returns `None` without advancing once `stop` is set. The thread
+    /// parks while it waits, so another thread that sets `stop` and then unparks it ends the wait
+    /// at once instead of after the rest of the period.
+    pub fn wait_unless(&mut self, stop: &AtomicBool) -> Option<PaceTick> {
+        self.sleep_until_due(stop, std::thread::park_timeout);
+        if stop.load(Ordering::Relaxed) { None } else { Some(self.advance()) }
+    }
+
+    /// Wait with `sleep` until the next tick is due or `stop` is set.
+    fn sleep_until_due(&self, stop: &AtomicBool, sleep: fn(Duration)) {
         let due = self.clock.instant_of(self.rate.tick_of(self.next));
-        loop {
+        while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
             if now >= due {
                 break;
             }
             let left = due - now;
             if left > SPIN {
-                std::thread::sleep(left - SPIN);
+                sleep(left - SPIN);
             } else {
                 std::thread::yield_now();
             }
         }
-        self.advance()
     }
 }
 

@@ -11,8 +11,9 @@ use studiocraft_media::FrameRate;
 use studiocraft_media::clock::{MasterClock, PaceTick, Pacer};
 use studiocraft_media::stats::RenderStats;
 
-/// A running frame thread; dropping it stops the thread after its current frame and waits for it
-/// to end, so no frame is still drawing while the process exits.
+/// A running frame thread; dropping it wakes the thread from its wait for the next tick, or stops
+/// it after its current frame, and waits for it to end, so no frame is still drawing while the
+/// process exits.
 pub struct Scheduler {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -20,25 +21,33 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Call `frame` at `rate` on `clock` on a new thread named `name`.
-    pub fn spawn<F>(name: &str, clock: MasterClock, rate: FrameRate, stats: Arc<RenderStats>, mut frame: F) -> std::io::Result<Scheduler>
+    pub fn spawn<F>(name: &str, clock: MasterClock, rate: FrameRate, stats: Arc<RenderStats>, frame: F) -> std::io::Result<Scheduler>
     where
+        F: FnMut(PaceTick) + Send + 'static,
+    {
+        let mut pacer: Option<Pacer> = None;
+        Self::start(name, stats, move |stop| pacer.get_or_insert_with(|| Pacer::new(clock, rate)).wait_unless(stop), frame)
+    }
+
+    /// Run `frame` once per tick that `wait` returns on a new thread named `name`. `wait` gets the
+    /// stop flag and returns `None` once it is set; a drop sets it and then unparks the thread.
+    fn start<W, F>(name: &str, stats: Arc<RenderStats>, mut wait: W, mut frame: F) -> std::io::Result<Scheduler>
+    where
+        W: FnMut(&AtomicBool) -> Option<PaceTick> + Send + 'static,
         F: FnMut(PaceTick) + Send + 'static,
     {
         let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
-            let mut pacer = Pacer::new(clock, rate);
-            run_frames(&s, || pacer.wait(), &stats, &mut frame);
-        })?;
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run_frames(&s, || wait(&s), &stats, &mut frame))?;
         Ok(Scheduler { stop, thread: Some(thread) })
     }
 }
 
-/// Run `frame` once per tick that `wait` returns, until `stop` is set. A stop set while `wait`
-/// sleeps ends the loop without running the frame for the tick it returns.
-fn run_frames(stop: &AtomicBool, mut wait: impl FnMut() -> PaceTick, stats: &RenderStats, frame: &mut impl FnMut(PaceTick)) {
+/// Run `frame` once per tick that `wait` returns, until `stop` is set or `wait` returns `None`. A
+/// stop set while `wait` sleeps ends the loop without running the frame for the tick it returns.
+fn run_frames(stop: &AtomicBool, mut wait: impl FnMut() -> Option<PaceTick>, stats: &RenderStats, frame: &mut impl FnMut(PaceTick)) {
     while !stop.load(Ordering::Relaxed) {
-        let t = wait();
+        let Some(t) = wait() else { break };
         if stop.load(Ordering::Relaxed) {
             break;
         }
@@ -52,6 +61,8 @@ impl Drop for Scheduler {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
+            // The pacer parks the thread until the next tick; this ends that wait at once.
+            t.thread().unpark();
             // A frame that panicked has already ended the thread.
             let _ = t.join();
         }
@@ -123,6 +134,30 @@ mod tests {
     }
 
     #[test]
+    fn dropping_wakes_the_frame_thread_from_its_wait() {
+        // One frame a day: the first tick is due about a day from now, so the drop below returns
+        // only because it wakes the thread from the pacer's wait.
+        let mut pacer = Pacer::new(MasterClock::new(), FrameRate::new(1, 86_400));
+        let stats = Arc::new(RenderStats::default());
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let (frame_tx, frame_rx) = std::sync::mpsc::channel();
+        let wait = move |stop: &AtomicBool| {
+            let _ = waiting_tx.send(());
+            pacer.wait_unless(stop)
+        };
+        let s = Scheduler::start("test wake", Arc::clone(&stats), wait, move |t| {
+            let _ = frame_tx.send(t);
+        })
+        .unwrap();
+        // The thread has started its wait for the first tick.
+        waiting_rx.recv().unwrap();
+        drop(s);
+        // The thread has ended and dropped the frame closure without running a frame.
+        assert_eq!(frame_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(stats.frames.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn a_stop_during_the_wait_runs_no_more_frames() {
         let rate = FrameRate::new(30, 1);
         let stop = Arc::new(AtomicBool::new(false));
@@ -141,7 +176,7 @@ mod tests {
                     let _ = waiting_tx.send(());
                     let _ = go_rx.recv();
                 }
-                PaceTick { index, pts: rate.tick_of(index), skipped: 0 }
+                Some(PaceTick { index, pts: rate.tick_of(index), skipped: 0 })
             };
             run_frames(&s, wait, &st, &mut |t| {
                 let _ = frame_tx.send(t);
