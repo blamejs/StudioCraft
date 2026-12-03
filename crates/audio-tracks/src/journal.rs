@@ -119,27 +119,29 @@ impl Journal {
     /// journal that is a link, or that has more than one name (hard link), is refused.
     pub fn open_idle(dir: &Path) -> std::io::Result<Option<(Journal, Vec<Line>)>> {
         let path = dir.join(FILE_NAME);
-        let mut file = crate::open::no_follow(OpenOptions::new().read(true).write(true), &path)?;
+        let file = crate::open::no_follow(OpenOptions::new().read(true).write(true), &path)?;
         crate::open::one_name(&file, &path)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
+        // The journal unlocks the file when it closes, an error below included.
+        let mut j = Journal::new(file, 0);
         // Read through the locked handle: on Windows another handle cannot read a locked file.
-        let bytes = read_bounded(&mut file)?;
+        let bytes = read_bounded(&mut j.file)?;
         let (lines, cut) = parse(&bytes)?;
         let whole = whole_len(&bytes);
         if cut {
-            file.set_len(whole as u64)?;
+            j.file.set_len(whole as u64)?;
         }
-        let mut len = file.seek(SeekFrom::End(0))?;
+        j.len = j.file.seek(SeekFrom::End(0))?;
         if !cut && whole < bytes.len() {
             // The last line read but has no newline: end it so the next line starts on its own.
-            file.write_all(b"\n")?;
-            len += 1;
+            j.file.write_all(b"\n")?;
+            j.len += 1;
         }
-        Ok(Some((Journal::new(file, len), lines)))
+        Ok(Some((j, lines)))
     }
 
     /// Append `line`. It reaches the disk with the next [`Journal::sync`]. A write that fails
@@ -181,6 +183,22 @@ impl Journal {
     /// [`ended`] answer for the take while this handle is still open.
     pub fn release(&mut self) -> std::io::Result<()> {
         self.file.unlock()
+    }
+
+    /// Another handle to the journal's open file, as a child process started while the journal is
+    /// open has, for tests.
+    #[cfg(test)]
+    pub(crate) fn file_copy(&self) -> std::io::Result<File> {
+        self.file.try_clone()
+    }
+}
+
+/// Closing a journal unlocks it first. On Linux and macOS the lock is held by the open file, which a
+/// child process started on another thread shares until it runs its program, so closing the handle
+/// alone can leave the take locked after the journal is closed.
+impl Drop for Journal {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 
@@ -338,6 +356,22 @@ mod tests {
         assert!(ended(&dir).unwrap());
         assert!(Journal::open_idle(&dir).unwrap().is_some(), "the lock is off");
         drop(j);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_closed_journal_is_unlocked_while_a_copy_of_its_file_is_open() {
+        // A copy of the handle stands in for a child process started while the journal was open,
+        // which shares the open file until it runs its program.
+        let dir = scratch("closed-copy");
+        let j = Journal::create(&dir).unwrap();
+        let copy = j.file_copy().unwrap();
+        drop(j);
+        let (j, _) = Journal::open_idle(&dir).unwrap().unwrap_or_else(|| panic!("the closed journal is still locked"));
+        let again = j.file_copy().unwrap();
+        drop(j);
+        assert!(Journal::open_idle(&dir).unwrap().is_some(), "the journal open_idle gave is unlocked when it closes");
+        drop((copy, again));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
