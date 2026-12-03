@@ -297,6 +297,19 @@ impl Plugin for CameraSource {
     fn lists_stamp(&self) -> Option<u64> {
         Some(watched_stamp(camera::watch().as_deref(), camera::cameras))
     }
+    /// The watch's generation on Windows and Linux. `None` on macOS and the other systems, which
+    /// have no watch, while the watch has not listed the cameras or its last listing failed, and
+    /// once its notices have stopped.
+    fn lists_generation(&self) -> Option<u64> {
+        watched_generation(camera::watch().as_deref())
+    }
+}
+
+/// The generation of `watch` while its notices arrive and it knows the cameras. While it does
+/// not, the window looks at [`watched_stamp`], which asks the system, so a listing that works
+/// again shows up without a notice.
+fn watched_generation(watch: Option<&Watch>) -> Option<u64> {
+    watch.filter(|w| w.cameras().is_some()).map(Watch::generation)
 }
 
 /// [`stamp`] of the cameras `watch` lists, or of the ones `list` gives where the watch does not
@@ -868,6 +881,27 @@ mod tests {
         system.plug(Vec::new());
         assert_eq!(watched_stamp(Some(&system.watch), asked), stamp(&[]), "unplugged");
         assert_eq!(watched_stamp(None, || vec![desk()]), stamp(&[desk()]), "without a watch the system is asked");
+    }
+
+    #[test]
+    fn the_lists_generation_follows_the_watch_while_its_notices_arrive() {
+        let mut system = System::new(vec![desk()]);
+        let first = watched_generation(Some(&system.watch));
+        assert_eq!(first, Some(system.watch.generation()));
+        system.notice(false);
+        assert_eq!(watched_generation(Some(&system.watch)), first, "a notice that changes nothing keeps it");
+        system.plug(Vec::new());
+        let unplugged = watched_generation(Some(&system.watch));
+        assert_ne!(unplugged, first, "unplugged");
+        assert_eq!(unplugged, Some(system.watch.generation()));
+        system.list(None);
+        assert_eq!(watched_generation(Some(&system.watch)), None, "a failed listing is looked at on the timer until it works again");
+        system.plug(vec![desk()]);
+        assert_eq!(watched_generation(Some(&system.watch)), Some(system.watch.generation()), "listed again");
+        assert_ne!(watched_generation(Some(&system.watch)), unplugged);
+        system.stop();
+        assert_eq!(watched_generation(Some(&system.watch)), None, "the window looks at the stamp again once the notices stop");
+        assert_eq!(watched_generation(None), None, "without a watch the window looks at the stamp");
     }
 
     #[test]

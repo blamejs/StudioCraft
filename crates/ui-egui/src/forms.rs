@@ -191,7 +191,12 @@ struct Reading {
 /// `Plugin::lists_stamp`.
 type Stamper = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
-/// How often an open Properties window looks for devices plugged in or out.
+/// Gives a value that changes when the system reports that the devices a source lists changed,
+/// read every frame; see `Plugin::lists_generation`.
+type Generation = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+/// How often an open Properties window looks for devices plugged in or out while the system sends
+/// no notices of them.
 const WATCH: Duration = Duration::from_secs(3);
 
 /// Where a read on another thread leaves its value.
@@ -270,6 +275,10 @@ struct Watch {
     look: Option<Arc<Reply<Option<u64>>>>,
     /// The source's lists do not change on their own.
     off: bool,
+    /// Reads the generation of the system's notices about the source's devices.
+    generation: Generation,
+    /// The generation when the lists were last asked for; `None` while there are no notices.
+    heard: Option<u64>,
 }
 
 /// The Properties window of one source.
@@ -291,27 +300,38 @@ impl Properties {
     pub fn open(studio: &Studio, source: SourceId) -> Option<Properties> {
         let s = studio.collection().source(source)?;
         let plugin = studio.registry().source(&s.kind).ok()?;
-        let lists = plugin.clone();
+        let (lists, notices) = (plugin.clone(), plugin.clone());
         let reader: Reader = Arc::new(move |s: &Settings| plugin.schema_for(s));
-        Some(Properties::with_readers(source, s.settings.clone(), reader, Arc::new(move || lists.lists_stamp())))
+        let stamper: Stamper = Arc::new(move || lists.lists_stamp());
+        let generation: Generation = Arc::new(move || notices.lists_generation());
+        Some(Properties::with_readers(source, s.settings.clone(), reader, stamper, generation))
     }
 
     #[cfg(test)]
     fn with_reader(source: SourceId, settings: Settings, reader: Reader) -> Properties {
-        Properties::with_readers(source, settings, reader, Arc::new(|| None))
+        Properties::with_readers(source, settings, reader, Arc::new(|| None), Arc::new(|| None))
     }
 
-    fn with_readers(source: SourceId, settings: Settings, reader: Reader, stamper: Stamper) -> Properties {
-        let watch = Watch { seen: None, next: Instant::now(), look: None, off: false };
+    fn with_readers(source: SourceId, settings: Settings, reader: Reader, stamper: Stamper, generation: Generation) -> Properties {
+        let watch = Watch { seen: None, next: Instant::now(), look: None, off: false, generation, heard: None };
         let mut p = Properties { source, schema: SettingsSchema::default(), loaded: false, settings, reader, reading: None, stamper, watch };
         p.read(None, None);
         p
     }
 
-    /// Every [`WATCH`], look on another thread for devices plugged in or out, and read the lists
-    /// again when they changed. The look waits while the lists are read. True when a read
-    /// started.
+    /// Read the lists again when the devices changed. While the system sends notices about the
+    /// source's devices, their generation is read every frame. Otherwise, every [`WATCH`], a look
+    /// on another thread compares the devices' stamp; the look waits while the lists are read.
+    /// True when a read started.
     fn watch(&mut self, now: Instant) -> bool {
+        if let Some(generation) = (self.watch.generation)() {
+            if self.watch.heard == Some(generation) {
+                return false;
+            }
+            self.watch.heard = Some(generation);
+            self.read(None, None);
+            return true;
+        }
         if self.watch.off {
             return false;
         }
@@ -355,8 +375,9 @@ impl Properties {
     fn start(&mut self, after: Option<usize>, base: Option<Settings>) {
         let (reader, stamper) = (self.reader.clone(), self.stamper.clone());
         let settings = self.settings.clone();
-        // The devices' stamp is taken before the lists: a device plugged in or out while they are
-        // read changes the stamp at the next look.
+        // The generation and the devices' stamp are taken before the lists: a device plugged in or
+        // out while they are read changes them by the next frame or look.
+        self.watch.heard = (self.watch.generation)();
         let reply = read_off(Arc::new(move || (stamper(), reader(&settings))));
         self.reading = Some(Reading { reply, again: false, after, base });
     }
@@ -965,7 +986,7 @@ mod tests {
         let devices = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let theirs = devices.clone();
         let stamper: Stamper = Arc::new(move || Some(theirs.load(Ordering::Acquire)));
-        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), Arc::new(camera), stamper);
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), Arc::new(camera), stamper, Arc::new(|| None));
         finish(&mut p);
         // Plugged in after the lists were read and before the window looked.
         devices.store(2, Ordering::Release);
@@ -1001,6 +1022,86 @@ mod tests {
         finish(&mut p);
         assert!(!p.watch(t));
         assert!(p.watch.look.is_some());
+    }
+
+    /// The system's notices about the devices, as a test sets their generation; `None` while
+    /// there are none.
+    fn notices(first: Option<u64>) -> (Arc<std::sync::Mutex<Option<u64>>>, Generation) {
+        let heard = Arc::new(std::sync::Mutex::new(first));
+        let theirs = heard.clone();
+        (heard, Arc::new(move || *theirs.lock().unwrap()))
+    }
+
+    /// A reader for [`camera`] and a stamper that count their calls.
+    fn counted() -> (Arc<std::sync::atomic::AtomicUsize>, Reader, Arc<std::sync::atomic::AtomicUsize>, Stamper) {
+        let (reads, stamps) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (r, s) = (reads.clone(), stamps.clone());
+        let reader: Reader = Arc::new(move |settings: &Settings| {
+            r.fetch_add(1, Ordering::AcqRel);
+            camera(settings)
+        });
+        let stamper: Stamper = Arc::new(move || Some(s.fetch_add(1, Ordering::AcqRel) as u64));
+        (reads, reader, stamps, stamper)
+    }
+
+    #[test]
+    fn a_device_the_system_reports_reads_the_lists_again_at_the_next_frame() {
+        let (heard, generation) = notices(Some(1));
+        let (reads, reader, stamps, stamper) = counted();
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a").with("format", "hd"), reader, stamper, generation);
+        assert!(!finish(&mut p));
+        let t = Instant::now();
+        p.watch.next = t;
+        assert!(!p.watch(t));
+        assert!(!p.watch(t + WATCH + WATCH), "no notice, no read");
+        assert!(p.watch.look.is_none(), "the devices are not looked at on a timer");
+        assert_eq!(reads.load(Ordering::Acquire), 1, "the lists were read once, when the window opened");
+        assert_eq!(stamps.load(Ordering::Acquire), 1, "the devices were listed once, with those lists");
+        *heard.lock().unwrap() = Some(2);
+        assert!(p.watch(t), "a camera was plugged in or out");
+        assert!(!finish(&mut p), "the lists are read again and nothing is sent");
+        assert_eq!(reads.load(Ordering::Acquire), 2);
+        assert_eq!(p.settings.str("format"), Some("hd"), "the values are kept");
+        assert!(!p.watch(t + WATCH + WATCH));
+        assert_eq!(reads.load(Ordering::Acquire), 2, "the same generation reads nothing");
+        assert_eq!(stamps.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn a_device_reported_while_the_lists_are_read_reads_them_again() {
+        let (heard, generation) = notices(Some(1));
+        let (open_gate, reader) = held();
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), reader, Arc::new(|| None), generation);
+        // Reported after the lists were asked for and before the window's first frame.
+        *heard.lock().unwrap() = Some(2);
+        assert!(p.watch(Instant::now()));
+        assert_eq!(p.reading.as_ref().map(|r| r.again), Some(true), "read again once the first read ends");
+        open_gate.send(()).unwrap();
+        open_gate.send(()).unwrap();
+        assert!(!finish(&mut p));
+        assert_eq!(p.watch.heard, Some(2));
+        assert!(!p.watch(Instant::now()), "the lists shown are for the newest devices");
+    }
+
+    #[test]
+    fn the_devices_are_looked_at_on_a_timer_once_the_notices_stop() {
+        let (heard, generation) = notices(Some(1));
+        let devices = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let theirs = devices.clone();
+        let stamper: Stamper = Arc::new(move || Some(theirs.load(Ordering::Acquire)));
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), Arc::new(camera), stamper, generation);
+        finish(&mut p);
+        let t = Instant::now();
+        p.watch.next = t;
+        assert!(!p.watch(t));
+        assert!(p.watch.look.is_none(), "no look while the notices arrive");
+        *heard.lock().unwrap() = None;
+        devices.store(2, Ordering::Release);
+        assert!(!p.watch(t));
+        looked(&p);
+        assert!(p.watch(t), "a camera plugged in after the notices stopped is found by a look");
+        assert!(!finish(&mut p));
+        assert_eq!(p.watch.heard, None);
     }
 
     /// A reader for [`camera`] that waits until the test sends on the returned channel.
