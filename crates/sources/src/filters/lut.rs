@@ -809,6 +809,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A table reader that panics fails that read only: the poll reports the file, the filter is
+    /// no longer busy, and a later file is read, by the same thread when it waits behind the read
+    /// that panicked or by a new one once the thread has ended.
+    #[test]
+    fn the_filter_reports_a_read_that_panics_and_reads_a_later_file() {
+        use std::cell::RefCell;
+        use std::sync::{Mutex, mpsc};
+        thread_local! {
+            /// Dropped when the loader thread ends.
+            static ON_EXIT: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (good, other, bad) = (path("good.cube"), path("other.cube"), path("bad.cube"));
+        std::fs::write(&good, identity_cube(2)).unwrap();
+        std::fs::write(&other, identity_cube(3)).unwrap();
+        std::fs::write(&bad, identity_cube(4)).unwrap();
+        let (exit_tx, exited) = mpsc::channel::<()>();
+        let exit_tx = Mutex::new(Some(exit_tx));
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let bad_name = bad.clone();
+        let read: ReadFile<Table> = Arc::new(move |file: &str| {
+            if file != bad_name {
+                return load_table(file);
+            }
+            if let Some(tx) = exit_tx.lock().unwrap().take() {
+                ON_EXIT.with(|s| *s.borrow_mut() = Some(tx));
+            }
+            let _ = started_tx.lock().unwrap().send(());
+            let _ = gate.lock().unwrap().recv();
+            panic!("the table reader of {file} panics");
+        });
+        let with = |file: &str| Settings::new().with("file", file);
+
+        let mut f = LutInstance::new(&with(&bad), read).unwrap();
+        started.recv().unwrap();
+        go.send(()).unwrap();
+        // The receiver hears the loader thread end once the thread-local sender is dropped.
+        assert!(exited.recv().is_err());
+        let e = f.poll().err().map(|e| e.to_string());
+        assert!(e.as_deref().is_some_and(|e| e.starts_with(&bad)), "the read that panicked is reported: {e:?}");
+        assert!(!f.busy(), "the filter is no longer busy");
+        assert!(f.video_effect().is_none());
+        f.update(&with(&good)).unwrap();
+        assert!(matches!(f.settle(), Ok(true)), "a later file is read");
+        assert_eq!(f.file, good);
+        let drawn = f.video_effect();
+        assert_eq!(drawn.as_ref().map(|e| e.params[0]), Some(2.0));
+
+        // A file chosen while a read panics is read next by the same thread, and the filter draws
+        // its table meanwhile.
+        f.update(&with(&bad)).unwrap();
+        started.recv().unwrap();
+        f.update(&with(&other)).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(f.video_effect(), drawn, "the table stays while the files are read");
+        assert!(matches!(f.settle(), Ok(true)), "the file chosen while the read panicked is read");
+        assert_eq!(f.file, other);
+        assert_eq!(f.video_effect().map(|e| e.params[0]), Some(3.0));
+        assert!(!f.busy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A table reader that sends each file it starts on to the first receiver and then waits for a
     /// word, or for the sender to be dropped, before it reads the file.
     fn gated() -> (ReadFile<Table>, std::sync::mpsc::Receiver<String>, std::sync::mpsc::Sender<()>) {

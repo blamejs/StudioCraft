@@ -1076,7 +1076,7 @@ impl<T> LoaderShared<T> {
                 // A reader that panics fails this read only: the filter hears the file could not
                 // be read, and the thread goes on with the next request.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(&file)))
-                    .unwrap_or_else(|_| Err(PluginError::Failed(format!("{file} could not be read: internal error in the picture reader"))));
+                    .unwrap_or_else(|_| Err(PluginError::Failed(format!("{file} could not be read: the reader stopped on an internal error"))));
                 self.results.force_push((id, result));
                 #[cfg(test)]
                 {
