@@ -31,6 +31,10 @@
 //! old one's audio to the new one's. The source's other filters keep running with their state,
 //! and the old instance goes back to the sending thread to be freed.
 //!
+//! Whether an input is heard in the program also changes on its own ([`MixerCmd::Active`]): the
+//! input fades in or out over the scene-change fade, and its filters keep running with the audio
+//! they hold.
+//!
 //! The clipped mix also feeds a loudness meter (ITU-R BS.1770-4, EBU R 128), whose readings are
 //! published after every block in [`Loudness`].
 //!
@@ -139,7 +143,7 @@ impl TapSet {
 
 /// Messages to the mixer thread.
 pub enum MixerCmd {
-    /// Replace the inputs (sources, filters or the program scene changed).
+    /// Replace the inputs (the sources or their filters changed).
     Inputs(Vec<MixInput>),
     /// A fader or mute button moved.
     Gain {
@@ -177,6 +181,13 @@ pub enum MixerCmd {
         source: SourceId,
         balance: f32,
         mono: bool,
+    },
+    /// Whether a source is heard in the program changed: the program scene switched, or the
+    /// source joined or left the global audio. The input fades in or out over the scene-change
+    /// fade, and its filters keep running with the audio they hold.
+    Active {
+        source: SourceId,
+        active: bool,
     },
     /// Where the monitoring mix goes, or `None` to stop making it.
     MonitorOutput(Option<Arc<Fifo<PooledBlock>>>),
@@ -382,10 +393,10 @@ pub struct Mixer {
     /// mono change is stored straight into the inputs' words, which the mixer reads every block,
     /// so no queue can drop it. Only the sending thread uses the list itself.
     channels: Mutex<Vec<(SourceId, Arc<AtomicU64>)>>,
-    /// Input lists, sync offsets, monitoring modes, mix tracks and filter replacements: the
-    /// commands an input list also carries. A full queue drops the oldest, and the sender follows
-    /// a drop ([`Mixer::control_dropped`]) with a whole input list. None is dropped for a burst of
-    /// fader moves or balance changes.
+    /// Input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
+    /// replacements: the commands an input list also carries. A full queue drops the oldest, and
+    /// the sender follows a drop ([`Mixer::control_dropped`]) with a whole input list. None is
+    /// dropped for a burst of fader moves or balance changes.
     control: Arc<CmdQueue>,
     /// Outputs added and removed, and where the monitoring mix goes. These are few, and a burst
     /// of input commands, fader moves or balance changes cannot drop one.
@@ -509,9 +520,9 @@ impl Mixer {
         }
     }
 
-    /// How many input lists, sync offsets, monitoring modes, mix tracks and filter replacements a
-    /// full queue has dropped since the mixer started. A dropped command never reaches the mixer;
-    /// a whole input list carries what it carried.
+    /// How many input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
+    /// replacements a full queue has dropped since the mixer started. A dropped command never
+    /// reaches the mixer; a whole input list carries what it carried.
     pub fn control_dropped(&self) -> u64 {
         self.control.dropped()
     }
@@ -810,6 +821,11 @@ impl MixState {
             MixerCmd::Channels { source, balance, mono } => {
                 for i in self.inputs.iter_mut().filter(|i| i.cfg.source == source) {
                     i.channels.store(pack_channels(balance, mono), Ordering::Relaxed);
+                }
+            }
+            MixerCmd::Active { source, active } => {
+                for i in self.inputs.iter_mut().filter(|i| i.cfg.source == source) {
+                    i.cfg.active = active;
                 }
             }
             MixerCmd::AddOutput { id, queue } => {
@@ -1764,6 +1780,44 @@ mod tests {
         m.tick(Tick(1));
         let tail = mixed(&out);
         assert!(tail.iter().all(|s| (s - 0.3).abs() < 1e-6), "the echo's tail plays: {:?}", tail.first());
+    }
+
+    /// A source that leaves the program and comes back fades out and in with its filters still
+    /// running: the tail an echo holds plays on into the fade, where a new input list would have
+    /// started the echo silent.
+    #[test]
+    fn a_source_leaving_the_program_fades_out_and_keeps_the_tails_of_its_filters() {
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        m.apply(MixerCmd::FadeMs(100));
+        let a = Arc::new(AudioOut::default());
+        let (mut ia, _) = input(1, &a, 1.0, true);
+        ia.filters.push(Box::new(Echo(vec![0.0; BLOCK_SAMPLES])));
+        m.apply(MixerCmd::Inputs(vec![ia]));
+        let out = Arc::new(Fifo::new(64));
+        m.apply(MixerCmd::AddOutput { id: 1, queue: Arc::clone(&out) });
+        feed(&a, 0.6);
+        m.tick(Tick(0));
+        assert!(mixed(&out).iter().all(|s| *s == 0.0), "the echo holds the first block");
+        m.apply(MixerCmd::Active { source: SourceId(1), active: false });
+        m.apply(MixerCmd::Active { source: SourceId(2), active: true });
+        feed(&a, 0.0);
+        m.tick(Tick(1));
+        let tail = mixed(&out);
+        let first = tail.first().copied().unwrap_or_default();
+        assert!(first > 0.0 && first < 0.6, "the echo's tail plays, fading: {first}");
+        assert!(tail.iter().all(|s| *s == first), "one fade step per block");
+        let last = |out: &Fifo<PooledBlock>| std::iter::from_fn(|| out.pop()).last().map(|b| b.samples.to_vec()).unwrap_or_default();
+        for i in 2..8 {
+            feed(&a, 0.6);
+            m.tick(Tick(i));
+        }
+        assert!(last(&out).iter().all(|s| *s == 0.0), "faded out");
+        m.apply(MixerCmd::Active { source: SourceId(1), active: true });
+        for i in 8..16 {
+            feed(&a, 0.6);
+            m.tick(Tick(i));
+        }
+        assert!(last(&out).iter().all(|s| (s - 0.6).abs() < 1e-6), "faded back in");
     }
 
     #[test]
