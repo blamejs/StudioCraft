@@ -1,5 +1,6 @@
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, VideoFrame};
 use studiocraft_platform::ffmpeg;
-use studiocraft_plugin::VideoFormat;
+use studiocraft_plugin::{DestinationStatus, VideoFormat};
 
 use super::*;
 
@@ -426,30 +427,85 @@ fn stream_job(keyframe_s: u32) -> OutputJob {
     j
 }
 
+/// Starts `program` as an RTMP server that receives the stream `secret` of the application `live`
+/// and writes it to `received`. Returns the server with the connection it accepted. The server
+/// listens on a loopback port from 20000 to 29999, below the range the system gives a listener
+/// bound to port 0, so another test's server never takes it. A port that another program holds,
+/// or that the server could not listen on, is passed over for the next one.
+fn rtmp_receiver(program: &Path, received: &Path) -> (Child, TcpStream) {
+    let first = std::process::id() % 10_000;
+    for n in 0..100 {
+        let port = 20_000 + u16::try_from((first + n) % 10_000).unwrap();
+        if TcpListener::bind(("127.0.0.1", port)).is_err() {
+            continue;
+        }
+        let mut server = ffmpeg::command(program)
+            .args(["-hide_banner", "-v", "error", "-y", "-listen", "1", "-i"])
+            .arg(format!("rtmp://127.0.0.1:{port}/live/secret"))
+            .args(["-c", "copy", "-f", "flv"])
+            .arg(received)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // The server accepts one connection, and this is the one the stream is passed through.
+        // Until it listens, a connection is refused; a server that ends has not listened there.
+        loop {
+            if let Ok(c) = TcpStream::connect(("127.0.0.1", port)) {
+                return (server, c);
+            }
+            if server.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    panic!("ffmpeg listened on none of the 100 ports tried");
+}
+
+/// Passes bytes both ways between the next connection `listener` accepts and `upstream`. When one
+/// end stops sending, the relay closes the sending half of its connection to the other end.
+fn relay(listener: TcpListener, upstream: TcpStream) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let (down, _) = listener.accept().unwrap();
+        let back = {
+            let (mut from, mut to) = (upstream.try_clone().unwrap(), down.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Write);
+            })
+        };
+        let _ = std::io::copy(&mut &down, &mut &upstream);
+        let _ = upstream.shutdown(Shutdown::Write);
+        back.join().unwrap();
+    })
+}
+
 /// An independent receiver: the ffmpeg program reads the stream and writes it to an FLV file.
 #[test]
 fn streams_over_rtmp_to_a_local_server() {
     let Ok(program) = ffmpeg::locate("") else { return };
     let dir = temp_dir("stream");
     let received = dir.join("received.flv");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let url = format!("rtmp://127.0.0.1:{port}/live");
-    let mut server = ffmpeg::command(&program)
-        .args(["-hide_banner", "-v", "error", "-y", "-listen", "1", "-i"])
-        .arg(format!("{url}/secret"))
-        .args(["-c", "copy", "-f", "flv"])
-        .arg(&received)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
+    let (mut server, upstream) = rtmp_receiver(&program, &received);
+    // The stream connects to the test's own listener, which passes it on to ffmpeg.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("rtmp://{}/live", listener.local_addr().unwrap());
+    let relay = relay(listener, upstream);
     let mut job = stream_job(1);
     let phrases = Arc::new(Fifo::new(8));
     job.captions = Some(Arc::clone(&phrases));
     let mut out = Stream.start(&Settings::new().with("server", url.as_str()).with("key", "secret"), job).unwrap();
     assert_eq!(out.target(), url, "the key is not shown");
+    // A destination sends from the next keyframe after it goes live, so the frames wait for that.
+    loop {
+        match out.destinations().first().map(|d| d.status.clone()) {
+            Some(DestinationStatus::Live) => break,
+            Some(DestinationStatus::Connecting) => std::thread::sleep(Duration::from_millis(10)),
+            other => panic!("the stream did not go live: {other:?}"),
+        }
+    }
     // The second phrase wraps to a new line, so the first line is complete.
     phrases.push("checked by another decoder".to_string());
     phrases.push("second line".to_string());
@@ -460,6 +516,7 @@ fn streams_over_rtmp_to_a_local_server() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = server.kill();
+    relay.join().unwrap();
     let (frames, has_audio) = probe(&program, &received);
     // ffmpeg reads the closed captions out of the H.264 stream it received.
     let srt = ffmpeg::command(&program)
