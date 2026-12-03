@@ -1,9 +1,135 @@
-//! Still pictures of the canvas as PNG files, for render previews.
+//! Still pictures of the canvas: asking the compositor for one, and PNG files of them for render
+//! previews.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
+use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
 
 use crate::{Capture, StudioError};
+
+/// Where the compositor's answer to one still capture request arrives.
+pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+
+/// The answers to still captures whose callers stopped waiting before the answer arrived, and
+/// which caller's turn it is to ask the compositor.
+#[derive(Default)]
+pub(crate) struct GivenUp {
+    state: Mutex<Turns>,
+    /// Signaled when a caller's turn ends.
+    turn_ended: Condvar,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// Set while a caller waits for the given-up answers or for its own.
+    taken: bool,
+    /// Callers waiting for their turn.
+    #[cfg(test)]
+    waiting: usize,
+    answers: Vec<Answer>,
+}
+
+impl GivenUp {
+    fn lock(&self) -> MutexGuard<'_, Turns> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many given-up answers are kept while no caller has taken them.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lock().answers.len()
+    }
+
+    /// How many callers wait for another caller's turn to end.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().waiting
+    }
+}
+
+/// Ends the turn of the caller that holds it when dropped, and wakes the callers waiting for it.
+struct Turn<'a>(&'a GivenUp);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.lock().taken = false;
+        self.0.turn_ended.notify_all();
+    }
+}
+
+/// Wait until no other caller holds the turn and take it, or return `None` when `deadline`
+/// passes first. `None` for `deadline` waits as long as it takes.
+fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>, Vec<Answer>)> {
+    let mut turns = given_up.lock();
+    while turns.taken {
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            turns.waiting += 1;
+        }
+        turns = match left {
+            Some(left) => given_up.turn_ended.wait_timeout(turns, left).map_or_else(|e| e.into_inner().0, |(turns, _)| turns),
+            None => given_up.turn_ended.wait(turns).unwrap_or_else(|e| e.into_inner()),
+        };
+        #[cfg(test)]
+        {
+            turns.waiting -= 1;
+        }
+    }
+    turns.taken = true;
+    let answers = std::mem::take(&mut turns.answers);
+    Some((Turn(given_up), answers))
+}
+
+/// Ask the compositor for a still picture of `view` after its next frame, and wait at most
+/// `timeout` for it.
+///
+/// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
+/// thread takes it, so its answer is kept in `given_up`. The next call first waits for those
+/// answers, which arrive once the frame thread has read the pictures back, and drops them. Only
+/// then does it ask again, so a caller that tries again after a timeout gets a picture drawn
+/// after its new request instead of [`StudioError::CaptureBusy`]. Answers that have not arrived
+/// when `timeout` ends stay in `given_up`.
+///
+/// Callers take turns: while one waits for the given-up answers or for its own, another waits
+/// within its own `timeout` for that turn to end before it asks.
+pub(crate) fn ask(shared: &RenderShared, given_up: &GivenUp, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+    // A wait too long to add to the current time has no end.
+    let deadline = Instant::now().checked_add(timeout);
+    let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+    let Some((_turn, mut earlier)) = take_turn(given_up, deadline) else {
+        return Err(StudioError::CaptureTimeout(timeout));
+    };
+    // The lock is not held while waiting; the turn keeps other callers from asking meanwhile.
+    while let Some(answer) = earlier.first() {
+        if let Err(RecvTimeoutError::Timeout) = answer.recv_timeout(left()) {
+            given_up.lock().answers.append(&mut earlier);
+            return Err(StudioError::CaptureTimeout(timeout));
+        }
+        // Answered, or dropped unanswered because the frame thread stopped after taking it.
+        earlier.remove(0);
+    }
+    let (reply, answer) = sync_channel(1);
+    if shared.captures.push(CaptureRequest { view, reply }).is_err() {
+        return Err(StudioError::CaptureBusy);
+    }
+    match answer.recv_timeout(left()) {
+        Ok(Ok(capture)) => Ok(capture),
+        Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
+        Err(RecvTimeoutError::Timeout) => {
+            given_up.lock().answers.push(answer);
+            Err(StudioError::CaptureTimeout(timeout))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
+    }
+}
 
 /// Largest side of an encoded picture.
 pub const MAX_PNG_SIDE: u32 = 4096;

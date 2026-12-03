@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -1206,6 +1207,209 @@ fn capturing_needs_the_graphics_device() {
     let s = headless();
     assert_eq!(s.capture(View::Program, Duration::from_millis(10)), Err(StudioError::NoGpu));
     assert_eq!(s.capture(View::Preview, Duration::from_millis(10)), Err(StudioError::NoGpu));
+}
+
+fn still(value: u8) -> Capture {
+    Capture { width: 1, height: 1, rgba: vec![value; 4] }
+}
+
+#[test]
+fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
+        assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    }
+    assert_eq!(shared.captures.len(), 1, "the tries wait for the first request instead of adding more");
+    let asked_again = AtomicBool::new(false);
+    let got = std::thread::scope(|scope| {
+        let frame_thread = scope.spawn(|| {
+            let first = shared.captures.pop().unwrap();
+            first.reply.send(Ok(still(1))).unwrap();
+            // The waiting call asks again once the first answer has arrived, or returns.
+            while !asked_again.load(Ordering::Acquire) {
+                if let Some(second) = shared.captures.pop() {
+                    second.reply.send(Ok(still(2))).unwrap();
+                    return;
+                }
+                std::thread::yield_now();
+            }
+        });
+        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
+        asked_again.store(true, Ordering::Release);
+        frame_thread.join().unwrap();
+        got
+    });
+    assert_eq!(got, Ok(still(2)), "the picture comes from a request made after the earlier one was answered");
+    assert_eq!(given_up.len(), 0);
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
+fn a_request_given_up_and_dropped_unanswered_frees_its_place() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // A frame thread that stops after taking a request drops it without answering.
+    drop(shared.captures.pop().unwrap());
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let asked = shared.captures.pop().expect("the dropped request no longer holds the next one back");
+    assert_eq!(asked.view, View::Preview);
+    assert_eq!(given_up.len(), 1, "only the new request waits for its answer");
+    asked.reply.send(Ok(still(3))).unwrap();
+    // A later call drops the late answer and asks again.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.len(), 1);
+}
+
+#[test]
+fn captures_asked_at_once_wait_their_turn_while_one_waits_for_a_given_up_answer() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let finished = AtomicUsize::new(0);
+    let (answered, got) = std::thread::scope(|scope| {
+        let ask = || {
+            let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
+            finished.fetch_add(1, Ordering::AcqRel);
+            got
+        };
+        let first = scope.spawn(ask);
+        // The first caller has taken the given-up answer and waits for it.
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        let others = [scope.spawn(ask), scope.spawn(ask)];
+        // Both wait for the first caller's turn to end, or one has already returned.
+        while given_up.waiting() < 2 && finished.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        let mut answered = 0;
+        while finished.load(Ordering::Acquire) < 3 {
+            if let Some(request) = shared.captures.pop() {
+                answered += 1;
+                request.reply.send(Ok(still(answered))).unwrap();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        let mut got = vec![first.join().unwrap()];
+        got.extend(others.map(|t| t.join().unwrap()));
+        (answered, got)
+    });
+    assert!(got.iter().all(Result::is_ok), "every caller gets a picture: {got:?}");
+    assert_eq!(got[0], Ok(still(2)), "the first caller's picture comes from a request made after the given-up one");
+    assert_eq!(answered, 4, "the given-up request and one request for each caller");
+    assert_eq!(given_up.len(), 0);
+    assert_eq!(given_up.waiting(), 0);
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
+fn a_capture_waiting_its_turn_returns_when_its_time_runs_out() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let (waited, queued, first) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        // Nothing takes the given-up request, as when the frame thread has stopped.
+        let waited = capture::ask(&shared, &given_up, View::Program, Duration::ZERO);
+        let queued = shared.captures.len();
+        // A frame thread that stops after taking requests drops them unanswered.
+        while !first.is_finished() {
+            match shared.captures.pop() {
+                Some(request) => drop(request),
+                None => std::thread::yield_now(),
+            }
+        }
+        (waited, queued, first.join().unwrap())
+    });
+    assert_eq!(waited, Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(queued, 1, "a caller waiting its turn adds no request");
+    assert_eq!(first, Err(StudioError::Gpu("the compositor stopped".into())));
+    assert_eq!(given_up.waiting(), 0);
+    assert!(shared.captures.is_empty());
+    // The turn ended with the error, so the next caller asks at once.
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.len(), 1);
+}
+
+#[test]
+fn a_capture_with_time_left_waits_for_the_turn_and_then_asks() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // A finite wait that the test never lets run out.
+    let time_left = Duration::from_secs(24 * 60 * 60);
+    let (queued, answered, first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        // The first caller has taken the given-up answer and waits for it.
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        let second = scope.spawn(|| capture::ask(&shared, &given_up, View::Preview, time_left));
+        // The second caller waits for the turn, or has asked or returned without waiting.
+        while given_up.waiting() == 0 && shared.captures.len() < 2 && !second.is_finished() {
+            std::thread::yield_now();
+        }
+        let queued = shared.captures.len();
+        let mut answered = 0;
+        while !(first.is_finished() && second.is_finished()) {
+            if let Some(request) = shared.captures.pop() {
+                answered += 1;
+                request.reply.send(Ok(still(answered))).unwrap();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        (queued, answered, first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(queued, 1, "a caller waiting its turn adds no request");
+    assert_eq!(first, Ok(still(2)), "the first caller's picture comes from a request made after the given-up one");
+    assert_eq!(second, Ok(still(3)), "the second caller asks once the first caller's turn ends");
+    assert_eq!(answered, 3, "the given-up request and one request for each caller");
+    assert_eq!(given_up.len(), 0);
+    assert_eq!(given_up.waiting(), 0);
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
+fn a_capture_waiting_for_a_turn_that_does_not_end_returns_when_its_time_runs_out() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let time_left = Duration::from_millis(10);
+    let (waited, queued, kept, waiting, first) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        // Nothing answers the given-up request, so the first caller keeps the turn.
+        let waited = capture::ask(&shared, &given_up, View::Preview, time_left);
+        let (queued, kept, waiting) = (shared.captures.len(), given_up.len(), given_up.waiting());
+        // A frame thread that stops after taking requests drops them unanswered.
+        while !first.is_finished() {
+            match shared.captures.pop() {
+                Some(request) => drop(request),
+                None => std::thread::yield_now(),
+            }
+        }
+        (waited, queued, kept, waiting, first.join().unwrap())
+    });
+    assert_eq!(waited, Err(StudioError::CaptureTimeout(time_left)));
+    assert_eq!(queued, 1, "a caller whose time runs out while it waits for the turn adds no request");
+    assert_eq!(kept, 0, "it leaves no answer for a later caller to wait for");
+    assert_eq!(waiting, 0, "it no longer counts as waiting once it returns");
+    assert_eq!(first, Err(StudioError::Gpu("the compositor stopped".into())));
+    assert!(shared.captures.is_empty());
 }
 
 #[test]
