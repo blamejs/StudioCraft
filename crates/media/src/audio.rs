@@ -50,6 +50,9 @@ pub fn block_pool() -> Arc<AudioPool> {
 /// parts per million.
 pub const MAX_RATIO_OFFSET: f64 = 0.001;
 
+/// The most frames [`Reblocker::adjust`] drops or inserts in one block: 2 ms at 48 kHz.
+pub const MAX_ADJUST_FRAMES: usize = 96;
+
 /// Turns device chunks of any size, channel count and rate into 48 kHz stereo blocks.
 ///
 /// Rate conversion is linear interpolation: enough for speech and monitoring, below what a
@@ -66,7 +69,14 @@ pub struct Reblocker {
     prev: [f32; 2],
     cur: [f32; 2],
     have_cur: bool,
+    /// The block being filled. Its capacity holds a block and [`MAX_ADJUST_FRAMES`] more frames.
     block: Vec<f32>,
+    /// Frames to drop (below 0) or insert (above 0) in the next block that completes.
+    adjust: i32,
+    /// Frames dropped (below 0) or inserted (above 0) since [`Reblocker::take_adjusted`].
+    adjusted: i32,
+    /// The block being filled already had a run dropped from it.
+    shortened: bool,
 }
 
 impl Reblocker {
@@ -84,7 +94,10 @@ impl Reblocker {
             prev: [0.0; 2],
             cur: [0.0; 2],
             have_cur: false,
-            block: Vec::with_capacity(BLOCK_SAMPLES),
+            block: Vec::with_capacity(BLOCK_SAMPLES + MAX_ADJUST_FRAMES * CHANNELS),
+            adjust: 0,
+            adjusted: 0,
+            shortened: false,
         }
     }
 
@@ -111,6 +124,21 @@ impl Reblocker {
         self.block.len() / CHANNELS
     }
 
+    /// Drop `frames` frames (below 0) or insert them (above 0) in the next block that completes,
+    /// at its quietest point. A block that already lost a run while it was being filled keeps the
+    /// request for the block after it, so no block has more than one run. The amount is kept
+    /// within ± [`MAX_ADJUST_FRAMES`], and a later call replaces a request that has not run yet; 0
+    /// cancels it.
+    pub fn adjust(&mut self, frames: i32) {
+        let max = MAX_ADJUST_FRAMES as i32;
+        self.adjust = frames.clamp(-max, max);
+    }
+
+    /// Frames dropped (below 0) or inserted (above 0) since the last call.
+    pub fn take_adjusted(&mut self) -> i32 {
+        std::mem::take(&mut self.adjusted)
+    }
+
     /// Feed interleaved device samples; `emit` gets each completed block (a slice of
     /// [`BLOCK_SAMPLES`] samples).
     pub fn push(&mut self, input: &[f32], mut emit: impl FnMut(&[f32])) {
@@ -133,13 +161,75 @@ impl Reblocker {
                 self.block.push(self.prev[0] + (self.cur[0] - self.prev[0]) * t);
                 self.block.push(self.prev[1] + (self.cur[1] - self.prev[1]) * t);
                 if self.block.len() >= BLOCK_SAMPLES {
-                    emit(&self.block);
-                    self.block.clear();
+                    self.run_adjust();
+                    // A drop leaves the block short, to be filled by the frames that follow; an
+                    // insert leaves frames over for the next block.
+                    if let Some(full) = self.block.get(..BLOCK_SAMPLES) {
+                        emit(full);
+                        self.shortened = false;
+                        let rest = self.block.len() - BLOCK_SAMPLES;
+                        self.block.copy_within(BLOCK_SAMPLES.., 0);
+                        self.block.truncate(rest);
+                    }
                 }
                 self.phase += self.step;
             }
             self.phase -= 1.0;
         }
+    }
+
+    /// Carry out the request [`Reblocker::adjust`] left on the full block. The quietest stretch of
+    /// the run's length and two frames more is found in one pass over the block. A drop takes out
+    /// the run between that stretch's first and last frames, which then meet. An insert puts the
+    /// run in the middle of the stretch, as a straight line between the frames on either side.
+    /// The block's capacity holds the inserted frames, so nothing is allocated.
+    fn run_adjust(&mut self) {
+        if self.shortened {
+            return;
+        }
+        let want = std::mem::take(&mut self.adjust);
+        let run = want.unsigned_abs() as usize;
+        let frames = self.block.len() / CHANNELS;
+        let span = run + 2;
+        if run == 0 || frames < span {
+            return;
+        }
+        let energy = |b: &[f32], f: usize| -> f64 {
+            let l = f64::from(b.get(f * CHANNELS).copied().unwrap_or(0.0));
+            let r = f64::from(b.get(f * CHANNELS + 1).copied().unwrap_or(0.0));
+            l * l + r * r
+        };
+        let mut sum: f64 = (0..span).map(|f| energy(&self.block, f)).sum();
+        let (mut best, mut best_sum) = (0, sum);
+        for start in 1..=frames - span {
+            sum += energy(&self.block, start + span - 1) - energy(&self.block, start - 1);
+            if sum < best_sum {
+                (best, best_sum) = (start, sum);
+            }
+        }
+        let len = self.block.len();
+        if want < 0 {
+            let from = (best + 1) * CHANNELS;
+            self.block.copy_within(from + run * CHANNELS.., from);
+            self.block.truncate(len - run * CHANNELS);
+            self.shortened = true;
+        } else {
+            // The run goes in after the frame `at - 1` and before the frame now at `at`.
+            let at = best + span / 2;
+            self.block.resize(len + run * CHANNELS, 0.0);
+            self.block.copy_within(at * CHANNELS..len, (at + run) * CHANNELS);
+            for c in 0..CHANNELS {
+                let a = self.block.get((at - 1) * CHANNELS + c).copied().unwrap_or(0.0);
+                let b = self.block.get((at + run) * CHANNELS + c).copied().unwrap_or(0.0);
+                for i in 0..run {
+                    let t = (i + 1) as f32 / (run + 1) as f32;
+                    if let Some(s) = self.block.get_mut((at + i) * CHANNELS + c) {
+                        *s = a + (b - a) * t;
+                    }
+                }
+            }
+        }
+        self.adjusted += want;
     }
 }
 
@@ -220,6 +310,112 @@ mod tests {
         assert_eq!(r.ratio(), 1.0);
         // Ten seconds at the upper limit make 0.1% more than at the stated rate.
         assert!(frames_made(2.0, 10).abs_diff(480_480) <= 2, "{}", frames_made(2.0, 10));
+    }
+
+    /// Two blocks and one frame of stereo input at 48 kHz, loud (±0.8, the sign changing every
+    /// frame) except for silent frames 500 to 699.
+    fn loud_with_a_quiet_stretch() -> Vec<f32> {
+        (0..=BLOCK_FRAMES * 2)
+            .flat_map(|f| {
+                let loud = if f % 2 == 0 { 0.8 } else { -0.8 };
+                let s = if (500..700).contains(&f) { 0.0 } else { loud };
+                [s, s]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dropped_run_comes_out_of_the_quietest_stretch() {
+        let input = loud_with_a_quiet_stretch();
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(-(MAX_ADJUST_FRAMES as i32));
+        let out = blocks(&mut r, &input);
+        assert_eq!(r.take_adjusted(), -(MAX_ADJUST_FRAMES as i32));
+        assert_eq!(r.take_adjusted(), 0, "taking the count clears it");
+        // The quietest stretch of 98 frames starts at frame 500: frames 501 to 596 go, and 500
+        // meets 597.
+        let kept: Vec<f32> = input[..501 * 2].iter().chain(&input[597 * 2..]).copied().collect();
+        assert_eq!(out.len(), 1, "the block that lost the run waits for more frames");
+        assert_eq!(out[0], kept[..BLOCK_SAMPLES]);
+        assert_eq!(r.pending_frames(), BLOCK_FRAMES * 2 - MAX_ADJUST_FRAMES - BLOCK_FRAMES);
+    }
+
+    #[test]
+    fn a_block_that_lost_a_run_keeps_the_next_request_for_the_block_after_it() {
+        let input = loud_with_a_quiet_stretch();
+        let max = MAX_ADJUST_FRAMES as i32;
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(-max);
+        // The first input frame only starts the interpolation, so a block and one frame fill it.
+        let (first, rest) = input.split_at((BLOCK_FRAMES + 1) * 2);
+        assert!(blocks(&mut r, first).is_empty(), "the block that lost the run waits for more frames");
+        assert_eq!(r.take_adjusted(), -max);
+        // A second request while that block is still short does not take a run out of it too.
+        r.adjust(-max);
+        let out = blocks(&mut r, rest);
+        let kept: Vec<f32> = input[..501 * 2].iter().chain(&input[597 * 2..]).copied().collect();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], kept[..BLOCK_SAMPLES]);
+        assert_eq!(r.take_adjusted(), 0, "one run in that block");
+        // The request runs in the next block.
+        let _ = blocks(&mut r, &input);
+        assert_eq!(r.take_adjusted(), -max);
+    }
+
+    #[test]
+    fn an_inserted_run_goes_into_the_quietest_stretch_and_the_frames_it_pushes_out_start_the_next_block() {
+        let input = loud_with_a_quiet_stretch();
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(MAX_ADJUST_FRAMES as i32);
+        let out = blocks(&mut r, &input);
+        assert_eq!(r.take_adjusted(), MAX_ADJUST_FRAMES as i32);
+        // The run goes in the middle of the quietest stretch (frames 500 to 597), between frames
+        // 548 and 549, both silent, so it is silent too.
+        let silent = vec![0.0f32; MAX_ADJUST_FRAMES * 2];
+        let longer: Vec<f32> = input[..549 * 2].iter().chain(&silent).chain(&input[549 * 2..]).copied().collect();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], longer[..BLOCK_SAMPLES]);
+        assert_eq!(out[1], longer[BLOCK_SAMPLES..BLOCK_SAMPLES * 2], "the next block starts with the frames the run pushed out");
+    }
+
+    #[test]
+    fn an_inserted_run_is_a_straight_line_between_its_neighbors() {
+        // A ramp is quietest at its start; the run there joins the frames on either side.
+        let input: Vec<f32> = (0..=BLOCK_FRAMES).flat_map(|f| [f as f32 / 4096.0, -(f as f32) / 4096.0]).collect();
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(3);
+        let out = blocks(&mut r, &input);
+        // The quietest 5 frames are 0 to 4; the run goes between frames 1 and 2.
+        let step = 1.0 / 4096.0 / 4.0;
+        let expected = [0.0, 1.0 / 4096.0, 1.0 / 4096.0 + step, 1.0 / 4096.0 + 2.0 * step, 1.0 / 4096.0 + 3.0 * step, 2.0 / 4096.0];
+        for (f, want) in expected.iter().enumerate() {
+            assert!((out[0][f * 2] - want).abs() < 1e-7, "frame {f}: {} not {want}", out[0][f * 2]);
+            assert!((out[0][f * 2 + 1] + want).abs() < 1e-7, "frame {f}, right");
+        }
+    }
+
+    #[test]
+    fn an_adjustment_is_kept_within_its_limit_and_zero_cancels_it() {
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(10_000);
+        let _ = blocks(&mut r, &loud_with_a_quiet_stretch());
+        assert_eq!(r.take_adjusted(), MAX_ADJUST_FRAMES as i32);
+        r.adjust(-5);
+        r.adjust(0);
+        let _ = blocks(&mut r, &loud_with_a_quiet_stretch());
+        assert_eq!(r.take_adjusted(), 0);
+    }
+
+    #[test]
+    fn adjusting_every_block_keeps_the_same_buffer() {
+        let mut r = Reblocker::new(48_000, 2);
+        let (capacity, at) = (r.block.capacity(), r.block.as_ptr());
+        let input = loud_with_a_quiet_stretch();
+        for i in 0..200 {
+            r.adjust(if i % 2 == 0 { MAX_ADJUST_FRAMES as i32 } else { -(MAX_ADJUST_FRAMES as i32) });
+            r.push(&input, |b| assert_eq!(b.len(), BLOCK_SAMPLES));
+            assert_eq!((r.block.capacity(), r.block.as_ptr()), (capacity, at), "after {i} pushes");
+        }
     }
 
     #[test]

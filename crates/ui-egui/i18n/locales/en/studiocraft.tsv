@@ -457,6 +457,8 @@
 	the connection failed	the connection failed
 	the connection was lost	the connection was lost
 	the desktop has no screen-cast portal	the desktop has no screen-cast portal
+	the device runs more than 0.1% fast; short quiet moments of its audio are dropped	the device runs more than 0.1% fast; short quiet moments of its audio are dropped
+	the device runs more than 0.1% slow; short quiet moments of its audio are lengthened	the device runs more than 0.1% slow; short quiet moments of its audio are lengthened
 	the DNS server did not answer for the server's name	the DNS server did not answer for the server's name
 	earlier lookups of server names have not finished	earlier lookups of server names have not finished
 	The interface fonts Inter and JetBrains Mono are under the SIL Open Font License 1.1.	The interface fonts Inter and JetBrains Mono are under the SIL Open Font License 1.1.
