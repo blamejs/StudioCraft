@@ -3009,8 +3009,23 @@ pub(crate) mod tests {
         assert!(name.starts_with("Replay ") && name.ends_with(".mkv"), "{name}");
         assert_ne!(replay_path(&dir).unwrap(), path, "two saves in the same second get two names");
         let mut o = Outputs::default();
-        o.saving.push(Saving { path: path.clone(), handle: std::thread::spawn(|| Ok(())) });
-        o.saving.push(Saving { path: dir.join("b.mkv"), handle: std::thread::spawn(|| Err(PluginError::Failed("no space left".into()))) });
+        let (written, write) = std::sync::mpsc::channel::<()>();
+        let (failed, fail) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let _ = write.recv();
+            Ok(())
+        });
+        o.saving.push(Saving { path: path.clone(), handle });
+        let handle = std::thread::spawn(move || {
+            let _ = fail.recv();
+            Err(PluginError::Failed("no space left".into()))
+        });
+        o.saving.push(Saving { path: dir.join("b.mkv"), handle });
+        // A save that is still being written is not reported.
+        assert!(o.poll().notices.is_empty());
+        assert_eq!(o.saving(), 2);
+        written.send(()).unwrap();
+        failed.send(()).unwrap();
         let notices = o.poll_finished().notices;
         assert_eq!(o.saving(), 0);
         let mut texts: Vec<(String, bool)> = notices.iter().map(|n| (n.text(), n.error)).collect();
