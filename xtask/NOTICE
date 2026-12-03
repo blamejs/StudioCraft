@@ -1,0 +1,7 @@
+xtask
+Licensed under the MIT license or the Apache License, Version 2.0, at your option.
+
+The test linter in `src/test_lint.rs`, its rules and its tests come from VectorCraft's
+`xtask/src/test_lint.rs` (https://github.com/storytold/vectorcraft, commit
+4002b2b66c1471797a9ce18b63d20eca55f8e13a), MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team
+and the VectorCraft contributors.

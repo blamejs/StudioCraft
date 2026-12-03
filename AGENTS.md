@@ -142,9 +142,13 @@ The README, docs and commit messages describe what the app does, in plain Americ
 7. Do not delete, weaken, ignore or skip a test to make a check pass.
 
 `cargo xtask test-lint` fails on a hit of any of its rules in the lines and tests changed since
-the base: the first parent of the checked-out commit in CI, `--base <rev>` or `TEST_LINT_BASE`
-when given, and otherwise the merge base with `origin/main`. Hits on unchanged lines are counted
-but do not fail it. `xtask/src/test_lint.rs` lists the rules and their ids. A
-`// test-lint: allow <rule> <reason>` comment exempts its own line and the line below it; an
-allow without a reason exempts nothing. `cargo xtask test-lint --all` lists every hit in the
-workspace by crate and rule, and does not fail.
+the base. A `never-run` hit on a test that CI does not run but that builds on macOS or Windows is
+listed and does not fail it. The base is `--base <rev>` or `TEST_LINT_BASE` when given, the first
+parent of the checked-out commit in CI, and otherwise the merge base with `upstream/main`, or with
+`origin/main` when there is no `upstream/main`. Hits on unchanged lines are counted but do not
+fail it. `xtask/src/test_lint.rs` lists the rules and their ids. A
+`// test-lint: allow <rule> <reason>` comment exempts its own line and the line below it. For a
+rule about a whole test, such as `no-assertion`, the comment can be on any line from the line
+above the test's first attribute to the `fn` line. An allow without a reason exempts nothing.
+`cargo xtask test-lint --all` lists every hit in the workspace by crate and rule, and the hits do
+not make it fail.

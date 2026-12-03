@@ -29,8 +29,8 @@ commands:
              weak tests in the lines changed since the base: self-compares, reasonless #[ignore],
              sleeps, reads of Rust source, tests no CI target runs, only is_ok/is_some checks,
              unguarded .all(), no assertion, early returns, unset env gates, constant echoes,
-             exact pixels... (xtask/src/test_lint.rs); --all lists every hit by crate and never
-             fails
+             exact pixels... (xtask/src/test_lint.rs); --all lists every hit by crate, and the
+             hits do not make it fail
   wasm       cargo check --target wasm32-unknown-unknown for the crates that build for the web
   ci         all of the above, stopping at the first failure
   version    print the workspace version; `version set <version>` changes it and Cargo.lock

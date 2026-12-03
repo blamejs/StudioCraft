@@ -3,7 +3,9 @@
 //! Rules, checked in `#[test]` functions (and `#[tokio::test]`, `#[test_case]`,
 //! `#[wasm_bindgen_test]`, and `#[test]` inside `proptest!`):
 //! * `all-unguarded`: `assert!(….all(…))` in a test that neither checks a length, emptiness,
-//!   count, first item or `any` in an assertion's condition or compared operands, nor takes an
+//!   count, first item or `any` in an assertion's condition or compared operands (a check of a
+//!   plain local, such as `xs.len()`, counts for an `.all(…)` only when no code between them may
+//!   shrink or replace that local), nor takes an
 //!   item by a numeric index (not one it then iterates), or a first item by unwrapping or a
 //!   panicking `let … else`: `.all()` is true for an empty
 //!   collection (negated `.all(…)`, including `== false`, and predicates saying that no item
@@ -20,7 +22,8 @@
 //!   length. `.windows(k)` and `.chunks_exact(k)` need `k` items. Empty arrays still count. Also
 //!   left out: a parenthesized range of literals or constants (`(0..3).all(…)`); a receiver whose
 //!   source an earlier equality assertion compares with a non-empty literal (a local bound from the
-//!   receiver, or the call the receiver is bound to), when nothing changes the source in between;
+//!   receiver, or the call the receiver is bound to), when nothing changes the source or a local
+//!   the receiver passes as a selector (`r.items(active)`) in between;
 //!   and a call to a function of the file that lists every row of a non-empty constant table
 //!   without filtering it. A change anywhere in the test counts as a change to the hit;
 //! * `only-weak`: every assertion is `is_ok()`, `is_some()`, `!is_empty()` or `len() > 0`, and the
@@ -96,7 +99,7 @@
 //! merge commit is checked out, and a shallow checkout fetches that parent); elsewhere the merge
 //! base of `HEAD` and `upstream/main` or `origin/main`. Uncommitted and untracked files count as
 //! changed. Hits on unchanged lines are counted but do not fail it. `--all` lists every hit in the
-//! workspace by crate and rule, and does not fail.
+//! workspace by crate and rule, and the hits do not make it fail.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -2022,10 +2025,26 @@ fn all_unguarded(v: &View) -> Vec<Hit> {
     let mut body = v.body_without_messages();
     strip_all_predicates(&mut body);
     let locals = bindings(&body);
+    // Size checks of a plain local (`xs.len()`), each with where its operand ends: one guards an
+    // `.all(…)` assertion only when no code between them may shrink or replace that local.
+    let mut direct: Vec<(String, usize)> = vec![];
     let checked = v.asserts.iter().any(|a| {
         a.args.iter().take(guard_arg_count(&a.name)).any(|&(from, to)| {
             let (from, to) = (from - v.t.open, to - v.t.open);
-            SIZE_CHECKS.iter().any(|g| norm(&body[from..to]).contains(g)) || reads_counted_local(&body, &locals, from, to)
+            let text = norm(&body[from..to]);
+            let other = SIZE_CHECKS.iter().any(|g| {
+                text.match_indices(g).any(|(i, _)| {
+                    let head = &text[..i];
+                    let start = head.bytes().rposition(|c| !is_ident(c)).map_or(0, |p| p + 1);
+                    let receiver = &head[start..];
+                    let plain = plain_local(receiver) && !head[..start].ends_with(['.', ':']);
+                    if plain {
+                        direct.push((receiver.to_owned(), to));
+                    }
+                    !plain
+                })
+            });
+            other || reads_counted_local(&body, &locals, from, to)
         })
     });
     let sizes = Sizes { file: &v.file.m, consts: OnceCell::new(), src: v.file.src, open: v.t.open, cond: RefCell::default() };
@@ -2035,6 +2054,10 @@ fn all_unguarded(v: &View) -> Vec<Hit> {
     v.asserts
         .iter()
         .filter(|a| PLAIN_ASSERTS.contains(&a.name.as_str()))
+        .filter(|a| {
+            let at = a.at - v.t.open;
+            !direct.iter().any(|(name, to)| *to >= at || !may_shrink(&body[..at], name.as_bytes(), *to))
+        })
         .filter(|a| {
             let cond = v.first_arg(a);
             let lits = a.args.first().map(|&(from, to)| literals_in(v.file.src, &v.file.m, from, to)).unwrap_or_default();
@@ -3395,7 +3418,7 @@ fn pinned_source(receiver: &str, body: &[u8], sizes: &Sizes) -> bool {
             }
             // The binding keeps the receiver's items (`r.items().iter().map(…).collect()`), nothing
             // changes the binding before the assertion, and nothing changes the receiver's source
-            // from the binding on.
+            // or a local it passes as a selector (`r.items(active)`) from the binding on.
             let read = !plain_local(r)
                 && plain_local(pinned)
                 && init(pinned, a.at).is_some_and(|(text, at)| {
@@ -3406,6 +3429,7 @@ fn pinned_source(receiver: &str, body: &[u8], sizes: &Sizes) -> bool {
                         && sizes.receiver_literals(r).is_some_and(|want| sizes.literals(let_value(body, at, bound), bound).starts_with(&want))
                         && !touched_after(&body[..a.at], pinned, bound, pinned)
                         && !touched_after(body, root, bound, r)
+                        && selector_locals(r).into_iter().all(|s| s == root || !touched_after(body, s, bound, s))
                         && !gives_alias(&body[..at], root, root_from)
                 });
             // The assertion compares the same call the receiver is bound to (`gaps(&word)`), so its
@@ -3511,6 +3535,33 @@ fn gives_alias(body: &[u8], name: &str, from: usize) -> bool {
 fn root_local(expr: &str) -> &str {
     let end = expr.bytes().take_while(|&c| is_ident(c)).count();
     &expr[..end]
+}
+
+/// The plain locals an expression passes as call arguments or indexes after its root
+/// (`active` in `r.items(active)`, `i` in `rows[i]`): not method or field names, path segments,
+/// called names, closure parameters or `true` and `false`.
+fn selector_locals(expr: &str) -> Vec<&str> {
+    let b = expr.as_bytes();
+    let mut out = vec![];
+    let mut at = b.iter().take_while(|&&c| is_ident(c)).count();
+    while at < b.len() {
+        if !is_ident(b[at]) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < b.len() && is_ident(b[at]) {
+            at += 1;
+        }
+        let word = &expr[start..at];
+        let before = expr[..start].trim_end();
+        let after = expr[at..].trim_start();
+        let named = before.ends_with(['.', ':', '|']) || after.starts_with(['(', '!', ':', '|']);
+        if plain_local(word) && !named && !matches!(word, "true" | "false" | "as" | "mut") && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// Whether code after `from` uses `name` other than through a read-only use of `receiver`, a shared
@@ -4266,6 +4317,8 @@ fn may_change(body: &[u8], name: &[u8], from: usize, allow_growth: bool) -> bool
         "windows",
         "chunks",
         "chunks_exact",
+        "as_chunks",
+        "as_rchunks",
         "sort",
         "sort_by",
         "sort_by_key",
@@ -6639,7 +6692,8 @@ fn path_arg(arg: &str) -> Option<String> {
 }
 
 /// The `#[cfg_attr(<condition>, path = "…")]` overrides in `m[from..to]`, each as its condition and
-/// path.
+/// path. A nested `cfg_attr` adds its condition to the enclosing ones:
+/// `cfg_attr(test, cfg_attr(unix, path = "p.rs"))` gives `all(test,unix)`.
 fn cfg_attr_paths(m: &[u8], src: &[u8], from: usize, to: usize) -> Vec<(String, String)> {
     let mut out = vec![];
     for at in words(m, b"cfg_attr", from, to) {
@@ -6649,16 +6703,30 @@ fn cfg_attr_paths(m: &[u8], src: &[u8], from: usize, to: usize) -> Vec<(String, 
         let open = skip_ws(m, at + "cfg_attr".len());
         let Some(close) = (m.get(open) == Some(&b'(')).then(|| matching(m, open)).flatten() else { continue };
         let text = norm_outside_literals(&mask_parts(&String::from_utf8_lossy(&src[open + 1..close]), true, false));
-        let cuts = attr_commas(&text);
-        let Some(&first) = cuts.first() else { continue };
-        let mut start = first + 1;
-        for cut in cuts[1..].iter().copied().chain([text.len()]) {
-            let arg = text.get(start..cut).unwrap_or("");
-            if let Some(rel) = path_arg(arg) {
-                out.push((text[..first].to_owned(), rel));
-            }
-            start = cut + 1;
+        out.extend(cfg_attr_path_args(&text, None));
+    }
+    out
+}
+
+/// The `path = "…"` arguments of the whitespace-free arguments `text` of a `cfg_attr(…)`, each with
+/// its condition joined to the enclosing ones (`outer`).
+fn cfg_attr_path_args(text: &str, outer: Option<&str>) -> Vec<(String, String)> {
+    let cuts = attr_commas(text);
+    let Some(&first) = cuts.first() else { return vec![] };
+    let cond = match outer {
+        Some(o) => format!("all({o},{})", &text[..first]),
+        None => text[..first].to_owned(),
+    };
+    let mut out = vec![];
+    let mut start = first + 1;
+    for cut in cuts[1..].iter().copied().chain([text.len()]) {
+        let arg = text.get(start..cut).unwrap_or("");
+        if let Some(rel) = path_arg(arg) {
+            out.push((cond.clone(), rel));
+        } else if let Some(n) = arg.strip_prefix("cfg_attr(").and_then(|p| p.strip_suffix(')')) {
+            out.extend(cfg_attr_path_args(n, Some(&cond)));
         }
+        start = cut + 1;
     }
     out
 }
@@ -6989,17 +7057,24 @@ fn exact_pixels(v: &View) -> Vec<Hit> {
         .iter()
         .filter_map(|a| {
             let arg = |i: usize| a.args.get(i).map(|&(f, t)| norm(&v.file.m[f..t]));
-            let (l, r) = if a.name.ends_with("_eq") {
-                (arg(0)?, arg(1)?)
+            let ((l, r), last) = if a.name.ends_with("_eq") {
+                ((arg(0)?, arg(1)?), *a.args.get(1)?)
             } else if PLAIN_ASSERTS.contains(&a.name.as_str()) {
                 let cond = arg(0)?;
                 let at = *top_level_at(&cond, "==").first()?;
-                (cond[..at].to_owned(), cond[at + 2..].to_owned())
+                ((cond[..at].to_owned(), cond[at + 2..].to_owned()), *a.args.first()?)
             } else {
                 return None;
             };
             let pixel = (names_rect(&l) && only_numbers(&r)) || (names_rect(&r) && only_numbers(&l));
-            pixel.then(|| v.hit(a.at, Rule::ExactPixel, format!("{}! compares a rect with numbers written out", a.name)))
+            pixel.then(|| {
+                let mut h = v.hit(a.at, Rule::ExactPixel, format!("{}! compares a rect with numbers written out", a.name));
+                // The hit runs through the last compared operand, so a change to either operand
+                // counts; a failure message after it does not.
+                let end = last.0 + v.file.m[last.0..last.1].trim_ascii_end().len();
+                h.last = v.file.lines.of(end.saturating_sub(1)).max(h.line);
+                h
+            })
         })
         .collect()
 }
@@ -7021,12 +7096,51 @@ mod tests {
         lint_file(path, src, ctx).into_iter().map(|h| (h.line, h.rule.id())).collect()
     }
 
+    /// A new directory under the system temporary directory, removed when the guard is dropped,
+    /// including when an assertion fails.
+    struct TempRepo(std::path::PathBuf);
+
+    impl TempRepo {
+        fn new(name: &str) -> Self {
+            let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("test-lint-{name}-{}-{unique}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl std::ops::Deref for TempRepo {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn all_needs_a_non_empty_guard() {
         let bad = "#[test]\nfn t() {\n    let xs = f();\n    assert!(xs.iter().all(|x| *x > 0));\n}\n";
         assert_eq!(hits(bad), [(4, "all-unguarded")]);
         let good = "#[test]\nfn t() {\n    let xs = f();\n    assert_eq!(xs.len(), 3);\n    assert!(xs.iter().all(|x| *x > 0));\n}\n";
         assert_eq!(hits(good), []);
+        let cleared = good.replace("    assert!(xs", "    xs.clear();\n    assert!(xs");
+        assert_eq!(hits(&cleared), [(6, "all-unguarded")], "a length check of a collection cleared after it");
+        let replaced = good.replace("    assert!(xs", "    xs = g();\n    assert!(xs");
+        assert_eq!(hits(&replaced), [(6, "all-unguarded")], "a length check of a collection replaced after it");
+        let sorted = good.replace("    assert!(xs", "    xs.sort();\n    assert!(xs");
+        assert_eq!(hits(&sorted), [], "a call that keeps every item");
+        let cleaned = good.replace("> 0));\n", "> 0));\n    xs.clear();\n");
+        assert_eq!(hits(&cleaned), [], "a collection cleared after the assertion it guards");
+        let between = good.replace("> 0));\n", "> 0));\n    xs.clear();\n    assert!(xs.iter().all(|x| *x > 1));\n");
+        assert_eq!(hits(&between), [(7, "all-unguarded")], "only the assertion after the clear");
+        let chunked = good.replace("xs.iter().all(|x| *x > 0)", "xs.as_chunks::<2>().0.iter().all(|[a, b]| a == b)");
+        assert_eq!(hits(&chunked), [], "a turbofish view in the assertion itself");
         let inner = "#[test]\nfn t() {\n    assert!(rows().iter().all(|r| r.len() == 3));\n}\n";
         assert_eq!(hits(inner), [(3, "all-unguarded")], "a length inside the predicate is about each item");
         let none = "#[test]\nfn t() {\n    assert!(warnings().iter().all(|w| !w.contains(\"lost\")), \"no warning\");\n}\n";
@@ -9234,8 +9348,7 @@ mod tests {
 
     #[test]
     fn path_override_discovery_accepts_attribute_whitespace_in_both_trees() {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("test-lint-path-{}-{unique}", std::process::id()));
+        let root = TempRepo::new("path");
         std::fs::create_dir_all(root.join("crates/x/src")).unwrap();
         git(&root, &["init", "--quiet"]).unwrap();
         let files = [
@@ -9261,13 +9374,11 @@ mod tests {
             let test = "#[test]\nfn t() {\n    assert_eq!(f(), 1);\n}\n";
             assert_eq!(hits_in(child, test, &ctx), [(2, "never-run")], "the discovered gates apply: {revision:?}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn base_blobs_over_the_limit_are_not_read() {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("test-lint-blob-{}-{unique}", std::process::id()));
+        let root = TempRepo::new("blob");
         std::fs::create_dir_all(root.join("crates/x/src")).unwrap();
         git(&root, &["init", "--quiet"]).unwrap();
         // 1 byte of text and 40 of trailing whitespace: the blob is 41 bytes.
@@ -9298,13 +9409,11 @@ mod tests {
         assert_eq!(read_blob(&base, "crates/x/src/padded.rs", 8, |_| sizes.get("crates/x/src/padded.rs").copied(), show), None);
         assert_eq!(read_blob(&base, "crates/x/src/padded.rs", 41, |_| sizes.get("crates/x/src/padded.rs").copied(), show).as_deref(), Some(""));
         assert_eq!(*shown.borrow(), ["r:fits.rs".to_owned(), format!("{base}:crates/x/src/padded.rs")]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn base_root_routes_come_from_the_base_tree() {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("test-lint-roots-{}-{unique}", std::process::id()));
+        let root = TempRepo::new("roots");
         std::fs::create_dir_all(root.join("crates/x/tests/common")).unwrap();
         git(&root, &["init", "--quiet"]).unwrap();
         std::fs::write(root.join("crates/x/tests/smoke.rs"), "mod common;\n").unwrap();
@@ -9319,7 +9428,6 @@ mod tests {
         let routes = with_root_routes(Overrides::new(), &then);
         let parents: Vec<&str> = routes.get(shared).into_iter().flatten().map(|(p, _)| p.as_str()).collect();
         assert_eq!(parents, ["crates/x/tests/smoke.rs"], "the deleted root loaded it at the base");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -9340,12 +9448,20 @@ mod tests {
         let platform = "crates/x/src/platform.rs".to_owned();
         let gates = module_gates(std::slice::from_ref(&platform), &read, &overrides);
         assert_eq!(gates.get(&platform).map(|g| g.preds.clone()), Some(vec!["not(any(unix))".to_owned()]), "the default path elsewhere");
+        let mut nested = files.clone();
+        nested.insert(
+            "crates/x/src/lib.rs",
+            "#[cfg_attr(test, cfg_attr(unix, path = \"live.rs\"))]\nmod platform;\n#[cfg(target_os = \"macos\")]\nmod live;\n",
+        );
+        let read = |p: &str| nested.get(p).map(|s| (*s).to_owned());
+        let overrides = path_overrides(nested.iter().map(|(p, s)| (*p, *s)));
+        let nested_ctx = Ctx { module_cfgs: module_cfgs(std::slice::from_ref(&live), &read, &overrides), ..self::ctx() };
+        assert_eq!(hits_in(&live, test, &nested_ctx), [], "test builds on Linux load live.rs through a nested cfg_attr path");
     }
 
     #[test]
     fn changed_lines_lists_both_paths_of_an_exact_rename() {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("test-lint-rename-{}-{unique}", std::process::id()));
+        let root = TempRepo::new("rename");
         std::fs::create_dir_all(root.join("crates/x/src/bin")).unwrap();
         git(&root, &["init", "--quiet"]).unwrap();
         let src = "#[path = \"../shared.rs\"]\nmod shared;\nfn main() {}\n";
@@ -9358,7 +9474,6 @@ mod tests {
         let changed = changed_lines(&root, &base).unwrap();
         assert_eq!(changed.get("crates/x/src/bin/tool.rs"), Some(&None), "the old path counts as deleted");
         assert_eq!(changed.get("crates/x/src/disabled/tool.rs"), Some(&None), "the new path counts as added");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -9662,6 +9777,25 @@ mod tests {
     }
 
     #[test]
+    fn exact_pixels_count_changes_through_the_second_operand() {
+        let src = "use egui::Rect;\n#[test]\nfn t() {\n    assert_eq!(\n        button_rect.width(),\n        120.0,\n        \"width\"\n    );\n}\n";
+        let found: Vec<Hit> = lint_file("crates/x/src/tests.rs", src, &ctx()).into_iter().filter(|h| h.rule == Rule::ExactPixel).collect();
+        assert_eq!(found.len(), 1);
+        let hit = &found[0];
+        assert_eq!((hit.line, hit.first, hit.last), (4, 4, 6));
+        for line in [4, 5, 6] {
+            assert!(touches(hit, Some(&[line].into_iter().collect())), "changed line {line}");
+        }
+        for line in [3, 7, 8] {
+            assert!(!touches(hit, Some(&[line].into_iter().collect())), "changed line {line}");
+        }
+        let plain =
+            "use egui::Rect;\n#[test]\nfn t() {\n    assert!(\n        button_rect.width()\n            == 120.0,\n        \"width\"\n    );\n}\n";
+        let found: Vec<Hit> = lint_file("crates/x/src/tests.rs", plain, &ctx()).into_iter().filter(|h| h.rule == Rule::ExactPixel).collect();
+        assert_eq!(found.iter().map(|h| (h.line, h.last)).collect::<Vec<_>>(), [(4, 6)], "a plain assertion's condition");
+    }
+
+    #[test]
     fn reads_source_covers_read_to_string_of_rust_files() {
         let read = "#[test]\nfn t() {\n    let s = fs::read_to_string(root.join(\"src/lib.rs\")).unwrap();\n    assert!(s.contains(\"x\"));\n}\n";
         assert_eq!(only("reads-source", read), [(3, "reads-source")]);
@@ -9766,6 +9900,12 @@ mod tests {
         assert_eq!(cfg_attr_paths(&mask(escaped), escaped.as_bytes(), 0, escaped.len()), [("unix".to_owned(), "a.rs".to_owned())]);
         let raw_escape = "#[cfg_attr(unix, path = r\"\\x61.rs\")]\nmod x;\n";
         assert_eq!(cfg_attr_paths(&mask(raw_escape), raw_escape.as_bytes(), 0, raw_escape.len()), [("unix".to_owned(), "\\x61.rs".to_owned())]);
+        let nested_path = "#[cfg_attr(test, cfg_attr(unix, path = \"a.rs\"))]\nmod x;\n";
+        assert_eq!(
+            cfg_attr_paths(&mask(nested_path), nested_path.as_bytes(), 0, nested_path.len()),
+            [("all(test,unix)".to_owned(), "a.rs".to_owned())],
+            "a path inside a nested cfg_attr"
+        );
     }
 
     #[test]
@@ -10751,6 +10891,12 @@ mod tests {
         let chars =
             pinned.replace("items(\"active\").iter().map", "items('a').iter().map").replace("items(\"active\").iter().all", "items('b').iter().all");
         assert_eq!(hits(&chars), [(5, "all-unguarded")], "a character selector");
+        let local = "#[test]\nfn t() {\n    let mut active = true;\n    let got: Vec<u32> = r.items(active).iter().map(|j| j.n).collect();\n    assert_eq!(got, vec![1]);\n    assert!(r.items(active).iter().all(|j| j.ok));\n}\n";
+        assert_eq!(hits(local), [], "an unchanged local selector");
+        let changed = local.replace("    assert!(r.items(active)", "    active = false;\n    assert!(r.items(active)");
+        assert_eq!(hits(&changed), [(7, "all-unguarded")], "a local selector changed after the snapshot");
+        let passed = local.replace("    assert!(r.items(active)", "    toggle(&mut active);\n    assert!(r.items(active)");
+        assert_eq!(hits(&passed), [(7, "all-unguarded")], "a local selector lent mutably after the snapshot");
     }
 
     #[test]
