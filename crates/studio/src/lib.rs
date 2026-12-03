@@ -731,8 +731,8 @@ impl Studio {
         Ok(())
     }
 
-    /// Housekeeping once per interface frame: finished transitions, output status, new canvas
-    /// textures, errors from the compositor.
+    /// Housekeeping once per interface frame: finished transitions, pictures the video filters
+    /// finished reading, output status, new canvas textures, errors from the compositor.
     pub fn tick(&mut self) {
         self.watch_gpu();
         if self.engine.revision() != self.seen_revision {
@@ -740,6 +740,10 @@ impl Studio {
         } else if self.wiring.mixer_dropped(self.mixer.control_dropped()) {
             // A push since the last refresh dropped a command the mixer had not taken.
             self.sync_mixer();
+        }
+        if self.wiring.poll_video_filters(self.engine.collection(), &mut self.notices) {
+            // A video filter finished reading a picture.
+            self.publish();
         }
         self.place_fit_later();
         if let Some(t) = &self.transition
