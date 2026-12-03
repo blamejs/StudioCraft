@@ -271,7 +271,8 @@ mod tests {
 
     static CREATED: AtomicU32 = AtomicU32::new(0);
 
-    struct Solid;
+    /// A static source that sends the width it published on its channel each time it produces.
+    struct Solid(Mutex<Sender<u32>>);
     impl Plugin for Solid {
         fn id(&self) -> &'static str {
             "solid"
@@ -283,13 +284,14 @@ mod tests {
             SettingsSchema::default()
         }
     }
-    struct SolidInstance(u32);
+    struct SolidInstance(u32, Sender<u32>);
     impl SourceInstance for SolidInstance {
         fn pace(&self) -> Pace {
             Pace::Static
         }
         fn produce(&mut self, io: &SourceIo) -> Result<(), PluginError> {
             io.video.publish(VideoContent::Solid { rgba: [1, 2, 3, 4], width: self.0, height: 10 });
+            let _ = self.1.send(self.0);
             Ok(())
         }
         fn update(&mut self, s: &Settings, _: &SourceIo) -> Result<(), PluginError> {
@@ -303,11 +305,17 @@ mod tests {
         }
         fn create(&self, _: &Settings, _: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
             CREATED.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::new(SolidInstance(10)))
+            let tx = self.0.lock().map_err(|_| PluginError::Unavailable("lock".into()))?.clone();
+            Ok(Box::new(SolidInstance(10, tx)))
         }
     }
 
-    struct Panicky;
+    /// A source whose start sends on `started`, waits for a go-ahead on `gate`, and panics. A
+    /// start that is still waiting holds none of the source thread's status locks.
+    struct Panicky {
+        started: Mutex<Sender<()>>,
+        gate: Mutex<Receiver<()>>,
+    }
     impl Plugin for Panicky {
         fn id(&self) -> &'static str {
             "panicky"
@@ -324,6 +332,13 @@ mod tests {
             SourceCaps::default()
         }
         fn create(&self, _: &Settings, _: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
+            if let Ok(tx) = self.started.lock() {
+                let _ = tx.send(());
+            }
+            // A go-ahead, or the test dropping the gate's sender, ends the wait.
+            if let Ok(gate) = self.gate.lock() {
+                let _ = gate.recv();
+            }
             panic!("plug-in bug")
         }
     }
@@ -387,18 +402,16 @@ mod tests {
         assert_eq!(*status.notice.lock().unwrap(), None);
     }
 
-    fn wait_for(mut f: impl FnMut() -> bool) -> bool {
-        (0..200).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            f()
-        })
-    }
-
     #[test]
     fn sources_start_update_and_stop_with_the_collection() {
+        let (solid_tx, solid_rx) = channel();
+        let (started_tx, started_rx) = channel();
+        let (gate_tx, gate_rx) = channel();
         let mut reg = Registry::new();
-        reg.register_source(Arc::new(Solid)).unwrap();
-        reg.register_source(Arc::new(Panicky)).unwrap();
+        reg.register_source(Arc::new(Solid(Mutex::new(solid_tx)))).unwrap();
+        reg.register_source(Arc::new(Panicky { started: Mutex::new(started_tx), gate: Mutex::new(gate_rx) })).unwrap();
+        // The first start of the panicky source goes ahead at once; the second one waits.
+        gate_tx.send(()).unwrap();
         let mut c = SceneCollection::new("t", "Scene");
         let add = |c: &mut SceneCollection, kind: &str| {
             let id = SourceId(c.alloc_id());
@@ -420,12 +433,21 @@ mod tests {
         let problems = set.sync(&c, &reg);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].0, missing);
-        assert!(wait_for(|| set.size(a) == Some((10, 10))));
-        assert!(wait_for(|| set.error(p).is_some_and(|e| e.contains("internal error"))), "a panic becomes an error");
+        assert_eq!(solid_rx.recv().unwrap(), 10);
+        assert_eq!(set.size(a), Some((10, 10)));
+
+        // New settings start a source that failed again at once. Once that second start has
+        // begun, the thread has reported the first one's panic and is waiting on the gate.
+        started_rx.recv().unwrap();
+        c.source_mut(p).unwrap().settings = Settings::new().with("again", 1);
+        set.sync(&c, &reg);
+        started_rx.recv().unwrap();
+        assert!(set.error(p).is_some_and(|e| e.contains("internal error")), "a panic becomes an error: {:?}", set.error(p));
 
         c.source_mut(a).unwrap().settings = Settings::new().with("w", 33);
         set.sync(&c, &reg);
-        assert!(wait_for(|| set.size(a) == Some((33, 10))));
+        assert_eq!(solid_rx.recv().unwrap(), 33);
+        assert_eq!(set.size(a), Some((33, 10)));
         let created = CREATED.load(Ordering::SeqCst);
         set.sync(&c, &reg);
         assert_eq!(CREATED.load(Ordering::SeqCst), created, "unchanged sources are left running");
@@ -433,6 +455,46 @@ mod tests {
         c.sources.retain(|s| s.id != a);
         set.sync(&c, &reg);
         assert!(set.io(a).is_none());
+    }
+
+    /// A source that fails to start and keeps the settings of each start.
+    struct Failing(Mutex<Vec<Settings>>);
+    impl Plugin for Failing {
+        fn id(&self) -> &'static str {
+            "failing"
+        }
+        fn name(&self) -> &'static str {
+            "Failing"
+        }
+        fn schema(&self) -> SettingsSchema {
+            SettingsSchema::default()
+        }
+    }
+    impl Source for Failing {
+        fn caps(&self) -> SourceCaps {
+            SourceCaps::default()
+        }
+        fn create(&self, s: &Settings, _: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
+            if let Ok(mut starts) = self.0.lock() {
+                starts.push(s.clone());
+            }
+            Err(PluginError::Unavailable("the device is busy".into()))
+        }
+    }
+
+    #[test]
+    fn new_settings_start_a_failed_source_again_before_its_retry_is_due() {
+        let plugin = Failing(Mutex::default());
+        let again = Settings::new().with("again", 1);
+        // The settings and the stop are both queued before the thread runs, so it reads them
+        // in its first wait after the failed start, before the retry is due.
+        let (ctl, rx) = channel();
+        ctl.send(Msg::Update(again.clone())).unwrap();
+        ctl.send(Msg::Stop).unwrap();
+        let status = Status { error: Arc::default(), notice: Arc::default() };
+        run(&plugin, Settings::new(), &SourceIo::new(MasterClock::new()), &rx, &status);
+        assert_eq!(*plugin.0.lock().unwrap(), vec![Settings::new(), again], "the new settings start the source at once");
+        assert_eq!(*status.error.lock().unwrap(), Some("the device is busy".into()));
     }
 
     /// A static source whose first `produce` fails, as an image whose file is not there yet.
