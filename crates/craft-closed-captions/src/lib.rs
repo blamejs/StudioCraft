@@ -125,6 +125,8 @@ pub struct RollUp {
     /// Text was given since the last erase.
     shown: bool,
     dropped: u64,
+    /// The first characters of the word being written: at most [`COLUMNS`].
+    word: Vec<Encoded>,
 }
 
 impl RollUp {
@@ -155,6 +157,7 @@ impl RollUp {
             clear_after: if cfg.clear_after_ms == 0 { 0 } else { clear_after.max(1) },
             shown: false,
             dropped: 0,
+            word: Vec::with_capacity(COLUMNS),
         })
     }
 
@@ -162,12 +165,20 @@ impl RollUp {
     /// of characters left out because 608 cannot show them.
     pub fn push(&mut self, text: &str) -> usize {
         let (mut skipped, mut wrote) = (0, false);
-        let mut word: Vec<Encoded> = Vec::new();
+        let mut word = std::mem::take(&mut self.word);
         for w in text.split_whitespace() {
             word.clear();
-            for c in w.chars() {
+            let mut chars = w.chars();
+            // A word of COLUMNS characters or more starts a new line, so only that many are held to
+            // place the word; the rest are written as they are read.
+            for c in chars.by_ref() {
                 match cea608::encode_char(c) {
-                    Some(e) => word.push(e),
+                    Some(e) => {
+                        word.push(e);
+                        if word.len() == COLUMNS {
+                            break;
+                        }
+                    }
                     None => skipped += 1,
                 }
             }
@@ -182,13 +193,16 @@ impl RollUp {
                 self.column += 1;
             }
             for &e in &word {
-                if self.column >= COLUMNS {
-                    self.new_line();
+                self.character(e);
+            }
+            for c in chars {
+                match cea608::encode_char(c) {
+                    Some(e) => self.character(e),
+                    None => skipped += 1,
                 }
-                self.put(e);
-                self.column += 1;
             }
         }
+        self.word = word;
         self.flush_half();
         if wrote {
             self.idle = 0;
@@ -302,6 +316,15 @@ impl RollUp {
         if let Some(h) = self.half.take() {
             self.push_pair([cea608::with_parity(h), NULL]);
         }
+    }
+
+    /// Write one character of a word, breaking the word at the edge of the row.
+    fn character(&mut self, e: Encoded) {
+        if self.column >= COLUMNS {
+            self.new_line();
+        }
+        self.put(e);
+        self.column += 1;
     }
 
     fn put(&mut self, e: Encoded) {

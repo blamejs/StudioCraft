@@ -66,6 +66,19 @@ fn a_word_longer_than_a_row_is_broken_at_the_edge() {
 }
 
 #[test]
+fn a_huge_word_is_written_a_row_at_a_time() {
+    let mut r = roll(Config::default());
+    r.push("start");
+    let huge = format!("{}\u{4e2d}{}", "y".repeat(200_000), "z".repeat(40));
+    assert_eq!(r.push(&huge), 1);
+    assert!(r.word.capacity() <= COLUMNS, "{}", r.word.capacity());
+    assert!(r.pending() <= MAX_PENDING + LINE_START + COLUMNS, "{}", r.pending());
+    assert!(r.dropped() > 0);
+    let text = shown(&run(&mut r, 0, 4000));
+    assert_eq!(text, format!("{}\n{}\n{}", "y".repeat(32), "z".repeat(32), "z".repeat(8)));
+}
+
+#[test]
 fn only_the_set_rows_stay_up() {
     let mut r = roll(Config { rows: 2, ..Config::default() });
     for w in ["one", "two", "three"] {
