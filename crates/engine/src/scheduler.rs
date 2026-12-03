@@ -11,9 +11,9 @@ use studiocraft_media::FrameRate;
 use studiocraft_media::clock::{MasterClock, PaceTick, Pacer};
 use studiocraft_media::stats::RenderStats;
 
-/// A running frame thread; dropping it wakes the thread from its wait for the next tick, or stops
-/// it after its current frame, and waits for it to end, so no frame is still drawing while the
-/// process exits.
+/// A running frame thread; dropping it wakes the thread from its wait for the next tick (within
+/// 20 ms of it, the thread sleeps out the rest), or stops it after its current frame, and waits
+/// for it to end, so no frame is still drawing while the process exits.
 pub struct Scheduler {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -61,7 +61,7 @@ impl Drop for Scheduler {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
-            // The pacer parks the thread until the next tick; this ends that wait at once.
+            // The pacer parks the thread until 20 ms before the next tick; this ends that wait.
             t.thread().unpark();
             // A frame that panicked has already ended the thread.
             let _ = t.join();
