@@ -277,11 +277,18 @@ runs starts when it ends, and the earlier reply is dropped. Closing the window w
 sends the change with the choices after it at their defaults. When the source's settings change
 elsewhere while a change waits, the change made elsewhere is kept.
 
-**Plugged-in devices.** Every 3 seconds the window asks the source on another thread for
+**Plugged-in devices.** Every frame the window reads `Plugin::lists_generation`, a value that
+changes when the system reports that the source's devices changed, and reads the lists again when
+the value changed. While the lists are being read, the window does not compare the value, so each
+read ends and its lists are shown; the first frame after the read compares the value with the one
+the read took. The camera source gives the generation of the camera watch on Windows and Linux
+while the watch's notices arrive and its last listing of the cameras worked. When a source gives
+`None` (the camera source on macOS, while the watch's listing fails, or after its notices
+stopped), every 3 seconds the window asks the source on another thread for
 `Plugin::lists_stamp`, a value that changes when its devices change, and reads the lists again
 when the value changed. The camera source hashes its list of cameras, which does not open them.
-Each read of the lists also takes the value, just before it reads them. A source that returns
-`None` is not asked again.
+Each read of the lists also takes both values, just before it reads them. A source whose stamp is
+`None` is not asked for it again.
 
 ### Mixer thread
 
