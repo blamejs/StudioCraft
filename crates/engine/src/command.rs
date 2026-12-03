@@ -613,7 +613,7 @@ pub enum Command {
     /// Add `seconds` to the countdown of the running pause.
     #[serde(rename = "pause.extend")]
     PauseExtend { seconds: u32 },
-    /// Whether the program is paused, since when, and the countdown.
+    /// Whether the program is paused, since when, the countdown, and the settings the running pause uses.
     #[serde(rename = "pause.status")]
     PauseStatus {},
     /// The scene switches, stream reconnects, pauses and resumes of the session, after the event

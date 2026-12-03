@@ -1286,7 +1286,7 @@ impl Studio {
         self.wiring.filter_latency(source)
     }
 
-    /// Whether the program is paused, since when, and the countdown.
+    /// Whether the program is paused, since when, the countdown, and the settings the running pause uses.
     pub fn pause_json(&self) -> Value {
         let layers = self.pause_layers.as_ref();
         let (media_error, text_error) = (layers.and_then(pause::Layers::media_error), layers.and_then(pause::Layers::text_error));

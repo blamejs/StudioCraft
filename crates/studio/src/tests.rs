@@ -2923,7 +2923,7 @@ mod pause_screen {
         let (status, _) = s.run("pause.extend", &json!({"seconds": 90})).unwrap();
         assert_eq!(status["countdown_s"], json!(90), "{status}");
 
-        // The settings read back are a valid pause.start that changes nothing.
+        // The settings read back are accepted by pause.start and leave the settings the same.
         let back: serde_json::Map<String, Value> = START_KEYS.iter().map(|k| ((*k).to_owned(), status[*k].clone())).collect();
         let before = s.pause.as_ref().map(|p| p.settings.clone());
         s.run("pause.start", &Value::Object(back)).unwrap();
