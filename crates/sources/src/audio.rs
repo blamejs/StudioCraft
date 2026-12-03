@@ -3,15 +3,26 @@
 use std::sync::{Arc, Mutex};
 
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
-use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceKind, devices};
+use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceInfo, DeviceKind, devices};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
 
 use crate::AudioFeed;
 
-fn schema(kind: DeviceKind) -> SettingsSchema {
+/// The settings with `list` as the devices.
+fn schema(list: Vec<DeviceInfo>) -> SettingsSchema {
     let mut options = vec![ChoiceOption::new(DEFAULT_DEVICE, "Default")];
-    options.extend(devices(kind).into_iter().map(|d| ChoiceOption::new(d.id, d.name)));
+    options.extend(list.into_iter().map(|d| ChoiceOption::new(d.id, d.name)));
     SettingsSchema::new(vec![Field::new("device", "Device", FieldKind::Choice { options }, DEFAULT_DEVICE)])
+}
+
+/// A value for a list of devices that changes when the Device list [`schema`] gives for it does.
+fn stamp(list: &[DeviceInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for d in list {
+        (&d.id, &d.name).hash(&mut h);
+    }
+    h.finish()
 }
 
 struct Instance {
@@ -87,7 +98,11 @@ impl Plugin for AudioInput {
         "Audio input capture"
     }
     fn schema(&self) -> SettingsSchema {
-        schema(DeviceKind::Input)
+        schema(devices(DeviceKind::Input))
+    }
+    /// Changes when an input device is plugged in or out.
+    fn lists_stamp(&self) -> Option<u64> {
+        Some(stamp(&devices(DeviceKind::Input)))
     }
 }
 
@@ -111,7 +126,11 @@ impl Plugin for AudioOutput {
         "Audio output capture"
     }
     fn schema(&self) -> SettingsSchema {
-        schema(DeviceKind::Output)
+        schema(devices(DeviceKind::Output))
+    }
+    /// Changes when an output device is plugged in or out.
+    fn lists_stamp(&self) -> Option<u64> {
+        Some(stamp(&devices(DeviceKind::Output)))
     }
 }
 
@@ -152,5 +171,50 @@ mod tests {
         // Loopback delivers silence-filled packets while nothing plays, at the device's period.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let _ = io.audio.queued();
+    }
+
+    fn device(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo { id: id.into(), name: name.into(), default: false }
+    }
+
+    /// The device ids the Device list offers for `list`.
+    fn offered(list: &[DeviceInfo]) -> Vec<String> {
+        let schema = schema(list.to_vec());
+        let FieldKind::Choice { options } = &schema.fields[0].kind else { panic!("device is a choice") };
+        options.iter().map(|o| o.value.as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    #[test]
+    fn the_audio_sources_are_watched_for_devices_plugged_in_or_out() {
+        // The system's lists can change between two calls, so only whether each source gives a
+        // value is compared; the tests below compare the values for lists they set.
+        assert_eq!([AudioInput.lists_stamp().is_some(), AudioOutput.lists_stamp().is_some()], [true, true], "input and output devices");
+    }
+
+    #[test]
+    fn a_device_plugged_in_while_the_window_is_open_is_listed() {
+        let mut list = vec![device("mic", "Microphone")];
+        let seen = stamp(&list);
+        list.push(device("usb", "USB headset"));
+        assert_ne!(stamp(&list), seen, "the window reads the lists again");
+        assert_eq!(offered(&list), [DEFAULT_DEVICE, "mic", "usb"]);
+    }
+
+    #[test]
+    fn a_device_unplugged_while_the_window_is_open_leaves_the_list() {
+        let mut list = vec![device("mic", "Microphone"), device("usb", "USB headset")];
+        let seen = stamp(&list);
+        list.retain(|d| d.id != "usb");
+        assert_ne!(stamp(&list), seen, "the window reads the lists again");
+        assert_eq!(offered(&list), [DEFAULT_DEVICE, "mic"]);
+        assert_ne!(stamp(&[]), seen, "the last device unplugged");
+    }
+
+    #[test]
+    fn the_same_devices_listed_again_do_not_read_the_lists_again() {
+        let seen = stamp(&[device("mic", "Microphone"), device("usb", "USB headset")]);
+        assert_eq!(stamp(&[device("mic", "Microphone"), device("usb", "USB headset")]), seen);
+        assert_ne!(stamp(&[device("mic", "Microphone"), device("usb", "Headset")]), seen, "a name the list shows changed");
+        assert_ne!(stamp(&[device("usb", "USB headset"), device("mic", "Microphone")]), seen, "another default device comes first");
     }
 }

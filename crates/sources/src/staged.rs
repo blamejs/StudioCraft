@@ -13,11 +13,11 @@ use studiocraft_media::video::VideoFrame;
 use studiocraft_model::staged::{self, PRESENTED, SLOT_KEYS, SLOTS};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_platform::PlatformError;
-use studiocraft_platform::display::{self, DisplayCapture, DisplayInfo};
+use studiocraft_platform::display::{self, DisplayCapture};
 use studiocraft_platform::window::{self, WindowCapture as Window, WindowInfo};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
-use crate::capture::{Grab, Grabbed, REOPEN, display_label, period, rate_field};
+use crate::capture::{Grab, Grabbed, REOPEN, display_label, displays_stamp, period, rate_field};
 
 /// How often a staged window or display that is not presented is captured.
 const WARM: Duration = Duration::from_secs(1);
@@ -427,18 +427,8 @@ impl Plugin for StagedWindows {
     }
     /// Changes when a display is connected or disconnected.
     fn lists_stamp(&self) -> Option<u64> {
-        Some(stamp(&display::displays()))
+        Some(displays_stamp(&display::displays()))
     }
-}
-
-/// A value for a list of displays that changes when the list does.
-fn stamp(list: &[DisplayInfo]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for d in list {
-        (&d.id, &d.name, d.width, d.height).hash(&mut h);
-    }
-    h.finish()
 }
 
 impl Source for StagedWindows {

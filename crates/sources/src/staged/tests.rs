@@ -9,8 +9,8 @@ use studiocraft_model::{FieldKind, Settings};
 use studiocraft_platform::display::DisplayInfo;
 use studiocraft_plugin::{Plugin, PluginError, SourceIo, VideoContent};
 
-use super::{Staged, StagedWindows, Target, WARM, stamp};
-use crate::capture::{Grab, Grabbed};
+use super::{Staged, StagedWindows, Target, WARM};
+use crate::capture::{Grab, Grabbed, displays_stamp};
 
 thread_local! {
     /// The windows that exist: each one's picture value, `None` once it closed.
@@ -438,11 +438,11 @@ fn a_display_that_is_not_connected_stays_offered_in_its_slot() {
 #[test]
 fn the_lists_stamp_changes_when_a_display_is_connected_or_disconnected() {
     let display = |id: &str| DisplayInfo { id: id.into(), name: "Display".into(), width: 1920, height: 1080, primary: id == "1" };
-    let both = stamp(&[display("1"), display("2")]);
-    assert_eq!(both, stamp(&[display("1"), display("2")]));
-    assert_ne!(both, stamp(&[display("1")]), "one disconnected");
-    assert_ne!(stamp(&[]), stamp(&[display("1")]), "the first connected");
-    assert_ne!(both, stamp(&[display("1"), display("3")]), "another display of the same name");
+    let both = displays_stamp(&[display("1"), display("2")]);
+    assert_eq!(both, displays_stamp(&[display("1"), display("2")]));
+    assert_ne!(both, displays_stamp(&[display("1")]), "one disconnected");
+    assert_ne!(displays_stamp(&[]), displays_stamp(&[display("1")]), "the first connected");
+    assert_ne!(both, displays_stamp(&[display("1"), display("3")]), "another display of the same name");
     assert!(StagedWindows.lists_stamp().is_some(), "an open Properties window looks for displays");
 }
 
