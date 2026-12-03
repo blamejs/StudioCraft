@@ -2,7 +2,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{BLOCK_FRAMES, BLOCK_SAMPLES, block_pool};
@@ -511,11 +511,14 @@ fn streams_over_rtmp_to_a_local_server() {
     phrases.push("second line".to_string());
     feed(out.as_ref(), 1.5);
     out.stop().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while server.try_wait().unwrap().is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    // A destination shows Stopped once its thread has closed the connection, and the stop has
+    // joined that thread. The connection's end then ends ffmpeg's input, and ffmpeg exits.
+    let status = out.destinations().first().map(|d| d.status.clone());
+    if status != Some(DestinationStatus::Stopped) {
+        let _ = server.kill();
+        panic!("the stream did not stop: {status:?}");
     }
-    let _ = server.kill();
+    let exit = server.wait().unwrap();
     relay.join().unwrap();
     let (frames, has_audio) = probe(&program, &received);
     // ffmpeg reads the closed captions out of the H.264 stream it received.
@@ -528,6 +531,7 @@ fn streams_over_rtmp_to_a_local_server() {
         .unwrap();
     let srt = String::from_utf8_lossy(&srt.stdout).to_string();
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(exit.success(), "{exit}");
     assert!(frames >= 10, "{frames}");
     assert!(has_audio);
     assert!(srt.contains("checked by another decoder"), "{srt}");
