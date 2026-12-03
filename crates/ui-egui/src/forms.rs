@@ -1110,8 +1110,9 @@ mod tests {
         for n in 2..12 {
             // A camera that keeps connecting and disconnecting is reported again while each read runs.
             *heard.lock().unwrap() = Some(n);
-            p.watch(Instant::now());
             let reply = p.reading.as_ref().expect("a read in progress").reply.clone();
+            assert!(!p.watch(Instant::now()), "the read in progress is let finish");
+            assert!(p.reading.as_ref().is_some_and(|r| Arc::ptr_eq(&r.reply, &reply)), "and no other read starts");
             open_gate.send(()).unwrap();
             let read = loop {
                 if let Some(read) = reply.ended() {
