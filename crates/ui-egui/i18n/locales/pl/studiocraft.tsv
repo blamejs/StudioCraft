@@ -560,6 +560,7 @@ menu	Transform	Przekształć
 @msg	there is already a scene collection named `{name}`	kolekcja scen o nazwie `{name}` już istnieje
 @msg	the last scene collection can't be removed	nie można usunąć ostatniej kolekcji scen
 @msg	the last profile can't be removed	nie można usunąć ostatniego profilu
+@msg	Resume before switching the profile	Wznów program przed zmianą profilu
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	sprawdzanie aktualizacji jest wyłączone w tej sesji (--no-prefs, uruchomienie ze skryptu lub test)
 @msg	there are already {count} dock layouts; remove one first	liczba układów paneli osiągnęła już {count}; najpierw usuń jeden
 @msg	a name needs 1 to 100 characters	nazwa musi mieć od 1 do 100 znaków
@@ -575,5 +576,67 @@ menu	Transform	Przekształć
 	Custom	Niestandardowy
 	Fill Screen	Wypełnij ekran
 @msg	The scenes could not be laid out for the new canvas: {error}	Nie udało się rozmieścić scen dla nowego płótna: {error}
+	Pause Program	Wstrzymaj program
+	Resume Program	Wznów program
+	Pause or Resume Program	Wstrzymaj lub wznów program
+	Add Time to the Pause	Dodaj czas do przerwy
+	Pause Status	Stan przerwy
+	Add a Minute to the Pause	Dodaj minutę do przerwy
+	Pause screen	Ekran przerwy
+	Picture or video	Obraz lub wideo
+	Pictures and videos	Obrazy i wideo
+	Picture size	Rozmiar obrazu
+	Fit inside the canvas	Dopasuj do płótna
+	Fill the canvas	Wypełnij płótno
+	Stretch to the canvas	Rozciągnij do płótna
+	Countdown	Odliczanie
+	0 shows no countdown	0 wyłącza odliczanie
+	Countdown text	Tekst odliczania
+	{time} shows the time left	{time} pokazuje pozostały czas
+	At zero	Po dojściu do zera
+	Keep the pause screen	Zachowaj ekran przerwy
+	Resume the program	Wznów program
+	Text at zero	Tekst po dojściu do zera
+	Text position	Położenie tekstu
+	Top left	U góry po lewej
+	Top center	U góry pośrodku
+	Top right	U góry po prawej
+	Middle left	Pośrodku po lewej
+	Middle right	Pośrodku po prawej
+	Bottom left	Na dole po lewej
+	Bottom center	Na dole pośrodku
+	Bottom right	Na dole po prawej
+	Text size	Rozmiar tekstu
+	% of the canvas height	% wysokości płótna
+	Text color	Kolor tekstu
+	Mute the program audio while paused	Wycisz dźwięk programu podczas przerwy
+	PAUSED	WSTRZYMANO
+	Paused for {time}	Przerwa trwa {time}
+	Pause	Wstrzymaj
+	Resume	Wznów
+	Resume, {time} left	Wznów, pozostało {time}
+	Resume, paused for {time}	Wznów, przerwa trwa {time}
+	Pause options	Opcje przerwy
+	Pause for 1 Minute	Przerwa na 1 minutę
+	Pause for 2 Minutes	Przerwa na 2 minuty
+	Pause for 5 Minutes	Przerwa na 5 minut
+	Pause for 10 Minutes	Przerwa na 10 minut
+	Pause for 15 Minutes	Przerwa na 15 minut
+	Pause Without a Countdown	Przerwa bez odliczania
+	Pause Screen Settings…	Ustawienia ekranu przerwy…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Wstrzymano. Widzowie widzą ekran przerwy.
+	Paused. Viewers see the pause screen. Back in {time}.	Wstrzymano. Widzowie widzą ekran przerwy. Powrót za {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Wstrzymano. Widzowie widzą ekran przerwy. Odliczanie się skończyło.
+	Paused for {time}. Viewers see the pause screen.	Przerwa trwa {time}. Widzowie widzą ekran przerwy.
+	The program resumed	Program został wznowiony
+@msg	The program is paused	Program jest wstrzymany
+@msg	The program resumed	Program został wznowiony
+@msg	The countdown ended	Odliczanie się skończyło
+@msg	The pause screen's media could not be shown: {error}	Nie można wyświetlić multimediów ekranu przerwy: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Nie można wyświetlić odliczania ekranu przerwy: {error}
+@msg	the countdown text needs {time} where the remaining time goes	tekst odliczania musi zawierać {time} w miejscu pozostałego czasu
+@msg	the countdown text holds {time} more than once	tekst odliczania zawiera {time} więcej niż raz
+@msg	the countdown text is longer than 200 characters	tekst odliczania jest dłuższy niż 200 znaków
 	Filter delay	Opóźnienie filtrów
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Filtry audio tego źródła opóźniają jego dźwięk o {frames} próbek przy 48 kHz

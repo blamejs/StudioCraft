@@ -549,6 +549,7 @@ menu	Transform	التحويل
 @msg	there is already a scene collection named `{name}`	توجد مجموعة مشاهد باسم `{name}` بالفعل
 @msg	the last scene collection can't be removed	لا يمكن إزالة آخر مجموعة مشاهد
 @msg	the last profile can't be removed	لا يمكن إزالة آخر ملف تعريف
+@msg	Resume before switching the profile	استأنف الإخراج النهائي قبل تبديل ملف التعريف
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	التحقق من التحديثات متوقف في هذه الجلسة (--no-prefs، أو تشغيل بنص برمجي، أو اختبار)
 @msg	there are already {count} dock layouts; remove one first	يوجد بالفعل {count} من تخطيطات اللوحات؛ أزل واحدًا أولًا
 @msg	a name needs 1 to 100 characters	يجب أن يتكوّن الاسم من 1 إلى 100 حرف
@@ -564,5 +565,67 @@ menu	Transform	التحويل
 	Custom	مخصص
 	Fill Screen	ملء الشاشة
 @msg	The scenes could not be laid out for the new canvas: {error}	تعذّر ترتيب المشاهد للوحة الجديدة: {error}
+	Pause Program	إيقاف الإخراج النهائي مؤقتًا
+	Resume Program	استئناف الإخراج النهائي
+	Pause or Resume Program	إيقاف الإخراج النهائي مؤقتًا أو استئنافه
+	Add Time to the Pause	إضافة وقت إلى الإيقاف المؤقت
+	Pause Status	حالة الإيقاف المؤقت
+	Add a Minute to the Pause	إضافة دقيقة إلى الإيقاف المؤقت
+	Pause screen	شاشة الإيقاف المؤقت
+	Picture or video	صورة أو فيديو
+	Pictures and videos	الصور ومقاطع الفيديو
+	Picture size	حجم الصورة
+	Fit inside the canvas	ملاءمة داخل اللوحة
+	Fill the canvas	ملء اللوحة
+	Stretch to the canvas	تمديد إلى حجم اللوحة
+	Countdown	العد التنازلي
+	0 shows no countdown	القيمة 0 لا تعرض عدًا تنازليًا
+	Countdown text	نص العد التنازلي
+	{time} shows the time left	يُعرض الوقت المتبقي مكان {time}
+	At zero	عند الصفر
+	Keep the pause screen	إبقاء شاشة الإيقاف المؤقت
+	Resume the program	استئناف الإخراج النهائي
+	Text at zero	النص عند الصفر
+	Text position	موضع النص
+	Top left	أعلى اليسار
+	Top center	أعلى الوسط
+	Top right	أعلى اليمين
+	Middle left	وسط اليسار
+	Middle right	وسط اليمين
+	Bottom left	أسفل اليسار
+	Bottom center	أسفل الوسط
+	Bottom right	أسفل اليمين
+	Text size	حجم النص
+	% of the canvas height	% من ارتفاع اللوحة
+	Text color	لون النص
+	Mute the program audio while paused	كتم صوت الإخراج النهائي أثناء الإيقاف المؤقت
+	PAUSED	متوقف مؤقتًا
+	Paused for {time}	متوقف مؤقتًا منذ {time}
+	Pause	إيقاف مؤقت
+	Resume	استئناف
+	Resume, {time} left	استئناف، يتبقى {time}
+	Resume, paused for {time}	استئناف، متوقف مؤقتًا منذ {time}
+	Pause options	خيارات الإيقاف المؤقت
+	Pause for 1 Minute	إيقاف مؤقت لمدة دقيقة واحدة
+	Pause for 2 Minutes	إيقاف مؤقت لمدة دقيقتين
+	Pause for 5 Minutes	إيقاف مؤقت لمدة 5 دقائق
+	Pause for 10 Minutes	إيقاف مؤقت لمدة 10 دقائق
+	Pause for 15 Minutes	إيقاف مؤقت لمدة 15 دقيقة
+	Pause Without a Countdown	إيقاف مؤقت بدون عد تنازلي
+	Pause Screen Settings…	إعدادات شاشة الإيقاف المؤقت…
+	+1 min	+1 دقيقة
+	Paused. Viewers see the pause screen.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت.
+	Paused. Viewers see the pause screen. Back in {time}.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت. العودة بعد {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت. انتهى العد التنازلي.
+	Paused for {time}. Viewers see the pause screen.	متوقف مؤقتًا منذ {time}. يرى المشاهدون شاشة الإيقاف المؤقت.
+	The program resumed	استُؤنف الإخراج النهائي
+@msg	The program is paused	الإخراج النهائي متوقف مؤقتًا
+@msg	The program resumed	استُؤنف الإخراج النهائي
+@msg	The countdown ended	انتهى العد التنازلي
+@msg	The pause screen's media could not be shown: {error}	تعذّر عرض وسائط شاشة الإيقاف المؤقت: {error}
+@msg	The pause screen's countdown could not be shown: {error}	تعذّر عرض العد التنازلي لشاشة الإيقاف المؤقت: {error}
+@msg	the countdown text needs {time} where the remaining time goes	يحتاج نص العد التنازلي إلى {time} في موضع الوقت المتبقي
+@msg	the countdown text holds {time} more than once	يحتوي نص العد التنازلي على {time} أكثر من مرة
+@msg	the countdown text is longer than 200 characters	نص العد التنازلي أطول من 200 حرف
 	Filter delay	تأخير المرشحات
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	تؤخر مرشحات الصوت في هذا المصدر صوته بمقدار {frames} عينة عند 48 كيلوهرتز

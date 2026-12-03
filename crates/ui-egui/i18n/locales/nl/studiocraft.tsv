@@ -551,6 +551,7 @@ menu	Transform	Transformeren
 @msg	there is already a scene collection named `{name}`	er is al een scèneverzameling met de naam `{name}`
 @msg	the last scene collection can't be removed	de laatste scèneverzameling kan niet worden verwijderd
 @msg	the last profile can't be removed	het laatste profiel kan niet worden verwijderd
+@msg	Resume before switching the profile	Hervat het programma voordat het profiel wordt gewisseld
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	controleren op updates staat uit in deze sessie (--no-prefs, een scriptrun of een test)
 @msg	there are already {count} dock layouts; remove one first	er zijn al {count} dockindelingen; verwijder er eerst een
 @msg	a name needs 1 to 100 characters	een naam heeft 1 tot 100 tekens nodig
@@ -566,5 +567,67 @@ menu	Transform	Transformeren
 	Custom	Aangepast
 	Fill Screen	Scherm vullen
 @msg	The scenes could not be laid out for the new canvas: {error}	De scènes konden niet voor het nieuwe canvas worden ingedeeld: {error}
+	Pause Program	Programma pauzeren
+	Resume Program	Programma hervatten
+	Pause or Resume Program	Programma pauzeren of hervatten
+	Add Time to the Pause	Tijd aan de pauze toevoegen
+	Pause Status	Pauzestatus
+	Add a Minute to the Pause	Een minuut aan de pauze toevoegen
+	Pause screen	Pauzescherm
+	Picture or video	Afbeelding of video
+	Pictures and videos	Afbeeldingen en video's
+	Picture size	Afbeeldingsgrootte
+	Fit inside the canvas	Binnen het canvas passen
+	Fill the canvas	Het canvas vullen
+	Stretch to the canvas	Uitrekken tot het canvas
+	Countdown	Aftellen
+	0 shows no countdown	0 toont geen aftelling
+	Countdown text	Afteltekst
+	{time} shows the time left	{time} toont de resterende tijd
+	At zero	Bij nul
+	Keep the pause screen	Pauzescherm laten staan
+	Resume the program	Programma hervatten
+	Text at zero	Tekst bij nul
+	Text position	Tekstpositie
+	Top left	Linksboven
+	Top center	Midden boven
+	Top right	Rechtsboven
+	Middle left	Midden links
+	Middle right	Midden rechts
+	Bottom left	Linksonder
+	Bottom center	Midden onder
+	Bottom right	Rechtsonder
+	Text size	Tekstgrootte
+	% of the canvas height	% van de canvashoogte
+	Text color	Tekstkleur
+	Mute the program audio while paused	Programma-audio dempen tijdens de pauze
+	PAUSED	GEPAUZEERD
+	Paused for {time}	Al {time} gepauzeerd
+	Pause	Pauze
+	Resume	Hervatten
+	Resume, {time} left	Hervatten, nog {time}
+	Resume, paused for {time}	Hervatten, al {time} gepauzeerd
+	Pause options	Pauze-opties
+	Pause for 1 Minute	1 minuut pauzeren
+	Pause for 2 Minutes	2 minuten pauzeren
+	Pause for 5 Minutes	5 minuten pauzeren
+	Pause for 10 Minutes	10 minuten pauzeren
+	Pause for 15 Minutes	15 minuten pauzeren
+	Pause Without a Countdown	Pauzeren zonder aftellen
+	Pause Screen Settings…	Instellingen voor het pauzescherm…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Gepauzeerd. Kijkers zien het pauzescherm.
+	Paused. Viewers see the pause screen. Back in {time}.	Gepauzeerd. Kijkers zien het pauzescherm. Terug over {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Gepauzeerd. Kijkers zien het pauzescherm. Het aftellen is afgelopen.
+	Paused for {time}. Viewers see the pause screen.	Al {time} gepauzeerd. Kijkers zien het pauzescherm.
+	The program resumed	Het programma is hervat
+@msg	The program is paused	Het programma is gepauzeerd
+@msg	The program resumed	Het programma is hervat
+@msg	The countdown ended	Het aftellen is afgelopen
+@msg	The pause screen's media could not be shown: {error}	De media van het pauzescherm konden niet worden getoond: {error}
+@msg	The pause screen's countdown could not be shown: {error}	De aftelling van het pauzescherm kon niet worden getoond: {error}
+@msg	the countdown text needs {time} where the remaining time goes	de afteltekst heeft {time} nodig op de plek van de resterende tijd
+@msg	the countdown text holds {time} more than once	de afteltekst bevat {time} meer dan eens
+@msg	the countdown text is longer than 200 characters	de afteltekst is langer dan 200 tekens
 	Filter delay	Filtervertraging
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	De audiofilters van deze bron vertragen het geluid met {frames} samples bij 48 kHz

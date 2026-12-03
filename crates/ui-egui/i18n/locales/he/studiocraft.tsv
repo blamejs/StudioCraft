@@ -542,6 +542,7 @@ menu	Transform	שינוי צורה
 @msg	there is already a scene collection named `{name}`	כבר יש אוסף סצנות בשם `{name}`
 @msg	the last scene collection can't be removed	לא ניתן להסיר את אוסף הסצנות האחרון
 @msg	the last profile can't be removed	לא ניתן להסיר את הפרופיל האחרון
+@msg	Resume before switching the profile	יש לחדש את הפלט הסופי לפני החלפת הפרופיל
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	בדיקת העדכונים כבויה בהפעלה זו (--no-prefs, הרצה מתוך סקריפט או בדיקה)
 @msg	there are already {count} dock layouts; remove one first	כבר יש {count} פריסות חלוניות; יש להסיר אחת תחילה
 @msg	a name needs 1 to 100 characters	שם צריך להכיל 1 עד 100 תווים
@@ -557,5 +558,67 @@ menu	Transform	שינוי צורה
 	Custom	מותאם אישית
 	Fill Screen	מילוי המסך
 @msg	The scenes could not be laid out for the new canvas: {error}	לא ניתן היה לסדר את הסצנות למשטח החדש: {error}
+	Pause Program	השהיית הפלט הסופי
+	Resume Program	חידוש הפלט הסופי
+	Pause or Resume Program	השהיה או חידוש של הפלט הסופי
+	Add Time to the Pause	הוספת זמן להשהיה
+	Pause Status	מצב ההשהיה
+	Add a Minute to the Pause	הוספת דקה להשהיה
+	Pause screen	מסך השהיה
+	Picture or video	תמונה או וידאו
+	Pictures and videos	תמונות וסרטוני וידאו
+	Picture size	גודל התמונה
+	Fit inside the canvas	התאמה לתוך המשטח
+	Fill the canvas	מילוי המשטח
+	Stretch to the canvas	מתיחה לגודל המשטח
+	Countdown	ספירה לאחור
+	0 shows no countdown	0 מבטל את הספירה לאחור
+	Countdown text	טקסט הספירה לאחור
+	{time} shows the time left	הזמן שנותר יוצג במקום {time}
+	At zero	באפס
+	Keep the pause screen	השארת מסך ההשהיה
+	Resume the program	חידוש הפלט הסופי
+	Text at zero	טקסט באפס
+	Text position	מיקום הטקסט
+	Top left	למעלה משמאל
+	Top center	למעלה במרכז
+	Top right	למעלה מימין
+	Middle left	באמצע משמאל
+	Middle right	באמצע מימין
+	Bottom left	למטה משמאל
+	Bottom center	למטה במרכז
+	Bottom right	למטה מימין
+	Text size	גודל הטקסט
+	% of the canvas height	% מגובה המשטח
+	Text color	צבע הטקסט
+	Mute the program audio while paused	השתקת השמע של הפלט הסופי בזמן ההשהיה
+	PAUSED	מושהה
+	Paused for {time}	מושהה כבר {time}
+	Pause	השהיה
+	Resume	חידוש
+	Resume, {time} left	חידוש, נותרו {time}
+	Resume, paused for {time}	חידוש, מושהה כבר {time}
+	Pause options	אפשרויות השהיה
+	Pause for 1 Minute	השהיה לדקה אחת
+	Pause for 2 Minutes	השהיה לשתי דקות
+	Pause for 5 Minutes	השהיה ל־5 דקות
+	Pause for 10 Minutes	השהיה ל־10 דקות
+	Pause for 15 Minutes	השהיה ל־15 דקות
+	Pause Without a Countdown	השהיה ללא ספירה לאחור
+	Pause Screen Settings…	הגדרות מסך ההשהיה…
+	+1 min	+1 דקה
+	Paused. Viewers see the pause screen.	מושהה. הצופים רואים את מסך ההשהיה.
+	Paused. Viewers see the pause screen. Back in {time}.	מושהה. הצופים רואים את מסך ההשהיה. חוזרים בעוד {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	מושהה. הצופים רואים את מסך ההשהיה. הספירה לאחור הסתיימה.
+	Paused for {time}. Viewers see the pause screen.	מושהה כבר {time}. הצופים רואים את מסך ההשהיה.
+	The program resumed	הפלט הסופי חודש
+@msg	The program is paused	הפלט הסופי מושהה
+@msg	The program resumed	הפלט הסופי חודש
+@msg	The countdown ended	הספירה לאחור הסתיימה
+@msg	The pause screen's media could not be shown: {error}	לא ניתן להציג את המדיה של מסך ההשהיה: {error}
+@msg	The pause screen's countdown could not be shown: {error}	לא ניתן להציג את הספירה לאחור של מסך ההשהיה: {error}
+@msg	the countdown text needs {time} where the remaining time goes	טקסט הספירה לאחור צריך לכלול את {time} במקום שבו מופיע הזמן שנותר
+@msg	the countdown text holds {time} more than once	טקסט הספירה לאחור כולל את {time} יותר מפעם אחת
+@msg	the countdown text is longer than 200 characters	טקסט הספירה לאחור ארוך מ־200 תווים
 	Filter delay	השהיית המסננים
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	מסנני השמע של מקור זה משהים את הצליל שלו ב-{frames} דגימות ב-48 קילוהרץ

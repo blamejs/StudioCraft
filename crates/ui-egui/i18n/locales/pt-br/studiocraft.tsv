@@ -560,6 +560,7 @@ menu	Transform	Transformar
 @msg	there is already a scene collection named `{name}`	já existe uma coleção de cenas chamada `{name}`
 @msg	the last scene collection can't be removed	a última coleção de cenas não pode ser removida
 @msg	the last profile can't be removed	o último perfil não pode ser removido
+@msg	Resume before switching the profile	Retome o programa antes de trocar de perfil
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	a busca por atualizações está desativada nesta sessão (--no-prefs, uma execução por script ou um teste)
 @msg	there are already {count} dock layouts; remove one first	já existem {count} layouts dos painéis; remova um primeiro
 @msg	a name needs 1 to 100 characters	um nome precisa ter de 1 a 100 caracteres
@@ -575,5 +576,67 @@ menu	Transform	Transformar
 	Custom	Personalizado
 	Fill Screen	Preencher a tela
 @msg	The scenes could not be laid out for the new canvas: {error}	Não foi possível reorganizar as cenas para a nova tela de pintura: {error}
+	Pause Program	Pausar o programa
+	Resume Program	Retomar o programa
+	Pause or Resume Program	Pausar ou retomar o programa
+	Add Time to the Pause	Adicionar tempo à pausa
+	Pause Status	Status da pausa
+	Add a Minute to the Pause	Adicionar um minuto à pausa
+	Pause screen	Tela de pausa
+	Picture or video	Imagem ou vídeo
+	Pictures and videos	Imagens e vídeos
+	Picture size	Tamanho da imagem
+	Fit inside the canvas	Ajustar dentro da tela de pintura
+	Fill the canvas	Preencher a tela de pintura
+	Stretch to the canvas	Esticar até a tela de pintura
+	Countdown	Contagem regressiva
+	0 shows no countdown	0 não mostra contagem regressiva
+	Countdown text	Texto da contagem regressiva
+	{time} shows the time left	{time} mostra o tempo restante
+	At zero	Ao chegar a zero
+	Keep the pause screen	Manter a tela de pausa
+	Resume the program	Retomar o programa
+	Text at zero	Texto ao chegar a zero
+	Text position	Posição do texto
+	Top left	Superior esquerdo
+	Top center	Superior central
+	Top right	Superior direito
+	Middle left	Meio à esquerda
+	Middle right	Meio à direita
+	Bottom left	Inferior esquerdo
+	Bottom center	Inferior central
+	Bottom right	Inferior direito
+	Text size	Tamanho do texto
+	% of the canvas height	% da altura da tela de pintura
+	Text color	Cor do texto
+	Mute the program audio while paused	Silenciar o áudio do programa durante a pausa
+	PAUSED	PAUSADO
+	Paused for {time}	Pausado há {time}
+	Pause	Pausar
+	Resume	Retomar
+	Resume, {time} left	Retomar, faltam {time}
+	Resume, paused for {time}	Retomar, pausado há {time}
+	Pause options	Opções de pausa
+	Pause for 1 Minute	Pausar por 1 minuto
+	Pause for 2 Minutes	Pausar por 2 minutos
+	Pause for 5 Minutes	Pausar por 5 minutos
+	Pause for 10 Minutes	Pausar por 10 minutos
+	Pause for 15 Minutes	Pausar por 15 minutos
+	Pause Without a Countdown	Pausar sem contagem regressiva
+	Pause Screen Settings…	Configurações da tela de pausa…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Pausado. Os espectadores veem a tela de pausa.
+	Paused. Viewers see the pause screen. Back in {time}.	Pausado. Os espectadores veem a tela de pausa. Volta em {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pausado. Os espectadores veem a tela de pausa. A contagem regressiva terminou.
+	Paused for {time}. Viewers see the pause screen.	Pausado há {time}. Os espectadores veem a tela de pausa.
+	The program resumed	O programa foi retomado
+@msg	The program is paused	O programa está pausado
+@msg	The program resumed	O programa foi retomado
+@msg	The countdown ended	A contagem regressiva terminou
+@msg	The pause screen's media could not be shown: {error}	Não foi possível mostrar a mídia da tela de pausa: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Não foi possível mostrar a contagem regressiva da tela de pausa: {error}
+@msg	the countdown text needs {time} where the remaining time goes	o texto da contagem regressiva precisa de {time} onde fica o tempo restante
+@msg	the countdown text holds {time} more than once	o texto da contagem regressiva contém {time} mais de uma vez
+@msg	the countdown text is longer than 200 characters	o texto da contagem regressiva tem mais de 200 caracteres
 	Filter delay	Atraso dos filtros
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Os filtros de áudio desta fonte atrasam o som em {frames} amostras a 48 kHz

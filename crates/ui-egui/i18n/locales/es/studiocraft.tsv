@@ -564,6 +564,7 @@ menu	Transform	Transformar
 @msg	there is already a scene collection named `{name}`	ya hay una colección de escenas llamada `{name}`
 @msg	the last scene collection can't be removed	no se puede quitar la última colección de escenas
 @msg	the last profile can't be removed	no se puede quitar el último perfil
+@msg	Resume before switching the profile	Reanude el programa antes de cambiar de perfil
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	la búsqueda de actualizaciones está desactivada en esta sesión (--no-prefs, una ejecución con script o una prueba)
 @msg	there are already {count} dock layouts; remove one first	ya hay {count} diseños de paneles; quita uno primero
 @msg	a name needs 1 to 100 characters	un nombre necesita de 1 a 100 caracteres
@@ -579,5 +580,67 @@ menu	Transform	Transformar
 	Custom	Personalizado
 	Fill Screen	Llenar la pantalla
 @msg	The scenes could not be laid out for the new canvas: {error}	No se pudieron reorganizar las escenas para el nuevo lienzo: {error}
+	Pause Program	Pausar el programa
+	Resume Program	Reanudar el programa
+	Pause or Resume Program	Pausar o reanudar el programa
+	Add Time to the Pause	Agregar tiempo a la pausa
+	Pause Status	Estado de la pausa
+	Add a Minute to the Pause	Agregar un minuto a la pausa
+	Pause screen	Pantalla de pausa
+	Picture or video	Imagen o video
+	Pictures and videos	Imágenes y videos
+	Picture size	Tamaño de la imagen
+	Fit inside the canvas	Ajustar dentro del lienzo
+	Fill the canvas	Llenar el lienzo
+	Stretch to the canvas	Estirar al lienzo
+	Countdown	Cuenta regresiva
+	0 shows no countdown	0 no muestra cuenta regresiva
+	Countdown text	Texto de la cuenta regresiva
+	{time} shows the time left	{time} muestra el tiempo restante
+	At zero	Al llegar a cero
+	Keep the pause screen	Mantener la pantalla de pausa
+	Resume the program	Reanudar el programa
+	Text at zero	Texto al llegar a cero
+	Text position	Posición del texto
+	Top left	Arriba a la izquierda
+	Top center	Arriba en el centro
+	Top right	Arriba a la derecha
+	Middle left	En el medio a la izquierda
+	Middle right	En el medio a la derecha
+	Bottom left	Abajo a la izquierda
+	Bottom center	Abajo en el centro
+	Bottom right	Abajo a la derecha
+	Text size	Tamaño del texto
+	% of the canvas height	% de la altura del lienzo
+	Text color	Color del texto
+	Mute the program audio while paused	Silenciar el audio del programa durante la pausa
+	PAUSED	EN PAUSA
+	Paused for {time}	En pausa desde hace {time}
+	Pause	Pausar
+	Resume	Reanudar
+	Resume, {time} left	Reanudar, quedan {time}
+	Resume, paused for {time}	Reanudar, en pausa desde hace {time}
+	Pause options	Opciones de pausa
+	Pause for 1 Minute	Pausar 1 minuto
+	Pause for 2 Minutes	Pausar 2 minutos
+	Pause for 5 Minutes	Pausar 5 minutos
+	Pause for 10 Minutes	Pausar 10 minutos
+	Pause for 15 Minutes	Pausar 15 minutos
+	Pause Without a Countdown	Pausar sin cuenta regresiva
+	Pause Screen Settings…	Configuración de la pantalla de pausa…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	En pausa. Los espectadores ven la pantalla de pausa.
+	Paused. Viewers see the pause screen. Back in {time}.	En pausa. Los espectadores ven la pantalla de pausa. Volvemos en {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	En pausa. Los espectadores ven la pantalla de pausa. La cuenta regresiva terminó.
+	Paused for {time}. Viewers see the pause screen.	En pausa desde hace {time}. Los espectadores ven la pantalla de pausa.
+	The program resumed	El programa se reanudó
+@msg	The program is paused	El programa está en pausa
+@msg	The program resumed	El programa se reanudó
+@msg	The countdown ended	La cuenta regresiva terminó
+@msg	The pause screen's media could not be shown: {error}	No se pudo mostrar el contenido multimedia de la pantalla de pausa: {error}
+@msg	The pause screen's countdown could not be shown: {error}	No se pudo mostrar la cuenta regresiva de la pantalla de pausa: {error}
+@msg	the countdown text needs {time} where the remaining time goes	el texto de la cuenta regresiva necesita {time} donde va el tiempo restante
+@msg	the countdown text holds {time} more than once	el texto de la cuenta regresiva contiene {time} más de una vez
+@msg	the countdown text is longer than 200 characters	el texto de la cuenta regresiva tiene más de 200 caracteres
 	Filter delay	Retardo de los filtros
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Los filtros de audio de esta fuente retrasan su sonido {frames} muestras a 48 kHz

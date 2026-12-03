@@ -561,6 +561,7 @@ menu	Transform	Transformace
 @msg	there is already a scene collection named `{name}`	kolekce scén s názvem `{name}` už existuje
 @msg	the last scene collection can't be removed	poslední kolekci scén nelze odebrat
 @msg	the last profile can't be removed	poslední profil nelze odebrat
+@msg	Resume before switching the profile	Před přepnutím profilu obnovte program
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	kontrola aktualizací je v této relaci vypnutá (--no-prefs, spuštění skriptem nebo test)
 @msg	there are already {count} dock layouts; remove one first	rozvržení panelů je už {count}; nejprve jedno odeberte
 @msg	a name needs 1 to 100 characters	název musí mít 1 až 100 znaků
@@ -577,5 +578,67 @@ menu	Transform	Transformace
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Vyplnit obrazovku
 @msg	The scenes could not be laid out for the new canvas: {error}	Scény nešlo rozmístit pro nové plátno: {error}
+	Pause Program	Pozastavit program
+	Resume Program	Obnovit program
+	Pause or Resume Program	Pozastavit nebo obnovit program
+	Add Time to the Pause	Prodloužit přestávku
+	Pause Status	Stav přestávky
+	Add a Minute to the Pause	Prodloužit přestávku o minutu
+	Pause screen	Obrazovka přestávky
+	Picture or video	Obrázek nebo video
+	Pictures and videos	Obrázky a videa
+	Picture size	Velikost obrázku
+	Fit inside the canvas	Přizpůsobit plátnu
+	Fill the canvas	Vyplnit plátno
+	Stretch to the canvas	Roztáhnout na plátno
+	Countdown	Odpočet
+	0 shows no countdown	0 nezobrazí odpočet
+	Countdown text	Text odpočtu
+	{time} shows the time left	{time} zobrazí zbývající čas
+	At zero	Při nule
+	Keep the pause screen	Ponechat obrazovku přestávky
+	Resume the program	Obnovit program
+	Text at zero	Text při nule
+	Text position	Umístění textu
+	Top left	Vlevo nahoře
+	Top center	Uprostřed nahoře
+	Top right	Vpravo nahoře
+	Middle left	Vlevo uprostřed
+	Middle right	Vpravo uprostřed
+	Bottom left	Vlevo dole
+	Bottom center	Uprostřed dole
+	Bottom right	Vpravo dole
+	Text size	Velikost textu
+	% of the canvas height	% výšky plátna
+	Text color	Barva textu
+	Mute the program audio while paused	Během přestávky ztlumit zvuk programu
+	PAUSED	POZASTAVENO
+	Paused for {time}	Pozastaveno {time}
+	Pause	Pozastavit
+	Resume	Obnovit
+	Resume, {time} left	Obnovit, zbývá {time}
+	Resume, paused for {time}	Obnovit, pozastaveno {time}
+	Pause options	Možnosti přestávky
+	Pause for 1 Minute	Přestávka na 1 minutu
+	Pause for 2 Minutes	Přestávka na 2 minuty
+	Pause for 5 Minutes	Přestávka na 5 minut
+	Pause for 10 Minutes	Přestávka na 10 minut
+	Pause for 15 Minutes	Přestávka na 15 minut
+	Pause Without a Countdown	Přestávka bez odpočtu
+	Pause Screen Settings…	Nastavení obrazovky přestávky…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Pozastaveno. Diváci vidí obrazovku přestávky.
+	Paused. Viewers see the pause screen. Back in {time}.	Pozastaveno. Diváci vidí obrazovku přestávky. Zpět za {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pozastaveno. Diváci vidí obrazovku přestávky. Odpočet skončil.
+	Paused for {time}. Viewers see the pause screen.	Pozastaveno {time}. Diváci vidí obrazovku přestávky.
+	The program resumed	Program byl obnoven
+@msg	The program is paused	Program je pozastaven
+@msg	The program resumed	Program byl obnoven
+@msg	The countdown ended	Odpočet skončil
+@msg	The pause screen's media could not be shown: {error}	Média obrazovky přestávky nelze zobrazit: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Odpočet obrazovky přestávky nelze zobrazit: {error}
+@msg	the countdown text needs {time} where the remaining time goes	text odpočtu potřebuje {time} v místě zbývajícího času
+@msg	the countdown text holds {time} more than once	text odpočtu obsahuje {time} víckrát
+@msg	the countdown text is longer than 200 characters	text odpočtu je delší než 200 znaků
 	Filter delay	Zpoždění filtrů
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Zvukové filtry tohoto zdroje zpožďují jeho zvuk o {frames} vzorků při 48 kHz

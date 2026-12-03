@@ -570,6 +570,7 @@ menu	Transform	Преобразование
 @msg	there is already a scene collection named `{name}`	коллекция сцен с именем `{name}` уже есть
 @msg	the last scene collection can't be removed	последнюю коллекцию сцен нельзя удалить
 @msg	the last profile can't be removed	последний профиль нельзя удалить
+@msg	Resume before switching the profile	Возобновите программу перед сменой профиля
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	проверка обновлений в этом сеансе выключена (--no-prefs, запуск из скрипта или тест)
 @msg	there are already {count} dock layouts; remove one first	раскладок панелей уже {count}; сначала удалите одну
 @msg	a name needs 1 to 100 characters	имя должно содержать от 1 до 100 символов
@@ -586,5 +587,67 @@ menu	Transform	Преобразование
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Заполнить экран
 @msg	The scenes could not be laid out for the new canvas: {error}	Не удалось расположить сцены для нового холста: {error}
+	Pause Program	Приостановить программу
+	Resume Program	Возобновить программу
+	Pause or Resume Program	Приостановить или возобновить программу
+	Add Time to the Pause	Продлить паузу
+	Pause Status	Состояние паузы
+	Add a Minute to the Pause	Продлить паузу на минуту
+	Pause screen	Экран паузы
+	Picture or video	Изображение или видео
+	Pictures and videos	Изображения и видео
+	Picture size	Размер изображения
+	Fit inside the canvas	Вписать в холст
+	Fill the canvas	Заполнить холст
+	Stretch to the canvas	Растянуть по холсту
+	Countdown	Обратный отсчёт
+	0 shows no countdown	Значение 0 отключает обратный отсчёт
+	Countdown text	Текст обратного отсчёта
+	{time} shows the time left	{time} показывает оставшееся время
+	At zero	На нуле
+	Keep the pause screen	Оставить экран паузы
+	Resume the program	Возобновить программу
+	Text at zero	Текст на нуле
+	Text position	Положение текста
+	Top left	Слева вверху
+	Top center	По центру вверху
+	Top right	Справа вверху
+	Middle left	Слева посередине
+	Middle right	Справа посередине
+	Bottom left	Слева внизу
+	Bottom center	По центру внизу
+	Bottom right	Справа внизу
+	Text size	Размер текста
+	% of the canvas height	% высоты холста
+	Text color	Цвет текста
+	Mute the program audio while paused	Выключать звук программы во время паузы
+	PAUSED	ПАУЗА
+	Paused for {time}	На паузе {time}
+	Pause	Пауза
+	Resume	Возобновить
+	Resume, {time} left	Возобновить, осталось {time}
+	Resume, paused for {time}	Возобновить, на паузе {time}
+	Pause options	Параметры паузы
+	Pause for 1 Minute	Пауза на 1 минуту
+	Pause for 2 Minutes	Пауза на 2 минуты
+	Pause for 5 Minutes	Пауза на 5 минут
+	Pause for 10 Minutes	Пауза на 10 минут
+	Pause for 15 Minutes	Пауза на 15 минут
+	Pause Without a Countdown	Пауза без обратного отсчёта
+	Pause Screen Settings…	Настройки экрана паузы…
+	+1 min	+1 мин
+	Paused. Viewers see the pause screen.	Пауза. Зрители видят экран паузы.
+	Paused. Viewers see the pause screen. Back in {time}.	Пауза. Зрители видят экран паузы. Возвращение через {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Пауза. Зрители видят экран паузы. Обратный отсчёт закончился.
+	Paused for {time}. Viewers see the pause screen.	На паузе {time}. Зрители видят экран паузы.
+	The program resumed	Программа возобновлена
+@msg	The program is paused	Программа приостановлена
+@msg	The program resumed	Программа возобновлена
+@msg	The countdown ended	Обратный отсчёт закончился
+@msg	The pause screen's media could not be shown: {error}	Не удалось показать медиафайл экрана паузы: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Не удалось показать обратный отсчёт экрана паузы: {error}
+@msg	the countdown text needs {time} where the remaining time goes	в тексте обратного отсчёта нужен {time} на месте оставшегося времени
+@msg	the countdown text holds {time} more than once	текст обратного отсчёта содержит {time} больше одного раза
+@msg	the countdown text is longer than 200 characters	текст обратного отсчёта длиннее 200 символов
 	Filter delay	Задержка фильтров
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Аудиофильтры этого источника задерживают его звук на {frames} сэмплов при 48 кГц

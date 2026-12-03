@@ -570,6 +570,7 @@ menu	Transform	Transformer
 @msg	there is already a scene collection named `{name}`	une collection de scènes s'appelle déjà `{name}`
 @msg	the last scene collection can't be removed	la dernière collection de scènes ne peut pas être supprimée
 @msg	the last profile can't be removed	le dernier profil ne peut pas être supprimé
+@msg	Resume before switching the profile	Reprenez le programme avant de changer de profil
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	la recherche de mises à jour est désactivée dans cette session (--no-prefs, une exécution par script ou un test)
 @msg	there are already {count} dock layouts; remove one first	il y a déjà {count} dispositions des docks ; supprimez-en une d'abord
 @msg	a name needs 1 to 100 characters	un nom doit comporter de 1 à 100 caractères
@@ -586,5 +587,67 @@ menu	Transform	Transformer
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Remplir l'écran
 @msg	The scenes could not be laid out for the new canvas: {error}	Les scènes n'ont pas pu être disposées pour le nouveau canevas : {error}
+	Pause Program	Mettre le programme en pause
+	Resume Program	Reprendre le programme
+	Pause or Resume Program	Mettre en pause ou reprendre le programme
+	Add Time to the Pause	Ajouter du temps à la pause
+	Pause Status	État de la pause
+	Add a Minute to the Pause	Ajouter une minute à la pause
+	Pause screen	Écran de pause
+	Picture or video	Image ou vidéo
+	Pictures and videos	Images et vidéos
+	Picture size	Taille de l'image
+	Fit inside the canvas	Ajuster dans le canevas
+	Fill the canvas	Remplir le canevas
+	Stretch to the canvas	Étirer sur le canevas
+	Countdown	Compte à rebours
+	0 shows no countdown	0 n'affiche aucun compte à rebours
+	Countdown text	Texte du compte à rebours
+	{time} shows the time left	{time} affiche le temps restant
+	At zero	À zéro
+	Keep the pause screen	Garder l'écran de pause
+	Resume the program	Reprendre le programme
+	Text at zero	Texte à zéro
+	Text position	Position du texte
+	Top left	En haut à gauche
+	Top center	En haut au centre
+	Top right	En haut à droite
+	Middle left	Au milieu à gauche
+	Middle right	Au milieu à droite
+	Bottom left	En bas à gauche
+	Bottom center	En bas au centre
+	Bottom right	En bas à droite
+	Text size	Taille du texte
+	% of the canvas height	% de la hauteur du canevas
+	Text color	Couleur du texte
+	Mute the program audio while paused	Couper le son du programme pendant la pause
+	PAUSED	EN PAUSE
+	Paused for {time}	En pause depuis {time}
+	Pause	Pause
+	Resume	Reprendre
+	Resume, {time} left	Reprendre, {time} restant
+	Resume, paused for {time}	Reprendre, en pause depuis {time}
+	Pause options	Options de pause
+	Pause for 1 Minute	Pause de 1 minute
+	Pause for 2 Minutes	Pause de 2 minutes
+	Pause for 5 Minutes	Pause de 5 minutes
+	Pause for 10 Minutes	Pause de 10 minutes
+	Pause for 15 Minutes	Pause de 15 minutes
+	Pause Without a Countdown	Pause sans compte à rebours
+	Pause Screen Settings…	Paramètres de l'écran de pause…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	En pause. Les spectateurs voient l'écran de pause.
+	Paused. Viewers see the pause screen. Back in {time}.	En pause. Les spectateurs voient l'écran de pause. Retour dans {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	En pause. Les spectateurs voient l'écran de pause. Le compte à rebours est terminé.
+	Paused for {time}. Viewers see the pause screen.	En pause depuis {time}. Les spectateurs voient l'écran de pause.
+	The program resumed	Le programme a repris
+@msg	The program is paused	Le programme est en pause
+@msg	The program resumed	Le programme a repris
+@msg	The countdown ended	Le compte à rebours est terminé
+@msg	The pause screen's media could not be shown: {error}	Le média de l'écran de pause n'a pas pu être affiché : {error}
+@msg	The pause screen's countdown could not be shown: {error}	Le compte à rebours de l'écran de pause n'a pas pu être affiché : {error}
+@msg	the countdown text needs {time} where the remaining time goes	le texte du compte à rebours doit contenir {time} à l'endroit du temps restant
+@msg	the countdown text holds {time} more than once	le texte du compte à rebours contient {time} plus d'une fois
+@msg	the countdown text is longer than 200 characters	le texte du compte à rebours dépasse 200 caractères
 	Filter delay	Délai des filtres
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Les filtres audio de cette source retardent son son de {frames} échantillons à 48 kHz
