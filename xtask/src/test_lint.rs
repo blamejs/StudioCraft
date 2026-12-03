@@ -757,6 +757,9 @@ fn changed_lines(root: &Path, base: &str) -> Result<BTreeMap<String, Option<BTre
             "--inter-hunk-context=0",
             "--no-color",
             "--no-ext-diff",
+            // A Rust file that git takes for binary (a NUL byte, or a `-diff` attribute) still gets
+            // a patch with its changed lines.
+            "--text",
             // A rename shows as a deletion and an addition, so both paths count as changed.
             "--no-renames",
             "--src-prefix=a/",
@@ -2038,7 +2041,15 @@ fn all_unguarded(v: &View) -> Vec<Hit> {
                     let start = head.bytes().rposition(|c| !is_ident(c)).map_or(0, |p| p + 1);
                     let receiver = &head[start..];
                     let plain = plain_local(receiver) && !head[..start].ends_with(['.', ':']);
-                    if plain {
+                    // An operand that may shrink the local after reading its size
+                    // (`{ let n = xs.len(); xs.clear(); n }`) guards nothing; a change before the
+                    // read (`{ xs = fetch(); xs.len() }`) is measured by it.
+                    let read = format!("{receiver}{g}");
+                    let kept = words(&body, receiver.as_bytes(), from, to)
+                        .into_iter()
+                        .filter(|&p| norm(&body[p..to]).starts_with(&read))
+                        .any(|p| !may_shrink(&body[..to], receiver.as_bytes(), p + receiver.len()));
+                    if plain && kept {
                         direct.push((receiver.to_owned(), to));
                     }
                     !plain
@@ -3429,7 +3440,7 @@ fn pinned_source(receiver: &str, body: &[u8], sizes: &Sizes) -> bool {
                         && sizes.receiver_literals(r).is_some_and(|want| sizes.literals(let_value(body, at, bound), bound).starts_with(&want))
                         && !touched_after(&body[..a.at], pinned, bound, pinned)
                         && !touched_after(body, root, bound, r)
-                        && selector_locals(r).into_iter().all(|s| s == root || !touched_after(body, s, bound, s))
+                        && selector_locals(r).into_iter().all(|s| s == root || !selector_touched(body, s, bound))
                         && !gives_alias(&body[..at], root, root_from)
                 });
             // The assertion compares the same call the receiver is bound to (`gaps(&word)`), so its
@@ -3537,6 +3548,25 @@ fn root_local(expr: &str) -> &str {
     &expr[..end]
 }
 
+/// Whether a prefix ends in field access or a path separator, rather than a range operator.
+fn field_or_path(prefix: &[u8]) -> bool {
+    let prefix = prefix.trim_ascii_end();
+    prefix.ends_with(b"::") || (prefix.ends_with(b".") && !prefix.ends_with(b".."))
+}
+
+/// Whether code after `from` may change the selector local `name` ([`touched_after`]). A field
+/// or a path segment of the same name (`settings.active`, `mode::active`) is another value.
+fn selector_touched(body: &[u8], name: &str, from: usize) -> bool {
+    let mut own = body.to_vec();
+    for at in words(body, name.as_bytes(), from, body.len()) {
+        let before = body[..at].trim_ascii_end();
+        if field_or_path(before) {
+            blank(&mut own, at, at + name.len());
+        }
+    }
+    touched_after(&own, name, from, name)
+}
+
 /// The plain locals an expression passes as call arguments or indexes after its root
 /// (`active` in `r.items(active)`, `i` in `rows[i]`): not method or field names, path segments,
 /// called names, closure parameters or `true` and `false`.
@@ -3556,7 +3586,7 @@ fn selector_locals(expr: &str) -> Vec<&str> {
         let word = &expr[start..at];
         let before = expr[..start].trim_end();
         let after = expr[at..].trim_start();
-        let named = before.ends_with(['.', ':', '|']) || after.starts_with(['(', '!', ':', '|']);
+        let named = field_or_path(before.as_bytes()) || before.ends_with([':', '|']) || after.starts_with(['(', '!', ':', '|']);
         if plain_local(word) && !named && !matches!(word, "true" | "false" | "as" | "mut") && !out.contains(&word) {
             out.push(word);
         }
@@ -4338,7 +4368,12 @@ fn may_change(body: &[u8], name: &[u8], from: usize, allow_growth: bool) -> bool
         "values",
     ];
     const ADDING: &[&str] = &["push", "push_back", "push_front", "insert", "extend"];
+    let local = std::str::from_utf8(name).is_ok_and(plain_local);
     words(body, name, from, body.len()).into_iter().any(|p| {
+        let prefix = body[..p].trim_ascii_end();
+        if local && field_or_path(prefix) {
+            return false;
+        }
         let after = &body[skip_ws(body, p + name.len())..];
         let assigned = (after.starts_with(b"=") && !after.starts_with(b"==") && !after.starts_with(b"=>"))
             || ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="].iter().any(|op| after.starts_with(op.as_bytes()));
@@ -4527,6 +4562,10 @@ fn bindings(body: &[u8]) -> Vec<Binding> {
 fn reads_counted_local(body: &[u8], all: &[Binding], from: usize, to: usize) -> bool {
     all.iter().filter(|b| b.counts && b.name != b"_").any(|b| {
         words(body, &b.name, from, to).into_iter().any(|p| {
+            let prefix = body[..p].trim_ascii_end();
+            if field_or_path(prefix) {
+                return false;
+            }
             let reaching = all.iter().rfind(|o| o.name == b.name && o.end <= p);
             reaching
                 .is_some_and(|r| r.counts && !may_shrink(&body[..p], &r.name, r.end) && r.source.as_ref().is_none_or(|s| !may_shrink(body, s, r.end)))
@@ -7131,6 +7170,28 @@ mod tests {
         assert_eq!(hits(good), []);
         let cleared = good.replace("    assert!(xs", "    xs.clear();\n    assert!(xs");
         assert_eq!(hits(&cleared), [(6, "all-unguarded")], "a length check of a collection cleared after it");
+        let field = good.replace("    assert!(xs", "    other.xs.clear();\n    assert!(xs");
+        assert_eq!(hits(&field), [], "a field cleared after checking the local's length");
+        let path = good.replace("    assert!(xs", "    other:: xs.clear();\n    assert!(xs");
+        assert_eq!(hits(&path), [], "a path cleared after checking the local's length");
+        let saved = good.replace("assert_eq!(xs.len(), 3);", "let n = xs.len(); assert_eq!(n, 3); other.xs.clear();");
+        assert_eq!(hits(&saved), [], "a field cleared after checking the local's saved length");
+        let count = good.replace("assert_eq!(xs.len(), 3);", "let n = xs.len(); assert_eq!(n, 3);");
+        assert_eq!(hits(&count), [], "an assertion on the saved length");
+        let range = count.replace("assert_eq!(n, 3)", "assert_eq!(0..n, 0..3)");
+        assert_eq!(hits(&range), [], "a range equality reads the saved length");
+        let inclusive = range.replace("0..", "0..=");
+        assert_eq!(hits(&inclusive), [], "an inclusive range equality reads the saved length");
+        let drained = good.replace("    assert!(xs", "    let _ = 0..xs.drain(..).count();\n    assert!(xs");
+        assert_eq!(hits(&drained), [(6, "all-unguarded")], "a range operand drains the collection after its length check");
+        let count_field = count.replace("assert_eq!(n, 3)", "assert_eq!(other.n, 3)");
+        assert_eq!(hits(&count_field), [(5, "all-unguarded")], "a field is not the saved length");
+        let spaced_count_field = count_field.replace("other.n", "other. n");
+        assert_eq!(hits(&spaced_count_field), [(5, "all-unguarded")], "whitespace before the field name");
+        let count_path = count.replace("assert_eq!(n, 3)", "assert_eq!(other::n, 3)");
+        assert_eq!(hits(&count_path), [(5, "all-unguarded")], "a path is not the saved length");
+        let spaced_count_path = count_path.replace("other::n", "other:: n");
+        assert_eq!(hits(&spaced_count_path), [(5, "all-unguarded")], "whitespace before the path segment");
         let replaced = good.replace("    assert!(xs", "    xs = g();\n    assert!(xs");
         assert_eq!(hits(&replaced), [(6, "all-unguarded")], "a length check of a collection replaced after it");
         let sorted = good.replace("    assert!(xs", "    xs.sort();\n    assert!(xs");
@@ -7139,6 +7200,14 @@ mod tests {
         assert_eq!(hits(&cleaned), [], "a collection cleared after the assertion it guards");
         let between = good.replace("> 0));\n", "> 0));\n    xs.clear();\n    assert!(xs.iter().all(|x| *x > 1));\n");
         assert_eq!(hits(&between), [(7, "all-unguarded")], "only the assertion after the clear");
+        let inside = good.replace("assert_eq!(xs.len(), 3);", "assert_eq!({ let n = xs.len(); xs.clear(); n }, 3);");
+        assert_eq!(hits(&inside), [(5, "all-unguarded")], "an operand that clears the collection after reading its length");
+        let field_inside = good.replace("assert_eq!(xs.len(), 3);", "assert_eq!({ let n = xs.len(); other.xs.clear(); n }, 3);");
+        assert_eq!(hits(&field_inside), [], "an operand that clears a field after reading the local's length");
+        let spaced_field = field_inside.replace("other.xs", "other. xs");
+        assert_eq!(hits(&spaced_field), [], "whitespace before the field name");
+        let refreshed = good.replace("assert_eq!(xs.len(), 3);", "assert_eq!({ xs = g(); xs.len() }, 3);");
+        assert_eq!(hits(&refreshed), [], "an operand that replaces the collection before reading its length");
         let chunked = good.replace("xs.iter().all(|x| *x > 0)", "xs.as_chunks::<2>().0.iter().all(|[a, b]| a == b)");
         assert_eq!(hits(&chunked), [], "a turbofish view in the assertion itself");
         let inner = "#[test]\nfn t() {\n    assert!(rows().iter().all(|r| r.len() == 3));\n}\n";
@@ -7151,6 +7220,20 @@ mod tests {
         assert_eq!(hits(indexed), [(3, "all-unguarded")]);
         let mixed = "#[test]\nfn t() {\n    assert!(f().iter().all(|x| x.0 != 1 && x.1 > 2));\n}\n";
         assert_eq!(hits(mixed), [(3, "all-unguarded")]);
+    }
+
+    #[test]
+    fn mutation_checks_distinguish_locals_from_fields() {
+        assert!(!may_change(b"other. xs = next();", b"xs", 0, false));
+        assert!(!may_change(b"other:: xs = next();", b"xs", 0, false));
+        assert!(may_change(b"xs = next();", b"xs", 0, false));
+        assert!(!may_change(b"use_it(&mut other.xs);", b"xs", 0, false));
+        assert!(may_change(b"use_it(&mut xs);", b"xs", 0, false));
+        assert!(!may_change(b"other.xs.push(1);", b"xs", 0, false));
+        assert!(may_change(b"xs.push(1);", b"xs", 0, false));
+        assert!(may_change(b"let _ = 0..xs.drain(..);", b"xs", 0, false));
+        assert!(may_change(b"let _ = 0..=xs.drain(..).count();", b"xs", 0, false));
+        assert!(may_shrink(b"holder.other.xs.clear();", b"other.xs", 0));
     }
 
     #[test]
@@ -9477,6 +9560,19 @@ mod tests {
     }
 
     #[test]
+    fn changed_lines_reads_a_rust_file_git_takes_for_binary() {
+        let root = TempRepo::new("binary");
+        std::fs::create_dir_all(root.join("crates/x/src")).unwrap();
+        git(&root, &["init", "--quiet"]).unwrap();
+        std::fs::write(root.join("crates/x/src/lib.rs"), "fn a() {}\nconst Z: &str = \"\0\";\nfn b() {}\n").unwrap();
+        git(&root, &["add", "."]).unwrap();
+        let base = git(&root, &["write-tree"]).unwrap();
+        std::fs::write(root.join("crates/x/src/lib.rs"), "fn a() {}\nconst Z: &str = \"\0\";\nfn c() {}\n").unwrap();
+        let changed = changed_lines(&root, &base).unwrap();
+        assert_eq!(changed.get("crates/x/src/lib.rs"), Some(&Some([3].into_iter().collect())), "the changed third line");
+    }
+
+    #[test]
     fn never_run_joins_inline_and_override_routes() {
         for (lib, child) in [
             ("mod platform { mod child; }\nmod a;\n", "crates/x/src/platform/child.rs"),
@@ -10897,6 +10993,12 @@ mod tests {
         assert_eq!(hits(&changed), [(7, "all-unguarded")], "a local selector changed after the snapshot");
         let passed = local.replace("    assert!(r.items(active)", "    toggle(&mut active);\n    assert!(r.items(active)");
         assert_eq!(hits(&passed), [(7, "all-unguarded")], "a local selector lent mutably after the snapshot");
+        let field = local.replace("    assert!(r.items(active)", "    settings.active = false;\n    assert!(r.items(active)");
+        assert_eq!(hits(&field), [], "a field of the same name");
+        let range = local.replace("let mut active = true;", "let mut n = 3;").replace("items(active)", "items(0..n)");
+        assert_eq!(hits(&range), [], "an unchanged range selector");
+        let changed_range = range.replace("    assert!(r.items", "    n = 0;\n    assert!(r.items");
+        assert_eq!(hits(&changed_range), [(7, "all-unguarded")], "a range selector changed after the snapshot");
     }
 
     #[test]
