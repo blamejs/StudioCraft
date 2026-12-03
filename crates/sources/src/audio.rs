@@ -15,15 +15,21 @@ const RUNS_FAST: &str = "the device runs more than 0.1% fast; short quiet moment
 const RUNS_SLOW: &str = "the device runs more than 0.1% slow; short quiet moments of its audio are lengthened";
 /// Checks (one a second) between two log lines about the runs dropped and inserted.
 const LOG_EVERY_CHECKS: u32 = 60;
+/// Checks (one a second) from the first run to a later one before the notice is shown. A device
+/// that loses or gains a few blocks of audio once has its runs made within a few seconds.
+const NOTICE_AFTER_CHECKS: u32 = 30;
+/// Checks (one a second) without a run dropped or inserted after which the notice goes away.
+const NOTICE_CHECKS: u32 = 300;
 
-/// The notice for a feed that dropped or inserted runs of frames: the more frequent of the two.
-fn drift_notice(stats: &FeedStats) -> Option<&'static str> {
-    let (drops, inserts) = drift_counts(stats);
-    match (drops, inserts) {
-        (0, 0) => None,
-        _ if drops >= inserts => Some(RUNS_FAST),
-        _ => Some(RUNS_SLOW),
-    }
+/// Runs dropped or inserted at checks no more than [`NOTICE_CHECKS`] apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Runs {
+    /// The notice for the runs the last check found.
+    notice: &'static str,
+    /// Checks from the first of these runs to the last.
+    span: u32,
+    /// Checks since the last of them.
+    quiet: u32,
 }
 
 fn schema(kind: DeviceKind) -> SettingsSchema {
@@ -42,18 +48,28 @@ struct Instance {
     stats: Arc<FeedStats>,
     /// The runs dropped and inserted when the last log line was written, and the checks since.
     logged: ((u64, u64), u32),
+    /// The runs dropped and inserted at the last check.
+    seen: (u64, u64),
+    /// The runs seen lately.
+    runs: Option<Runs>,
 }
 
 impl Instance {
-    fn open(kind: DeviceKind, device: &str, io: &SourceIo) -> Result<Instance, PluginError> {
-        let mut i = Instance {
+    fn new(kind: DeviceKind, device: &str) -> Instance {
+        Instance {
             kind,
             device: device.to_string(),
             capture: None,
             error: Arc::new(Mutex::new(None)),
             stats: Arc::default(),
             logged: ((0, 0), 0),
-        };
+            seen: (0, 0),
+            runs: None,
+        }
+    }
+
+    fn open(kind: DeviceKind, device: &str, io: &SourceIo) -> Result<Instance, PluginError> {
+        let mut i = Instance::new(kind, device);
         i.start(io)?;
         Ok(i)
     }
@@ -62,7 +78,7 @@ impl Instance {
         self.capture = None;
         // A device opened again counts from zero.
         self.stats = Arc::default();
-        self.logged = ((0, 0), 0);
+        (self.logged, self.seen, self.runs) = (((0, 0), 0), (0, 0), None);
         let (audio, clock, stats) = (Arc::clone(&io.audio), io.clock, Arc::clone(&self.stats));
         let mut feed: Option<AudioFeed> = None;
         let on_data = move |samples: &[f32], format: studiocraft_platform::audio::Format| {
@@ -99,6 +115,30 @@ impl Instance {
             self.logged = (last, checks);
         }
     }
+
+    /// Note runs dropped or inserted since the last check: the device runs fast when more were
+    /// dropped than inserted, and slow otherwise. Runs [`NOTICE_CHECKS`] checks after the last
+    /// ones start a new stretch.
+    fn watch_drift(&mut self) {
+        let now = drift_counts(&self.stats);
+        if now != self.seen {
+            let (drops, inserts) = (now.0.saturating_sub(self.seen.0), now.1.saturating_sub(self.seen.1));
+            let notice = if drops >= inserts { RUNS_FAST } else { RUNS_SLOW };
+            let span = self.runs.map_or(0, |r| r.span.saturating_add(r.quiet).saturating_add(1));
+            self.runs = Some(Runs { notice, span, quiet: 0 });
+            self.seen = now;
+        } else if let Some(runs) = self.runs.as_mut() {
+            runs.quiet += 1;
+            if runs.quiet >= NOTICE_CHECKS {
+                self.runs = None;
+            }
+        }
+    }
+
+    /// The notice for runs that have gone on for [`NOTICE_AFTER_CHECKS`] checks or more.
+    fn drift_notice(&self) -> Option<&'static str> {
+        self.runs.filter(|r| r.span >= NOTICE_AFTER_CHECKS).map(|r| r.notice)
+    }
 }
 
 /// The runs a feed dropped and inserted.
@@ -122,10 +162,11 @@ impl SourceInstance for Instance {
             self.start(io)?;
         }
         self.log_drift();
+        self.watch_drift();
         Ok(())
     }
     fn notice(&self) -> Option<&'static str> {
-        drift_notice(&self.stats)
+        self.drift_notice()
     }
     fn update(&mut self, s: &Settings, io: &SourceIo) -> Result<(), PluginError> {
         let device = s.str("device").unwrap_or(DEFAULT_DEVICE);
@@ -200,20 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_that_drops_or_inserts_runs_shows_a_notice_and_logs_the_counts() {
-        let mut i = Instance {
-            kind: DeviceKind::Input,
-            device: "mic".into(),
-            capture: None,
-            error: Arc::new(Mutex::new(None)),
-            stats: Arc::default(),
-            logged: ((0, 0), 0),
-        };
-        assert_eq!(i.notice(), None);
+    fn a_feed_that_drops_or_inserts_runs_logs_the_counts() {
+        let mut i = Instance::new(DeviceKind::Input, "mic");
         i.log_drift();
         assert_eq!(i.logged, ((0, 0), 1), "nothing to log yet");
         i.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
-        assert_eq!(i.notice(), Some(RUNS_FAST));
         i.log_drift();
         assert_eq!(i.logged, ((3, 0), 0), "the first run is logged at once");
         // Later runs wait for a minute of checks.
@@ -224,8 +256,46 @@ mod tests {
         assert_eq!(i.logged, ((3, 0), LOG_EVERY_CHECKS - 1));
         i.log_drift();
         assert_eq!(i.logged, ((4, 0), 0));
-        i.stats.drift_inserts.fetch_add(5, Ordering::Relaxed);
-        assert_eq!(i.notice(), Some(RUNS_SLOW), "the more frequent of the two");
+    }
+
+    #[test]
+    fn the_notice_names_the_latest_runs_and_goes_away_once_they_stop() {
+        let mut i = Instance::new(DeviceKind::Input, "mic");
+        i.watch_drift();
+        assert_eq!(i.notice(), None, "no runs yet");
+        // Runs made over a few checks only, as for a device that lost some audio once.
+        for _ in 0..5 {
+            i.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
+            i.watch_drift();
+        }
+        assert_eq!(i.notice(), None, "runs over 4 checks");
+        for _ in 0..NOTICE_CHECKS {
+            i.watch_drift();
+        }
+        assert_eq!(i.runs, None, "the stretch of runs is over");
+        // Runs that go on: one every 10 checks.
+        i.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
+        i.watch_drift();
+        for n in 1..=3 {
+            assert_eq!(i.notice(), None, "runs over {} checks", (n - 1) * 10);
+            for _ in 1..10 {
+                i.watch_drift();
+            }
+            i.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
+            i.watch_drift();
+        }
+        assert_eq!(i.notice(), Some(RUNS_FAST), "runs over 30 checks");
+        // Runs inserted since the last check, though fewer than were dropped in all, mean slow.
+        i.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
+        i.watch_drift();
+        assert_eq!(i.notice(), Some(RUNS_SLOW));
+        // A device back within the limit makes no more runs, and the notice goes away.
+        for _ in 1..NOTICE_CHECKS {
+            i.watch_drift();
+        }
+        assert_eq!(i.notice(), Some(RUNS_SLOW), "until the checks without a run add up");
+        i.watch_drift();
+        assert_eq!(i.notice(), None);
     }
 
     #[test]

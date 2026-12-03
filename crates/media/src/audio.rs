@@ -75,6 +75,8 @@ pub struct Reblocker {
     adjust: i32,
     /// Frames dropped (below 0) or inserted (above 0) since [`Reblocker::take_adjusted`].
     adjusted: i32,
+    /// The block being filled already had a run dropped from it.
+    shortened: bool,
 }
 
 impl Reblocker {
@@ -95,6 +97,7 @@ impl Reblocker {
             block: Vec::with_capacity(BLOCK_SAMPLES + MAX_ADJUST_FRAMES * CHANNELS),
             adjust: 0,
             adjusted: 0,
+            shortened: false,
         }
     }
 
@@ -122,8 +125,10 @@ impl Reblocker {
     }
 
     /// Drop `frames` frames (below 0) or insert them (above 0) in the next block that completes,
-    /// at its quietest point. The amount is kept within ± [`MAX_ADJUST_FRAMES`], and a later call
-    /// replaces a request that has not run yet; 0 cancels it.
+    /// at its quietest point. A block that already lost a run while it was being filled keeps the
+    /// request for the block after it, so no block has more than one run. The amount is kept
+    /// within ± [`MAX_ADJUST_FRAMES`], and a later call replaces a request that has not run yet; 0
+    /// cancels it.
     pub fn adjust(&mut self, frames: i32) {
         let max = MAX_ADJUST_FRAMES as i32;
         self.adjust = frames.clamp(-max, max);
@@ -161,6 +166,7 @@ impl Reblocker {
                     // insert leaves frames over for the next block.
                     if let Some(full) = self.block.get(..BLOCK_SAMPLES) {
                         emit(full);
+                        self.shortened = false;
                         let rest = self.block.len() - BLOCK_SAMPLES;
                         self.block.copy_within(BLOCK_SAMPLES.., 0);
                         self.block.truncate(rest);
@@ -178,6 +184,9 @@ impl Reblocker {
     /// run in the middle of the stretch, as a straight line between the frames on either side.
     /// The block's capacity holds the inserted frames, so nothing is allocated.
     fn run_adjust(&mut self) {
+        if self.shortened {
+            return;
+        }
         let want = std::mem::take(&mut self.adjust);
         let run = want.unsigned_abs() as usize;
         let frames = self.block.len() / CHANNELS;
@@ -203,6 +212,7 @@ impl Reblocker {
             let from = (best + 1) * CHANNELS;
             self.block.copy_within(from + run * CHANNELS.., from);
             self.block.truncate(len - run * CHANNELS);
+            self.shortened = true;
         } else {
             // The run goes in after the frame `at - 1` and before the frame now at `at`.
             let at = best + span / 2;
@@ -328,6 +338,28 @@ mod tests {
         assert_eq!(out.len(), 1, "the block that lost the run waits for more frames");
         assert_eq!(out[0], kept[..BLOCK_SAMPLES]);
         assert_eq!(r.pending_frames(), BLOCK_FRAMES * 2 - MAX_ADJUST_FRAMES - BLOCK_FRAMES);
+    }
+
+    #[test]
+    fn a_block_that_lost_a_run_keeps_the_next_request_for_the_block_after_it() {
+        let input = loud_with_a_quiet_stretch();
+        let max = MAX_ADJUST_FRAMES as i32;
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(-max);
+        // The first input frame only starts the interpolation, so a block and one frame fill it.
+        let (first, rest) = input.split_at((BLOCK_FRAMES + 1) * 2);
+        assert!(blocks(&mut r, first).is_empty(), "the block that lost the run waits for more frames");
+        assert_eq!(r.take_adjusted(), -max);
+        // A second request while that block is still short does not take a run out of it too.
+        r.adjust(-max);
+        let out = blocks(&mut r, rest);
+        let kept: Vec<f32> = input[..501 * 2].iter().chain(&input[597 * 2..]).copied().collect();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], kept[..BLOCK_SAMPLES]);
+        assert_eq!(r.take_adjusted(), 0, "one run in that block");
+        // The request runs in the next block.
+        let _ = blocks(&mut r, &input);
+        assert_eq!(r.take_adjusted(), -max);
     }
 
     #[test]
