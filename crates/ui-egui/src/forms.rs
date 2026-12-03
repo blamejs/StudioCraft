@@ -1072,6 +1072,22 @@ mod tests {
         let (heard, generation) = notices(Some(1));
         let (open_gate, reader) = held();
         let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), reader, Arc::new(|| None), generation);
+        assert!(!p.watch(Instant::now()), "nothing reported yet");
+        // Reported after the window's last frame and before the read ends.
+        *heard.lock().unwrap() = Some(2);
+        open_gate.send(()).unwrap();
+        assert!(!finish(&mut p));
+        assert!(p.watch(Instant::now()), "the lists shown were read before the camera was reported");
+        open_gate.send(()).unwrap();
+        assert!(!finish(&mut p));
+        assert!(!p.watch(Instant::now()), "the lists shown are for the newest devices");
+    }
+
+    #[test]
+    fn a_device_reported_before_the_first_frame_reads_the_lists_again() {
+        let (heard, generation) = notices(Some(1));
+        let (open_gate, reader) = held();
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), reader, Arc::new(|| None), generation);
         // Reported after the lists were asked for and before the window's first frame.
         *heard.lock().unwrap() = Some(2);
         assert!(p.watch(Instant::now()));
