@@ -3,6 +3,8 @@
 //! Video tab's Hardware acceleration section), applied with OK or Apply.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use craft_keymap::{Binding, CommandRef, Keymap, MAX_BINDING_TEXT, Overrides};
 use egui::{RichText, Ui};
@@ -17,6 +19,7 @@ use studiocraft_plugin::{Availability, EncoderEnv, EncoderKind, Registry, Settin
 
 use studiocraft_render::device::{Candidate, Preference};
 
+use crate::forms::{Reply, read_off};
 use crate::hardware;
 use crate::i18n::{self, I18N, Msg};
 
@@ -46,6 +49,18 @@ struct Hotkey {
     error: Option<String>,
 }
 
+/// Reads the system's output device list.
+type ListOutputs = Arc<dyn Fn() -> Vec<DeviceInfo> + Send + Sync>;
+
+/// Reads the output device list on another thread every [`OUTPUTS_EVERY`] while the Audio tab
+/// is shown.
+struct OutputsWatch {
+    /// When to look next.
+    next: Instant,
+    /// A look running on its own thread.
+    look: Option<Arc<Reply<Vec<DeviceInfo>>>>,
+}
+
 pub struct SettingsWindow {
     pub draft: Profile,
     /// The Language setting: `auto` or a language code.
@@ -61,8 +76,12 @@ pub struct SettingsWindow {
     offered: Vec<String>,
     /// The configured ffmpeg's version text, or why it could not be read.
     pub(crate) ffmpeg_version: Result<String, String>,
-    /// The output devices the system listed when the window opened.
+    /// The output devices the system listed at the last look.
     output_devices: Vec<DeviceInfo>,
+    /// Reads the output device list.
+    list_outputs: ListOutputs,
+    /// Looks for output devices plugged in or out while the Audio tab is shown.
+    outputs_watch: OutputsWatch,
     /// The displays the system listed at the last reading, for the canvas size.
     displays: Vec<studiocraft_platform::display::DisplayInfo>,
     /// The display last picked under Match display, which the canvas follows once applied with
@@ -130,6 +149,9 @@ const SIZES: [(u32, u32); 7] = [(3840, 2160), (2560, 1440), (1920, 1080), (1600,
 const AUDIO_KBPS: [u32; 7] = [64, 96, 128, 160, 192, 256, 320];
 /// Seconds between readings of the display list while the Video page is shown.
 const DISPLAYS_EVERY: f64 = 1.0;
+/// How often the output device list is read while the Audio tab is shown, as often as an open
+/// Properties window looks for devices plugged in or out.
+const OUTPUTS_EVERY: Duration = Duration::from_secs(3);
 
 /// After an edit of the draft's canvas size: an output size that was a share of the old canvas
 /// in [`studiocraft_model::OUTPUT_SCALES`] becomes the same share of the new one. A changed
@@ -371,6 +393,8 @@ impl SettingsWindow {
             offered,
             ffmpeg_version,
             output_devices: studiocraft_platform::audio::devices(DeviceKind::Output),
+            list_outputs: Arc::new(|| studiocraft_platform::audio::devices(DeviceKind::Output)),
+            outputs_watch: OutputsWatch { next: Instant::now() + OUTPUTS_EVERY, look: None },
             displays: studiocraft_platform::display::displays(),
             canvas_display: None,
             list_displays: studiocraft_platform::display::displays,
@@ -803,7 +827,38 @@ impl SettingsWindow {
         });
     }
 
+    /// Every [`OUTPUTS_EVERY`], read the output device list on another thread, and take the list
+    /// a look ended with. True when the list shown changed. A look that stopped without a list
+    /// keeps the devices shown.
+    fn watch_outputs(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        if let Some(look) = &self.outputs_watch.look {
+            let Some(list) = look.ended() else {
+                // A look still running at the next look's time is taken at the one after.
+                if now >= self.outputs_watch.next {
+                    self.outputs_watch.next = now + OUTPUTS_EVERY;
+                }
+                return false;
+            };
+            self.outputs_watch.look = None;
+            if let Some(list) = list.filter(|list| *list != self.output_devices) {
+                self.output_devices = list;
+                changed = true;
+            }
+        }
+        if now >= self.outputs_watch.next {
+            self.outputs_watch.next = now + OUTPUTS_EVERY;
+            self.outputs_watch.look = Some(read_off(self.list_outputs.clone()));
+        }
+        changed
+    }
+
     fn audio(&mut self, ui: &mut Ui) {
+        // Output devices can be plugged in or out while the tab is shown. A chosen device that
+        // is unplugged stays chosen and is shown as not connected.
+        let now = Instant::now();
+        self.watch_outputs(now);
+        ui.ctx().request_repaint_after(self.outputs_watch.next.saturating_duration_since(now));
         let device = &mut self.draft.audio.monitoring_device;
         let listed = &self.output_devices;
         egui::Grid::new("audio-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -1118,6 +1173,8 @@ fn listed_encoders<'a>(registry: &'a Registry, offered: &[String], streaming: bo
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -1218,6 +1275,119 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| w.audio(ui));
         out.textures_delta.clear();
         assert_eq!(w.draft.audio.monitoring_device, DEFAULT_AUDIO_DEVICE, "drawing the tab changes nothing");
+    }
+
+    fn output(id: &str) -> DeviceInfo {
+        DeviceInfo { id: id.into(), name: id.into(), default: false }
+    }
+    fn no_outputs() -> Vec<DeviceInfo> {
+        Vec::new()
+    }
+    fn speakers() -> Vec<DeviceInfo> {
+        vec![output("Speakers")]
+    }
+    fn speakers_and_headset() -> Vec<DeviceInfo> {
+        vec![output("Speakers"), output("USB headset")]
+    }
+
+    /// A Settings window on the Audio tab that lists `listed` and reads the output devices with
+    /// `list`.
+    fn audio_window(listed: Vec<DeviceInfo>, list: ListOutputs) -> SettingsWindow {
+        let mut w = SettingsWindow::new(&Profile::default(), &crate::commands::keymap(Overrides::new()), Tab::Audio, i18n::AUTO, true);
+        w.output_devices = listed;
+        w.list_outputs = list;
+        w
+    }
+
+    /// Reads `list` once the returned sender sends or is dropped. The returned receiver gets a
+    /// message as each read starts.
+    fn held(list: fn() -> Vec<DeviceInfo>) -> (mpsc::Receiver<()>, mpsc::Sender<()>, ListOutputs) {
+        let (started_tx, started) = mpsc::channel();
+        let (open_gate, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let lister: ListOutputs = Arc::new(move || {
+            let _ = started_tx.send(());
+            if let Ok(gate) = gate.lock() {
+                let _ = gate.recv();
+            }
+            list()
+        });
+        (started, open_gate, lister)
+    }
+
+    /// Wait for the look in progress to end and take its list at `now`. True when the list shown
+    /// changed.
+    fn looked(w: &mut SettingsWindow, now: Instant) -> bool {
+        let look = w.outputs_watch.look.clone().expect("a look in progress");
+        loop {
+            let changed = w.watch_outputs(now);
+            if w.outputs_watch.look.as_ref().is_none_or(|l| !Arc::ptr_eq(l, &look)) {
+                return changed;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_audio_tab_lists_an_output_device_plugged_in_while_it_is_shown() {
+        let ctx = egui::Context::default();
+        let (started, open_gate, lister) = held(speakers_and_headset);
+        let mut w = audio_window(speakers(), lister);
+        let start = Instant::now();
+        w.outputs_watch.next = start;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| w.audio(ui));
+        out.textures_delta.clear();
+        assert!(w.outputs_watch.next > start, "drawing the tab starts a look and sets the next one");
+        started.recv().unwrap();
+        assert_eq!(w.output_devices, speakers(), "the look runs on another thread");
+        open_gate.send(()).unwrap();
+        assert!(looked(&mut w, start + OUTPUTS_EVERY), "the headset was plugged in");
+        assert_eq!(w.output_devices, speakers_and_headset());
+        assert_eq!(device_name("USB headset", &w.output_devices), "USB headset");
+    }
+
+    #[test]
+    fn an_output_device_unplugged_while_the_audio_tab_is_shown_leaves_the_list_and_stays_chosen() {
+        let mut w = audio_window(speakers_and_headset(), Arc::new(speakers));
+        w.draft.audio.monitoring_device = "USB headset".into();
+        let t = Instant::now();
+        w.outputs_watch.next = t;
+        assert!(!w.watch_outputs(t), "the look starts");
+        assert!(looked(&mut w, t), "the headset was unplugged");
+        assert_eq!(w.output_devices, speakers());
+        assert_eq!(w.draft.audio.monitoring_device, "USB headset", "the choice is kept");
+        let missing = craft_i18n::fmt(tl!("{device} (not connected)"), &[("device", "USB headset")]);
+        assert_eq!(device_name(&w.draft.audio.monitoring_device, &w.output_devices), missing);
+        // The last device unplugged.
+        w.list_outputs = Arc::new(no_outputs);
+        assert!(!w.watch_outputs(t + OUTPUTS_EVERY));
+        assert!(looked(&mut w, t + OUTPUTS_EVERY));
+        assert_eq!(w.output_devices, no_outputs());
+        // Plugged in again, the chosen device is named again.
+        w.list_outputs = Arc::new(speakers_and_headset);
+        assert!(!w.watch_outputs(t + OUTPUTS_EVERY + OUTPUTS_EVERY));
+        assert!(looked(&mut w, t + OUTPUTS_EVERY + OUTPUTS_EVERY));
+        assert_eq!(device_name(&w.draft.audio.monitoring_device, &w.output_devices), "USB headset");
+    }
+
+    #[test]
+    fn the_audio_tab_looks_once_a_watch_and_keeps_an_unchanged_list() {
+        let (started, open_gate, lister) = held(speakers);
+        let mut w = audio_window(speakers(), lister);
+        let t = Instant::now();
+        w.outputs_watch.next = t + OUTPUTS_EVERY;
+        assert!(!w.watch_outputs(t + OUTPUTS_EVERY / 2));
+        assert_eq!(w.outputs_watch.next, t + OUTPUTS_EVERY, "the list read when the window opened is kept until the next look");
+        assert!(!w.watch_outputs(t + OUTPUTS_EVERY));
+        let first = w.outputs_watch.look.clone().expect("a look at the watch");
+        started.recv().unwrap();
+        assert!(!w.watch_outputs(t + OUTPUTS_EVERY + OUTPUTS_EVERY), "the look has not ended");
+        let running = w.outputs_watch.look.as_ref().map(|l| Arc::ptr_eq(l, &first));
+        assert_eq!(running, Some(true), "no second look starts while one runs");
+        assert_eq!(w.outputs_watch.next, t + OUTPUTS_EVERY + OUTPUTS_EVERY + OUTPUTS_EVERY, "the next look waits another watch");
+        open_gate.send(()).unwrap();
+        assert!(!looked(&mut w, t + OUTPUTS_EVERY + OUTPUTS_EVERY + OUTPUTS_EVERY), "the same devices change nothing");
+        assert_eq!(w.output_devices, speakers());
     }
 
     #[test]
