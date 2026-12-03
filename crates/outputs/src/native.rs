@@ -35,7 +35,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,8 @@ pub const QUEUE_BYTES: usize = 64 << 20;
 pub const QUEUE_SPAN_NS: i64 = 3_000_000_000;
 /// How long an encoder waits for room in a full packet queue.
 pub const DISK_WAIT: Duration = Duration::from_secs(2);
+/// How long the file thread of a recording that was not finished in time gets to leave its file.
+pub(crate) const END_GRACE: Duration = Duration::from_secs(2);
 /// How far one stream may run ahead in the file thread while it waits for the other, in
 /// nanoseconds. Past that the recording fails, because the other stream's encoder cannot keep up.
 pub const MAX_LAG_NS: i64 = 10_000_000_000;
@@ -357,6 +359,16 @@ pub(crate) fn tracks(job: &OutputJob, record: Vec<u8>, aac: &AacSession) -> Vec<
     list
 }
 
+/// Why the encoders of a [`Native`] failed, read without holding it.
+pub(crate) struct FailureWatch(Arc<Shared>);
+
+impl FailureWatch {
+    /// The first failure; `None` while they run, or when they ended without one.
+    pub(crate) fn get(&self) -> Option<String> {
+        self.0.failure()
+    }
+}
+
 /// A recording through the built-in encoders.
 pub struct Native {
     video: Arc<Fifo<Arc<PooledFrame>>>,
@@ -365,8 +377,26 @@ pub struct Native {
     shared: Arc<Shared>,
     /// The video, audio and file threads.
     threads: Vec<JoinHandle<()>>,
+    /// Upgradable while any of `threads` runs.
+    alive: Weak<()>,
     stats: Arc<EncoderStats>,
     finished: Option<OutputStatus>,
+}
+
+/// Whether the threads of a [`Native`] are still running; see [`Native::workers`].
+pub(crate) struct Workers(Weak<()>);
+
+impl Workers {
+    /// Whether any of the threads has not returned yet.
+    pub(crate) fn running(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Threads that count as running while `alive` has a strong reference.
+    #[cfg(test)]
+    pub(crate) fn held_by(alive: &Arc<()>) -> Workers {
+        Workers(Arc::downgrade(alive))
+    }
 }
 
 impl Native {
@@ -422,7 +452,18 @@ impl Native {
         let audio = audio_queues(streams);
         let shared = Arc::new(Shared { timeline: Timeline::noting(Arc::clone(&job.stats)), ..Shared::new(packets, disk_wait) });
         let frame_bytes = PixelFormat::Nv12.frame_bytes(v.width, v.height).unwrap_or(0);
-        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f).map_err(PluginError::failed);
+        // Each thread holds a strong reference until it returns; Native keeps only a weak one.
+        let alive = Arc::new(());
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            let held = Arc::clone(&alive);
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    let _held = held;
+                    f();
+                })
+                .map_err(PluginError::failed)
+        };
         let mut threads = Vec::new();
         let (q, sh, st, start, rate) = (Arc::clone(&video), Arc::clone(&shared), Arc::clone(&job.stats), job.start, (v.fps_num, v.fps_den));
         let started = spawn("encoder video", Box::new(move || encode_video(session, &q, &sh, &st, start, rate, frame_bytes)));
@@ -444,11 +485,23 @@ impl Native {
                 return Err(e);
             }
         }
-        Ok(Native { video, audio, shared, threads, stats: Arc::clone(&job.stats), finished: None })
+        let alive = Arc::downgrade(&alive);
+        Ok(Native { video, audio, shared, threads, alive, stats: Arc::clone(&job.stats), finished: None })
+    }
+
+    /// Tells whether its video, audio and file threads are still running, also after it was
+    /// dropped and a thread that did not end in time was left to end on its own.
+    pub(crate) fn workers(&self) -> Workers {
+        Workers(Weak::clone(&self.alive))
     }
 
     pub fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {
         Arc::clone(&self.video)
+    }
+
+    /// What reads why the encoders failed, for a holder that does not hold them.
+    pub(crate) fn failure_watch(&self) -> FailureWatch {
+        FailureWatch(Arc::clone(&self.shared))
     }
 
     pub fn audio(&self) -> Arc<Fifo<PooledBlock>> {
@@ -465,11 +518,16 @@ impl Native {
             return s.clone();
         }
         self.stats.queued.store(self.video.len() as u64, Ordering::Relaxed);
-        self.stats.dropped.store(self.video.dropped() + self.shared.late.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.stats.dropped.store(self.dropped(), Ordering::Relaxed);
         if let Some(f) = self.shared.failure() {
             return OutputStatus::Failed(f);
         }
         if self.shared.started.load(Ordering::Relaxed) { OutputStatus::Running } else { OutputStatus::Starting }
+    }
+
+    /// Frames the encoders lost: dropped from the full video queue, or dropped late.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.video.dropped() + self.shared.late.load(Ordering::Relaxed)
     }
 
     /// End the inputs and wait for the file to be finished.
@@ -480,15 +538,27 @@ impl Native {
     /// End the inputs and wait up to `timeout` for the file to be finished. A file that is not
     /// finished by then is left as it is.
     fn end(&mut self, timeout: Duration) -> Result<(), PluginError> {
+        let deadline = Instant::now() + timeout;
+        self.end_by(deadline, deadline + END_GRACE)
+    }
+
+    /// Ends the inputs without waiting, so several encoders that stop together finish at once.
+    pub(crate) fn ask_end(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// End the inputs and wait until `deadline` for the file to be finished. A file that is not
+    /// finished by then is left as it is, and its file thread gets until `grace` to leave it.
+    /// Encoders that stop together share one deadline and one grace.
+    pub(crate) fn end_by(&mut self, deadline: Instant, grace: Instant) -> Result<(), PluginError> {
         if let Some(s) = &self.finished {
             return match s {
                 OutputStatus::Failed(e) => Err(PluginError::Failed(e.clone())),
                 _ => Ok(()),
             };
         }
-        self.shared.stop.store(true, Ordering::SeqCst);
+        self.ask_end();
         let running = |threads: &[JoinHandle<()>]| threads.iter().any(|t| !t.is_finished());
-        let deadline = Instant::now() + timeout;
         while running(&self.threads) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -497,7 +567,6 @@ impl Native {
             // The file thread leaves the file as it is once it sees this; an encoder busy with a
             // frame ends when the frame is done.
             self.shared.abandon.store(true, Ordering::SeqCst);
-            let grace = Instant::now() + Duration::from_secs(2);
             while self.threads.last().is_some_and(|t| !t.is_finished()) && Instant::now() < grace {
                 std::thread::sleep(Duration::from_millis(20));
             }
