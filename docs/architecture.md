@@ -292,7 +292,8 @@ queue.
 
 Each input's delay line holds 5 s of audio (the longest offset) and is allocated with the input
 list on the sending thread. A new input list takes over the delay lines of the sources it keeps, so
-their delayed audio still plays.
+their delayed audio still plays. A program scene switch sends no input list: the mixer is told
+which sources are now heard, and those inputs fade in or out with their filters still running.
 
 The clipped mix also feeds a `craft-audio-dsp` loudness meter (momentary, short-term, integrated,
 loudness range and true peak), whose readings the mixer publishes after every block without locks.
