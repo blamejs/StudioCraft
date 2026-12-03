@@ -986,8 +986,9 @@ impl FilterInstance for MaskInstance {
 /// an Image mask's pictures and an Apply LUT filter's tables. Only the newest request waits: a
 /// request replaces one the thread has not started, and a result replaces one that was not
 /// taken, so the loader holds at most one waiting file name and one finished result besides the
-/// one being read. The thread starts with a request and ends when none is waiting. Once the
-/// loader is dropped, the thread starts no other read and ends when the read it runs returns.
+/// one being read. The thread starts with a request and ends when none is waiting. A read that
+/// panics finishes as an error. Once the loader is dropped, the thread starts no other read and
+/// ends when the read it runs returns.
 struct FileLoader<T> {
     shared: Arc<LoaderShared<T>>,
 }
@@ -1072,7 +1073,10 @@ impl<T> LoaderShared<T> {
                 if self.closed.load(Ordering::SeqCst) {
                     return;
                 }
-                let result = (self.read)(&file);
+                // A reader that panics fails this read only: the filter hears the file could not
+                // be read, and the thread goes on with the next request.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(&file)))
+                    .unwrap_or_else(|_| Err(PluginError::Failed(format!("{file} could not be read: internal error in the picture reader"))));
                 self.results.force_push((id, result));
                 #[cfg(test)]
                 {
@@ -2179,6 +2183,67 @@ mod tests {
         assert!(matches!(f.settle(), Ok(true)));
         assert_eq!(f.file, b);
         assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reader that panics fails that read only: the poll reports the file, the filter is no
+    /// longer busy, and a later file is read, by the same thread when it waits behind the read
+    /// that panicked or by a new one once the thread has ended.
+    #[test]
+    fn image_mask_reports_a_read_that_panics_and_reads_a_later_file() {
+        use std::cell::RefCell;
+        use std::sync::{Mutex, mpsc};
+        thread_local! {
+            /// Dropped when the loader thread ends.
+            static ON_EXIT: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let dir = scratch("image-mask-panic");
+        let (good, bad) = (png(&dir, "good.png", 2, 1, &[[255; 4]; 2]), dir.join("bad.png").to_string_lossy().into_owned());
+        let (exit_tx, exited) = mpsc::channel::<()>();
+        let exit_tx = Mutex::new(Some(exit_tx));
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let bad_name = bad.clone();
+        let read: ReadMask = Arc::new(move |file: &str| {
+            if file != bad_name {
+                return load_mask(file);
+            }
+            if let Some(tx) = exit_tx.lock().unwrap().take() {
+                ON_EXIT.with(|s| *s.borrow_mut() = Some(tx));
+            }
+            let _ = started_tx.lock().unwrap().send(());
+            let _ = gate.lock().unwrap().recv();
+            panic!("the reader of {file} panics");
+        });
+
+        let mut f = MaskInstance::new(&mask_file(&bad), read).unwrap();
+        started.recv().unwrap();
+        go.send(()).unwrap();
+        // The receiver hears the loader thread end once the thread-local sender is dropped.
+        assert!(exited.recv().is_err());
+        let e = f.poll().err().map(|e| e.to_string());
+        assert!(e.as_deref().is_some_and(|e| e.contains(&bad)), "the read that panicked is reported: {e:?}");
+        assert!(!f.busy(), "the filter is no longer busy");
+        assert!(f.video_effect().is_none());
+        f.update(&mask_file(&good)).unwrap();
+        assert!(matches!(f.settle(), Ok(true)), "a later file is read");
+        assert_eq!(f.file, good);
+        let drawn = f.video_effect();
+        assert_eq!(drawn.as_ref().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
+
+        // A file chosen while a read panics is read next by the same thread, and the filter draws
+        // its picture meanwhile.
+        let other = png(&dir, "other.png", 1, 1, &[[255; 4]]);
+        f.update(&mask_file(&bad)).unwrap();
+        started.recv().unwrap();
+        f.update(&mask_file(&other)).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(f.video_effect(), drawn, "the picture stays while the files are read");
+        assert!(matches!(f.settle(), Ok(true)), "the file chosen while the read panicked is read");
+        assert_eq!(f.file, other);
+        assert!(!f.busy());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
