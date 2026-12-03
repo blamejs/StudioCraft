@@ -205,7 +205,7 @@ struct Video {
     /// How many times the compositor was sent a thumbnail request or `None`, in tests.
     #[cfg(test)]
     thumbnail_sends: u32,
-    /// Answers to still captures whose callers stopped waiting before the frame thread took them.
+    /// Answers to still captures whose callers stopped waiting before the answer arrived.
     given_up: Mutex<Vec<capture::Answer>>,
     _scheduler: Scheduler,
 }
@@ -1403,9 +1403,10 @@ impl Studio {
     /// The compositor's frame thread answers the request, so this works while that thread runs at
     /// the profile's frame rate. A caller that drives the studio itself (the command-line tool, a
     /// test) calls [`Studio::tick`] before capturing so the latest changes reach the compositor.
-    /// A capture after one that timed out first waits for the frame thread to take the earlier
-    /// request, within the same `timeout`, so trying again does not fail with
-    /// [`StudioError::CaptureBusy`].
+    /// A capture after one that timed out first waits, within the same `timeout`, for the answer
+    /// to the earlier request and drops it, so trying again does not fail with
+    /// [`StudioError::CaptureBusy`]. That answer arrives once the frame thread has read the
+    /// earlier picture back, one or more frames after it took the request.
     pub fn capture(&self, view: View, timeout: Duration) -> Result<Capture, StudioError> {
         if self.gpu.is_none() {
             return Err(StudioError::NoGpu);

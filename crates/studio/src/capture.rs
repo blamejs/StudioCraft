@@ -18,10 +18,11 @@ pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
 /// `timeout` for it.
 ///
 /// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
-/// thread takes it, so its answer is kept in `given_up`. The next call waits for those answers
-/// first and drops them, and only then asks again: a caller that tries again after a timeout gets
-/// a picture drawn after its new request instead of [`StudioError::CaptureBusy`]. Requests still
-/// unanswered when `timeout` ends stay in `given_up`.
+/// thread takes it, so its answer is kept in `given_up`. The next call first waits for those
+/// answers, which arrive once the frame thread has read the pictures back, and drops them. Only
+/// then does it ask again, so a caller that tries again after a timeout gets a picture drawn
+/// after its new request instead of [`StudioError::CaptureBusy`]. Answers that have not arrived
+/// when `timeout` ends stay in `given_up`.
 pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
     let deadline = Instant::now().checked_add(timeout);
@@ -33,7 +34,7 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: Vi
             given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut earlier);
             return Err(StudioError::CaptureTimeout(timeout));
         }
-        // Answered, or dropped by a compositor that stopped: the frame thread has taken it.
+        // Answered, or dropped unanswered because the frame thread stopped after taking it.
         earlier.remove(0);
     }
     let (reply, answer) = sync_channel(1);

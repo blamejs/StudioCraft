@@ -1247,11 +1247,11 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
 }
 
 #[test]
-fn a_request_given_up_and_dropped_by_the_compositor_frees_its_place() {
+fn a_request_given_up_and_dropped_unanswered_frees_its_place() {
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    // A compositor that stops drops the requests it holds without answering them.
+    // A frame thread that stops after taking a request drops it without answering.
     drop(shared.captures.pop().unwrap());
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     let asked = shared.captures.pop().expect("the dropped request no longer holds the next one back");
