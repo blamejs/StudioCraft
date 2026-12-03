@@ -54,25 +54,48 @@ impl Drop for Scheduler {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicU64;
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
     fn runs_at_the_rate_and_counts_frames() {
+        let clock = MasterClock::new();
+        let rate = FrameRate::new(100, 1);
         let stats = Arc::new(RenderStats::default());
-        let n = Arc::new(AtomicU64::new(0));
-        let n2 = Arc::clone(&n);
-        let s = Scheduler::spawn("test frames", MasterClock::new(), FrameRate::new(100, 1), Arc::clone(&stats), move |_| {
-            n2.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut slow = false;
+        let s = Scheduler::spawn("test frames", clock, rate, Arc::clone(&stats), move |t| {
+            // Every other frame, the first included, is slow: it returns only once the clock is
+            // past the tick three after it, so the thread wakes too late for at least the two
+            // ticks in between.
+            slow = !slow;
+            let _ = tx.send((t, Instant::now() >= clock.instant_of(t.pts), slow));
+            if slow {
+                while clock.now() <= rate.tick_of(t.index + 3) {
+                    std::thread::yield_now();
+                }
+            }
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(250));
+        let mut ran: Vec<(PaceTick, bool, bool)> = (0..5).map(|_| rx.recv().unwrap()).collect();
         drop(s);
-        let frames = n.load(Ordering::Relaxed);
-        assert!((10..=30).contains(&frames), "{frames}");
-        assert_eq!(stats.frames.load(Ordering::Relaxed), frames);
+        // The thread has ended and dropped the sender, so this adds the rest of the frames it ran.
+        ran.extend(rx.try_iter());
+        assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        let mut prev: Option<(PaceTick, bool)> = None;
+        for &(t, on_time, slow) in &ran {
+            assert!(on_time, "{t:?} ran before it was due");
+            assert_eq!(t.pts, rate.tick_of(t.index), "{t:?}");
+            if let Some((p, p_slow)) = prev {
+                // Each frame is the next tick, after the ticks the thread woke too late for.
+                assert_eq!(t.index, p.index + 1 + i64::try_from(t.skipped).unwrap_or(i64::MAX), "{p:?} then {t:?}");
+                if p_slow {
+                    assert!(t.skipped >= 2, "{p:?} was slow, then {t:?}");
+                }
+            }
+            prev = Some((t, slow));
+        }
+        assert_eq!(stats.frames.load(Ordering::Relaxed), u64::try_from(ran.len()).unwrap_or(u64::MAX));
+        assert_eq!(stats.lagged.load(Ordering::Relaxed), ran.iter().map(|(t, _, _)| t.skipped).sum::<u64>());
     }
 
     #[test]
