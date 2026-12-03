@@ -2898,6 +2898,59 @@ mod pause_screen {
         assert_eq!(s.profile().pause, before);
     }
 
+    /// Every param `pause.start` takes.
+    const START_KEYS: [&str; 10] = ["media", "countdown_s", "text", "zero_text", "at_zero", "anchor", "size_pct", "fit", "background", "mute_scene"];
+
+    #[test]
+    fn the_status_reports_every_setting_the_running_pause_uses() {
+        let mut s = headless();
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("break.png").to_string_lossy().into_owned();
+        let given = json!({
+            "media": media, "countdown_s": 240, "text": "Starting again in {time}", "zero_text": "Any moment now", "at_zero": "resume",
+            "anchor": "bottom_right", "size_pct": 9, "fit": "stretch", "background": "#10203040", "mute_scene": false
+        });
+        let profile = s.profile().pause.clone();
+        let defaults = json!({
+            "media": profile.media, "countdown_s": profile.countdown_s, "text": profile.text, "zero_text": profile.zero_text,
+            "at_zero": profile.at_zero.id(), "anchor": profile.anchor.id(), "size_pct": profile.size_pct, "fit": profile.fit,
+            "background": profile.background, "mute_scene": profile.mute_scene
+        });
+        // Each value differs from the profile's, so a status that reports the profile fails.
+        for key in START_KEYS {
+            assert_ne!(given[key], defaults[key], "{key}");
+        }
+        s.run("pause.start", &given).unwrap();
+        let (status, _) = s.run("pause.status", &json!({})).unwrap();
+        for key in START_KEYS {
+            assert_eq!(status[key], given[key], "{key}: {status}");
+        }
+
+        // A value given while paused shows at once, and the values not given stay.
+        let (status, _) = s.run("pause.start", &json!({"anchor": "center", "size_pct": 3, "countdown_s": 0})).unwrap();
+        assert_eq!((&status["anchor"], &status["size_pct"], &status["countdown_s"]), (&json!("center"), &json!(3), &json!(0)));
+        assert_eq!((&status["text"], &status["at_zero"]), (&given["text"], &given["at_zero"]), "{status}");
+        assert_eq!(status["countdown"], Value::Null, "{status}");
+        // Added time is the countdown's new length.
+        let (status, _) = s.run("pause.extend", &json!({"seconds": 90})).unwrap();
+        assert_eq!(status["countdown_s"], json!(90), "{status}");
+
+        // The settings read back are accepted by pause.start and leave the settings the same.
+        let back: serde_json::Map<String, Value> = START_KEYS.iter().map(|k| ((*k).to_owned(), status[*k].clone())).collect();
+        let before = s.pause.as_ref().map(|p| p.settings.clone());
+        s.run("pause.start", &Value::Object(back)).unwrap();
+        assert_eq!(s.pause.as_ref().map(|p| p.settings.clone()), before);
+        s.run("pause.stop", &json!({})).unwrap();
+
+        // A pause that gives no values reports the profile's settings.
+        let (status, _) = s.run("pause.start", &json!({})).unwrap();
+        for key in START_KEYS {
+            assert_eq!(status[key], defaults[key], "{key}: {status}");
+        }
+        s.run("pause.stop", &json!({})).unwrap();
+        assert_eq!(s.run("pause.status", &json!({})).unwrap().0, json!({"paused": false}), "a resumed program reports no settings");
+    }
+
     #[test]
     fn a_scene_switch_while_paused_changes_what_resuming_shows() {
         let (mut s, _) = with_a_scene_source();
