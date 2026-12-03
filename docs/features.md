@@ -287,21 +287,26 @@ than a second without any. While the mixer does not read the source, the source 
 rate it had.
 
 When the device runs more than 0.1% fast or slow, the rate alone cannot hold that amount. From 4
-seconds after the mixer starts reading, the source checks whether the amount waiting has moved
-0.2 blocks further from 2.5 blocks than it would have with the rate at its 0.1% limit all along.
-For a device within the limit it does not move that far, even while the rate is still moving
-toward the limit. Once it does, the source moves the rate to its limit, and while the amount
-waiting is more than half a block away from 2.5 blocks, it drops or inserts 96 samples (2 ms) at
-the quietest point of the next block, at most once a block. An inserted run is a straight line
-between the samples on either side of it. A device that loses or gains more than about 4 ms of
-audio at once moves the amount waiting by more than 0.2 blocks as well, and gets runs until the
-amount is back within half a block.
+seconds after the mixer starts reading, the source compares the samples it has made from the
+device with the samples the mixer reads in the same time, and checks whether they have gained or
+fallen behind by 0.2 blocks more than they would have with the rate at its 0.1% limit all along.
+The check does not depend on when the mixer reads, on the size of the device's buffers, or on the
+blocks the mixer drops from a full queue. A device 0.2% off is found about 9 seconds after the
+mixer starts reading, one 0.5% off or more about 5 to 6 seconds after, and one 0.11% off about 48
+seconds after; until then the mixer may still drop or miss blocks. Once the device is found, the
+source moves the rate to its limit, and while the amount waiting when the device's audio arrives
+is more than half a block away from 2.5 blocks, it drops or inserts 96 samples (2 ms) at the
+quietest point of the next block, at most once a block. An inserted run is a straight line
+between the samples on either side of it. The runs keep up with a device up to 5% fast or slow
+with device buffers of up to 1024 samples, and up to 2% with buffers of 2048 samples. A device that loses or gains more than about 4 ms of
+audio at once also counts as past the limit for a few seconds, and gets runs until the amount
+waiting is back within half a block.
 
 Once runs have gone on for 30 seconds, the source's Properties window and the tooltip of its row
 in the Sources dock note that the device runs more than 0.1% fast and short quiet moments of its
 audio are dropped, or that it runs more than 0.1% slow and they are lengthened, from the latest
-runs. The note goes away five minutes after the last run. The log records how many runs the
-source has dropped and inserted, at most once a minute. A device opened again starts both counts
+runs. The note goes away five minutes after the last run. The note gives only the direction; the
+log records how many runs the source has dropped and inserted, at most once a minute. A device opened again starts both counts
 at zero.
 
 The mixer also makes six mix tracks, numbered 1 to 6. Each source with audio is assigned to any

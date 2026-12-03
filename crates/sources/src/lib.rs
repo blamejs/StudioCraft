@@ -124,36 +124,37 @@ const DRIFT_INTEGRAL_GAIN: f64 = 8.5e-6;
 const DRIFT_SLEW_PER_SECOND: f64 = 20e-6;
 /// The longest gap between two pushes that counts in full.
 const DRIFT_MAX_STEP_SECONDS: f64 = 1.0;
-/// How far, in blocks, the smoothed queue depth may stray from [`DRIFT_TARGET_BLOCKS`] for a device
-/// past the ratio's limit before the feed drops or inserts a run of frames.
+/// How far, in blocks, the queue depth a push measures may stray from [`DRIFT_TARGET_BLOCKS`] for a
+/// device past the ratio's limit before the feed drops or inserts a run of frames.
 const DRIFT_ADJUST_BAND: f64 = 0.5;
-/// How far, in blocks, the smoothed queue depth may move beyond where it would have been with the
-/// ratio at its limit all along: the most a [`LimitWatch`] counts.
+/// How far, in blocks, the smoothed pace may move beyond where it would have been with the ratio
+/// at its limit all along: the most a [`LimitWatch`] counts.
 const DRIFT_BEYOND_MOST_BLOCKS: f64 = 0.4;
-/// How far, in blocks, the smoothed depth must move beyond the depth at the limit before the
-/// device counts as running past the limit.
+/// How far, in blocks, the smoothed pace must move beyond the pace at the limit before the device
+/// counts as running past the limit.
 const DRIFT_PAST_LIMIT_BLOCKS: f64 = 0.2;
 /// Seconds after the measurement starts before the feed checks for a device past the limit, for
-/// the smoothed depth to settle.
+/// the smoothed pace to settle.
 const DRIFT_SETTLE_SECONDS: f64 = 2.0 * DRIFT_SMOOTHING_SECONDS;
 
-/// Finds a device that runs further off than one of the ratio's limits: one whose queue moves away
-/// from the target even when counted as if the ratio had been at that limit all along. A device
-/// within the limit moves the queue that way only while the ratio is still on its way there.
+/// Finds a device that runs further off than one of the ratio's limits: one whose blocks gain on
+/// the mixer's pace, or fall behind it, even when counted as if the ratio had been at that limit
+/// all along. A device within the limit moves that way only while the ratio is still on its way
+/// there.
 #[derive(Debug, Default)]
 struct LimitWatch {
     /// How far, in blocks, the smoothed sum of the frames the limit would have moved trails their
-    /// sum, so that it is smoothed as the depth is.
+    /// sum, so that it is smoothed as the pace is.
     lag: f64,
-    /// How far, in blocks, the smoothed depth has moved beyond the depth at the limit, counted from
+    /// How far, in blocks, the smoothed pace has moved beyond the pace at the limit, counted from
     /// the nearest point since, and at most [`DRIFT_BEYOND_MOST_BLOCKS`].
     beyond: f64,
 }
 
 impl LimitWatch {
-    /// Count a step in which the smoothed depth moved `change` blocks away from the target, the
+    /// Count a step in which the smoothed pace moved `change` blocks away from the mixer's, the
     /// limit would have moved it back `back` blocks more than the ratio did, and the smoothing took
-    /// `share` of the way to the new depth. While not `counting`, only the smoothing is followed.
+    /// `share` of the way to the new pace. While not `counting`, only the smoothing is followed.
     fn step(&mut self, change: f64, back: f64, share: f64, counting: bool) {
         let smoothed = share * (self.lag + back);
         self.lag += back - smoothed;
@@ -177,6 +178,14 @@ struct DriftLoop {
     measured: Option<(f64, Tick)>,
     /// When the measurement started.
     since: Tick,
+    /// The blocks the reblocker made since the measurement started, not counting the runs it
+    /// dropped or inserted, less the blocks the mixer reads at the mix rate in the same time: how
+    /// far the device's clock and the ratio have moved the queue, whatever the mixer did with it.
+    /// It does not depend on when the mixer reads, and keeps counting while the mixer drops blocks
+    /// from a full queue or finds an empty one.
+    pace: f64,
+    /// [`DriftLoop::pace`] smoothed as the depth is.
+    smoothed_pace: f64,
     integral: f64,
     /// A device faster than the lower limit: the queue grows deeper.
     fast: LimitWatch,
@@ -184,7 +193,7 @@ struct DriftLoop {
     slow: LimitWatch,
     /// -1 for a device found to run past the limit fast, 1 for one past it slow, and 0 otherwise.
     /// It is set when a watch finds the device past its limit, and cleared when that watch's
-    /// depth comes back to the depth at the limit.
+    /// pace comes back to the pace at the limit.
     past_limit: i32,
 }
 
@@ -196,13 +205,16 @@ impl DriftLoop {
         if off.abs() > 0.5 { off.round() as i64 } else { 0 }
     }
 
-    /// The ratio after a push that measured `level` blocks on average at `now`, from `ratio`.
-    fn update(&mut self, level: f64, now: Tick, ratio: f64) -> f64 {
+    /// The ratio after a push that measured `level` blocks on average at `now` and made `made`
+    /// blocks, not counting runs, from `ratio`.
+    fn update(&mut self, level: f64, made: f64, now: Tick, ratio: f64) -> f64 {
         let Some((before, at)) = self.measured else {
             self.measured = Some((level, now));
             (self.since, self.fast, self.slow, self.past_limit) = (now, LimitWatch::default(), LimitWatch::default(), 0);
+            (self.pace, self.smoothed_pace) = (0.0, 0.0);
             return ratio;
         };
+        self.pace += made;
         let dt = now.saturating_sub(at).seconds();
         if dt <= 0.0 {
             return ratio;
@@ -211,11 +223,14 @@ impl DriftLoop {
         let share = (dt / DRIFT_SMOOTHING_SECONDS).min(1.0);
         let smoothed = before + (level - before) * share;
         self.measured = Some((smoothed, now));
-        // At its lower limit the ratio would have taken `MAX_RATIO_OFFSET + (ratio - 1)` of the
-        // mix rate more out of the queue than it did, and at its upper limit put
-        // `MAX_RATIO_OFFSET - (ratio - 1)` more in.
+        // The blocks the mixer reads in `dt`. At its lower limit the ratio would have made
+        // `MAX_RATIO_OFFSET + (ratio - 1)` of them fewer than it did, and at its upper limit
+        // `MAX_RATIO_OFFSET - (ratio - 1)` more.
         let blocks = f64::from(SAMPLE_RATE) / BLOCK_FRAMES as f64 * dt;
-        let (change, offset) = (smoothed - before, ratio - 1.0);
+        self.pace -= blocks;
+        let pace_before = self.smoothed_pace;
+        self.smoothed_pace += (self.pace - pace_before) * share;
+        let (change, offset) = (self.smoothed_pace - pace_before, ratio - 1.0);
         let counting = now.saturating_sub(self.since).seconds() >= DRIFT_SETTLE_SECONDS;
         self.fast.step(change, blocks * (MAX_RATIO_OFFSET + offset), share, counting);
         self.slow.step(-change, blocks * (MAX_RATIO_OFFSET - offset), share, counting);
@@ -272,12 +287,14 @@ impl AudioFeed {
     /// mixer reads the queue, the feed keeps 2.5 blocks waiting on average. When the mixer starts
     /// reading, the feed adds silent blocks or drops the oldest ones to start there. After that it
     /// makes up to 0.1% more or fewer frames from the device's samples, and changes that amount by
-    /// at most 20 parts per million per second. A device counts as past that limit once the queue
-    /// has moved 0.2 blocks further from 2.5 blocks than it would have with the ratio at the limit
-    /// all along, checked from 4 seconds after the mixer starts reading; a device that loses or
-    /// gains that much audio at once counts too, until the queue comes back. For such a device the
-    /// ratio heads for its limit, and while the queue averages more than half a block away from
-    /// 2.5 blocks the feed drops or inserts a run of up to [`MAX_ADJUST_FRAMES`] frames at the
+    /// at most 20 parts per million per second. A device counts as past that limit once the blocks
+    /// the feed made from it, not counting runs, have gained on or fallen behind the mixer's pace
+    /// by 0.2 blocks more than they would have with the ratio at the limit all along, checked from
+    /// 4 seconds after the mixer starts reading. That count does not depend on when the mixer
+    /// reads or on the blocks it drops from a full queue. A device that loses or gains that much
+    /// audio at once counts too, for a few seconds. For such a device the ratio goes
+    /// to its limit, and while the queue a push measures is more than half a block away from 2.5
+    /// blocks the feed drops or inserts a run of up to [`MAX_ADJUST_FRAMES`] frames at the
     /// quietest point of a block, at most once a block, and counts it in
     /// [`FeedStats::drift_drops`] or [`FeedStats::drift_inserts`]. While the mixer is not
     /// reading, the feed keeps the ratio it had.
@@ -352,11 +369,6 @@ impl AudioFeed {
         if adjusted != 0 {
             let counter = if adjusted < 0 { &self.stats.drift_drops } else { &self.stats.drift_inserts };
             counter.fetch_add(1, Ordering::Relaxed);
-            // The queue changed by the run at once; the smoothed depth follows it, so the next
-            // run waits for the depth to stray again.
-            if let Some((smoothed, _)) = drift.measured.as_mut() {
-                *smoothed += f64::from(adjusted) / block;
-            }
         }
         if queued > DRIFT_UNREAD_BLOCKS {
             drift.measured = None;
@@ -386,11 +398,14 @@ impl AudioFeed {
                 level -= 1.0;
             }
         }
-        let ratio = drift.update(level, now, self.reblocker.ratio());
+        let unadjusted = made - f64::from(adjusted) / block;
+        let ratio = drift.update(level, unadjusted, now, self.reblocker.ratio());
         self.reblocker.set_ratio(ratio);
         // The ratio cannot follow a device further off than its limit: past it, a run of frames
-        // is dropped (a fast device) or inserted (a slow one) at a quiet point.
-        let error = drift.measured.map_or(0.0, |(smoothed, _)| DRIFT_TARGET_BLOCKS - smoothed);
+        // is dropped (a fast device) or inserted (a slow one) at a quiet point. The depth this push
+        // measured decides it: the smoothed depth trails it by too much for a device far past the
+        // limit, which needs a run every few blocks.
+        let error = DRIFT_TARGET_BLOCKS - level;
         let max = MAX_ADJUST_FRAMES as i32;
         let run = match drift.past_limit {
             -1 if error < -DRIFT_ADJUST_BAND => -max,
@@ -657,11 +672,11 @@ mod tests {
     #[test]
     fn a_clock_that_stands_still_or_goes_back_leaves_the_ratio_alone() {
         let mut drift = DriftLoop::default();
-        assert_eq!(drift.update(0.0, Tick::from_seconds_f64(1.0), 1.0), 1.0, "the first measurement only starts the loop");
-        assert_eq!(drift.update(0.0, Tick::from_seconds_f64(1.0), 1.0), 1.0);
-        assert_eq!(drift.update(0.0, Tick::from_seconds_f64(0.5), 1.0), 1.0);
+        assert_eq!(drift.update(0.0, 0.0, Tick::from_seconds_f64(1.0), 1.0), 1.0, "the first measurement only starts the loop");
+        assert_eq!(drift.update(0.0, 0.0, Tick::from_seconds_f64(1.0), 1.0), 1.0);
+        assert_eq!(drift.update(0.0, 0.0, Tick::from_seconds_f64(0.5), 1.0), 1.0);
         // A long gap counts as one second: the ratio moves by 20 parts per million at most.
-        let r = drift.update(0.0, Tick::from_seconds_f64(100.0), 1.0);
+        let r = drift.update(0.0, 0.0, Tick::from_seconds_f64(100.0), 1.0);
         assert!((r - 1.0 - DRIFT_SLEW_PER_SECOND).abs() < 1e-12, "{r}");
     }
 
@@ -672,32 +687,33 @@ mod tests {
     }
 
     /// A device `ppm` parts per million fast (negative: slow), past what the ratio can follow,
-    /// sends 10 ms callbacks for 400 s while the mixer reads. The ratio ends at its limit, the
-    /// mixer neither misses nor drops a block in the last half, and the runs dropped or inserted
-    /// in the last half make up the frames the ratio could not, within 5%. Returns the runs
-    /// dropped and inserted.
-    fn assert_past_the_limit(ppm: f64, d: Disturbance) -> (u64, u64) {
+    /// sends callbacks of `chunk` frames for 400 s while the mixer reads. The ratio ends at its
+    /// limit, the mixer neither misses nor drops a block in the last half, and the runs dropped or
+    /// inserted in the last half make up the frames the ratio could not, within 5%. Returns the
+    /// runs dropped and inserted.
+    fn assert_past_the_limit(ppm: f64, chunk: usize, d: Disturbance) -> (u64, u64) {
         let (feed, audio) = drifting_feed(true);
         let seconds = 400.0;
-        let run = drift_run_with(feed, &audio, ppm, 480, seconds, 0.0, d);
+        let run = drift_run_with(feed, &audio, ppm, chunk, seconds, 0.0, d);
+        let at = format!("{ppm} ppm, {chunk}-frame callbacks");
         let limit = 1.0 - MAX_RATIO_OFFSET * ppm.signum();
-        assert!((run.feed.ratio() - limit).abs() < 1e-9, "{ppm} ppm: the ratio {} is at its limit {limit}", run.feed.ratio());
-        assert_eq!((run.missing, run.dropped), (0, 0), "{ppm} ppm: blocks missing and dropped in the last half");
+        assert!((run.feed.ratio() - limit).abs() < 1e-9, "{at}: the ratio {} is at its limit {limit}", run.feed.ratio());
+        assert_eq!((run.missing, run.dropped), (0, 0), "{at}: blocks missing and dropped in the last half");
         let level = run.feed.drift.as_ref().and_then(|d| d.measured).map(|(level, _)| level);
-        assert!(level.is_some_and(|l| (l - DRIFT_TARGET_BLOCKS).abs() <= 1.0), "{ppm} ppm: queue depth {level:?}");
+        assert!(level.is_some_and(|l| (l - DRIFT_TARGET_BLOCKS).abs() <= 1.0), "{at}: queue depth {level:?}");
         let made = f64::from(SAMPLE_RATE) * (1.0 + ppm * 1e-6) * limit;
         let per_second = (made - f64::from(SAMPLE_RATE)).abs() / MAX_ADJUST_FRAMES as f64;
         let (drops, inserts) = runs(&run.feed);
         let late = (drops + inserts - run.runs_at_half.0 - run.runs_at_half.1) as f64;
         let expected = per_second * seconds / 2.0;
-        assert!((late - expected).abs() <= expected * 0.05, "{ppm} ppm: {late} runs in the last half, {expected:.0} expected");
+        assert!((late - expected).abs() <= expected * 0.05, "{at}: {late} runs in the last half, {expected:.0} expected");
         (drops, inserts)
     }
 
     #[test]
     fn a_device_too_fast_for_the_ratio_has_short_runs_dropped_and_counted() {
         for ppm in [2000.0, 5000.0] {
-            let (drops, inserts) = assert_past_the_limit(ppm, Disturbance::default());
+            let (drops, inserts) = assert_past_the_limit(ppm, 480, Disturbance::default());
             assert!(drops > 0 && inserts == 0, "{ppm} ppm: {drops} dropped, {inserts} inserted");
         }
     }
@@ -705,27 +721,46 @@ mod tests {
     #[test]
     fn a_device_too_slow_for_the_ratio_has_short_runs_inserted_and_counted() {
         for ppm in [-2000.0, -5000.0] {
-            let (drops, inserts) = assert_past_the_limit(ppm, Disturbance::default());
+            let (drops, inserts) = assert_past_the_limit(ppm, 480, Disturbance::default());
             assert!(drops == 0 && inserts > 0, "{ppm} ppm: {drops} dropped, {inserts} inserted");
+        }
+    }
+
+    #[test]
+    fn a_device_far_past_the_limit_has_runs_with_any_callback_size() {
+        // A queue held full by the mixer's drops, or empty, does not change depth, so the device
+        // is found by the blocks it makes against the mixer's pace.
+        for (ppm, chunk) in [(20_000.0, 480), (50_000.0, 480), (20_000.0, 1024), (50_000.0, 1024), (5000.0, 2048), (20_000.0, 2048)] {
+            for ppm in [ppm, -ppm] {
+                let (drops, inserts) = assert_past_the_limit(ppm, chunk, Disturbance::default());
+                assert_eq!(drops > 0, ppm > 0.0, "{ppm} ppm, {chunk}-frame callbacks: {drops} dropped, {inserts} inserted");
+                assert_eq!(inserts > 0, ppm < 0.0, "{ppm} ppm, {chunk}-frame callbacks: {drops} dropped, {inserts} inserted");
+            }
         }
     }
 
     #[test]
     fn a_device_the_ratio_can_follow_has_no_runs_dropped_or_inserted() {
         // Near the limit the queue strays furthest while the ratio is still on its way there, and
-        // the ratio, at its limit, takes the longest to bring the queue back and settle.
-        for ppm in [800.0, 900.0, 950.0, -800.0, -900.0, -950.0] {
-            let (feed, audio) = drifting_feed(true);
-            let run = drift_run(feed, &audio, ppm, 480, 400.0, 0.0);
-            assert_settled(&run, ppm, 100.0);
-            assert_eq!(runs(&run.feed), (0, 0), "{ppm} ppm: no runs over the whole run");
-        }
+        // the ratio, at its limit, takes the longest to bring the queue back and settle. Callbacks
+        // of one or two blocks beat against the mixer's reads, so the depth the mixer leaves
+        // swings by a block or more as they drift past each other.
         let late = Disturbance { jitter: 0.015, ..Disturbance::default() };
-        for ppm in [950.0, -950.0] {
-            let (feed, audio) = drifting_feed(true);
-            let run = drift_run_with(feed, &audio, ppm, 480, 400.0, 0.0, late);
-            assert_settled(&run, ppm, 100.0);
-            assert_eq!(runs(&run.feed), (0, 0), "{ppm} ppm with late callbacks: no runs over the whole run");
+        let cases = [800.0, 900.0, 950.0, 990.0]
+            .into_iter()
+            .flat_map(|ppm| [(ppm, 480, Disturbance::default()), (ppm, 1024, Disturbance::default()), (ppm, 2048, Disturbance::default())])
+            .chain([(950.0, 480, late), (950.0, 1024, late)]);
+        for (ppm, chunk, d) in cases {
+            for ppm in [ppm, -ppm] {
+                let (feed, audio) = drifting_feed(true);
+                let run = drift_run_with(feed, &audio, ppm, chunk, 400.0, 0.0, d);
+                let at = format!("{ppm} ppm, {chunk}-frame callbacks, up to {} s late", d.jitter);
+                assert_eq!(runs(&run.feed), (0, 0), "{at}: no runs over the whole run");
+                assert_eq!(run.feed.drift.as_ref().map(|d| d.past_limit), Some(0), "{at}");
+                if chunk == 480 && ppm.abs() <= 950.0 {
+                    assert_settled(&run, ppm, 100.0);
+                }
+            }
         }
     }
 
@@ -763,10 +798,11 @@ mod tests {
 
     #[test]
     fn a_device_that_loses_a_few_blocks_once_comes_back_to_the_target_and_has_no_more_runs() {
-        // The device sends nothing for 30 or 50 ms (one or two blocks and a bit) and then carries
-        // on, so the queue is that much shallower, with the device's clock unchanged. The runs that
-        // bring the queue back are all inserted within the next 20 s.
-        for (ppm, long) in [(0.0, 0.03), (300.0, 0.05), (-300.0, 0.05), (900.0, 0.05)] {
+        // The device sends nothing for 10, 30 or 50 ms (half a block, or one or two blocks and a
+        // bit) and then carries on, so the queue is that much shallower, with the device's clock
+        // unchanged. The runs that bring the queue back are all inserted within the next 20 s, and
+        // the ratio, moved toward its limit while the device counted as past it, comes back.
+        for (ppm, long) in [(0.0, 0.01), (0.0, 0.03), (300.0, 0.05), (-300.0, 0.05), (900.0, 0.05)] {
             let lost = Disturbance { gap: Some((190.0, long)), ..Disturbance::default() };
             let (feed, audio) = drifting_feed(true);
             let run = drift_run_with(feed, &audio, ppm, 480, 420.0, 0.0, lost);
@@ -834,7 +870,7 @@ mod tests {
         assert_settled(&run, 300.0, 50.0);
         // Past the limit, the uneven depth does not set off runs the drift does not need.
         for ppm in [2000.0, -2000.0] {
-            assert_past_the_limit(ppm, late);
+            assert_past_the_limit(ppm, 480, late);
         }
     }
 
