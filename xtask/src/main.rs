@@ -6,6 +6,7 @@ mod layers;
 mod licenses;
 mod release_ready;
 mod scan;
+mod test_lint;
 mod unsafe_code;
 mod version;
 
@@ -24,6 +25,12 @@ commands:
   unsafe     check that only the native hardware crates may use `unsafe` (AGENTS.md › Never crash)
   assets     check that every picture, sound, font or video file is listed in ASSETS.md
   brands     check that the app's text and docs name no other vendor's products
+  test-lint [--base <rev>] [--all]
+             weak tests in the lines changed since the base: self-compares, reasonless #[ignore],
+             sleeps, reads of Rust source, tests no CI target runs, only is_ok/is_some checks,
+             unguarded .all(), no assertion, early returns, unset env gates, constant echoes,
+             exact pixels... (xtask/src/test_lint.rs); --all lists every hit by crate and never
+             fails
   wasm       cargo check --target wasm32-unknown-unknown for the crates that build for the web
   ci         all of the above, stopping at the first failure
   version    print the workspace version; `version set <version>` changes it and Cargo.lock
@@ -34,6 +41,7 @@ commands:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let result = match args.first().map(String::as_str) {
         Some("fmt") => fmt(),
         Some("clippy") => clippy(),
@@ -43,6 +51,7 @@ fn main() -> ExitCode {
         Some("unsafe") => unsafe_code::run(&root()),
         Some("assets") => scan::assets(&root()),
         Some("brands") => scan::brands(&root()),
+        Some("test-lint") => test_lint::run(&root(), &rest),
         Some("wasm") => wasm(),
         Some("ci") => ci(),
         Some("version") => version::run_command(args.get(1..).unwrap_or(&[])),
@@ -66,6 +75,19 @@ fn main() -> ExitCode {
 pub fn root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().unwrap_or(manifest).to_path_buf()
+}
+
+/// Tracked and untracked (not ignored) files that exist, relative to `root`.
+pub fn repo_files(root: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .output()
+        .map_err(|e| format!("git ls-files: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|l| !l.is_empty() && root.join(l).exists()).map(str::to_owned).collect())
 }
 
 /// A `cargo` command (the one running xtask, else `cargo` on the PATH) in the workspace root.
@@ -136,6 +158,7 @@ fn ci() -> Result<(), String> {
     unsafe_code::run(&root())?;
     scan::assets(&root())?;
     scan::brands(&root())?;
+    test_lint::run(&root(), &[])?;
     wasm()?;
     eprintln!("ci: every check passed");
     Ok(())

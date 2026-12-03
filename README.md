@@ -236,9 +236,11 @@ failure:
 6. The `unsafe` check, which allows `unsafe` only in the native hardware crates.
 7. The asset list check against `ASSETS.md`.
 8. The product name check.
-9. The WebAssembly build (`cargo check --target wasm32-unknown-unknown`) of the crates that build
-   for the web, which [docs/architecture.md](https://github.com/blamejs/StudioCraft/blob/main/docs/architecture.md)
-   lists.
+9. The test check (`cargo xtask test-lint`), which fails on weak tests in the lines a change
+   touches.
+10. The WebAssembly build (`cargo check --target wasm32-unknown-unknown`) of the crates that build
+    for the web, which [docs/architecture.md](https://github.com/blamejs/StudioCraft/blob/main/docs/architecture.md)
+    lists.
 
 `cargo xtask help` lists each check as its own command.
 [AGENTS.md](https://github.com/blamejs/StudioCraft/blob/main/AGENTS.md#4-before-every-commit) has
