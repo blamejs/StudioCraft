@@ -267,14 +267,16 @@ fn window_schema(list: Vec<WindowInfo>) -> SettingsSchema {
     SettingsSchema::new(vec![Field::new("window", "Window", FieldKind::Choice { options }, ""), rate_field()])
 }
 
-/// A value for a list of windows that changes when the Window list [`window_schema`] gives for
-/// it does.
+/// A value for a list of windows that changes when a window the Window list [`window_schema`]
+/// gives for it opens, closes or changes its title. The system lists windows front to back, so
+/// the value does not depend on their order, and bringing another window to the front does not
+/// read the lists again.
 fn windows_stamp(list: &[WindowInfo]) -> u64 {
     use std::hash::{Hash, Hasher};
+    let mut windows: Vec<(&str, &str)> = list.iter().map(|w| (w.app.as_str(), w.title.as_str())).collect();
+    windows.sort_unstable();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for w in list {
-        (&w.app, &w.title).hash(&mut h);
-    }
+    windows.hash(&mut h);
     h.finish()
 }
 
@@ -525,5 +527,13 @@ mod tests {
         let seen = windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]);
         assert_eq!(windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]), seen);
         assert_ne!(windows_stamp(&[win("editor", "draft.txt"), win("browser", "News")]), seen, "a title the list shows changed");
+    }
+
+    #[test]
+    fn another_window_brought_to_the_front_does_not_read_the_lists_again() {
+        let seen = windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]);
+        assert_eq!(windows_stamp(&[win("browser", "News"), win("editor", "notes.txt")]), seen);
+        let twice = [win("editor", "notes.txt"), win("browser", "News"), win("browser", "News")];
+        assert_ne!(windows_stamp(&twice), seen, "a second window with the same title opened");
     }
 }

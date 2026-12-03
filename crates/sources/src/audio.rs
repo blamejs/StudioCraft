@@ -102,7 +102,14 @@ impl Plugin for AudioInput {
     }
     /// Changes when an input device is plugged in or out.
     fn lists_stamp(&self) -> Option<u64> {
-        Some(stamp(&devices(DeviceKind::Input)))
+        self.stamp_with(devices)
+    }
+}
+
+impl AudioInput {
+    /// The stamp of the input devices `list` gives for each kind.
+    fn stamp_with(&self, list: impl FnOnce(DeviceKind) -> Vec<DeviceInfo>) -> Option<u64> {
+        Some(stamp(&list(DeviceKind::Input)))
     }
 }
 
@@ -130,7 +137,14 @@ impl Plugin for AudioOutput {
     }
     /// Changes when an output device is plugged in or out.
     fn lists_stamp(&self) -> Option<u64> {
-        Some(stamp(&devices(DeviceKind::Output)))
+        self.stamp_with(devices)
+    }
+}
+
+impl AudioOutput {
+    /// The stamp of the output devices `list` gives for each kind.
+    fn stamp_with(&self, list: impl FnOnce(DeviceKind) -> Vec<DeviceInfo>) -> Option<u64> {
+        Some(stamp(&list(DeviceKind::Output)))
     }
 }
 
@@ -184,10 +198,20 @@ mod tests {
         options.iter().map(|o| o.value.as_str().unwrap_or_default().to_string()).collect()
     }
 
+    /// A system with one input device and one output device.
+    fn system(kind: DeviceKind) -> Vec<DeviceInfo> {
+        match kind {
+            DeviceKind::Input => vec![device("mic", "Microphone")],
+            DeviceKind::Output => vec![device("speakers", "Speakers")],
+        }
+    }
+
     #[test]
     fn the_audio_sources_are_watched_for_devices_plugged_in_or_out() {
-        // The system's lists can change between two calls, so only whether each source gives a
-        // value is compared; the tests below compare the values for lists they set.
+        let (inputs, outputs) = (Some(stamp(&system(DeviceKind::Input))), Some(stamp(&system(DeviceKind::Output))));
+        assert_eq!([AudioInput.stamp_with(system), AudioOutput.stamp_with(system)], [inputs, outputs], "each source stamps its own kind");
+        // The system's lists can change between two calls, so the sources' own stamps are only
+        // checked for a value.
         assert_eq!([AudioInput.lists_stamp().is_some(), AudioOutput.lists_stamp().is_some()], [true, true], "input and output devices");
     }
 
