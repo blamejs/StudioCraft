@@ -557,6 +557,7 @@ menu	Transform	Trasforma
 @msg	there is already a scene collection named `{name}`	esiste già una raccolta di scene chiamata `{name}`
 @msg	the last scene collection can't be removed	l'ultima raccolta di scene non può essere rimossa
 @msg	the last profile can't be removed	l'ultimo profilo non può essere rimosso
+@msg	Resume before switching the profile	Riprendi il programma prima di cambiare profilo
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	il controllo degli aggiornamenti è disattivato in questa sessione (--no-prefs, un'esecuzione da script o un test)
 @msg	there are already {count} dock layouts; remove one first	ci sono già {count} layout dei pannelli; rimuovine prima uno
 @msg	a name needs 1 to 100 characters	un nome deve avere da 1 a 100 caratteri
@@ -572,5 +573,67 @@ menu	Transform	Trasforma
 	Custom	Personalizzata
 	Fill Screen	Riempi lo schermo
 @msg	The scenes could not be laid out for the new canvas: {error}	Impossibile disporre le scene per la nuova area di lavoro: {error}
+	Pause Program	Metti in pausa il programma
+	Resume Program	Riprendi il programma
+	Pause or Resume Program	Metti in pausa o riprendi il programma
+	Add Time to the Pause	Aggiungi tempo alla pausa
+	Pause Status	Stato della pausa
+	Add a Minute to the Pause	Aggiungi un minuto alla pausa
+	Pause screen	Schermata di pausa
+	Picture or video	Immagine o video
+	Pictures and videos	Immagini e video
+	Picture size	Dimensione dell'immagine
+	Fit inside the canvas	Adatta all'area di lavoro
+	Fill the canvas	Riempi l'area di lavoro
+	Stretch to the canvas	Estendi all'area di lavoro
+	Countdown	Conto alla rovescia
+	0 shows no countdown	0 non mostra il conto alla rovescia
+	Countdown text	Testo del conto alla rovescia
+	{time} shows the time left	{time} mostra il tempo rimanente
+	At zero	Allo zero
+	Keep the pause screen	Mantieni la schermata di pausa
+	Resume the program	Riprendi il programma
+	Text at zero	Testo allo zero
+	Text position	Posizione del testo
+	Top left	In alto a sinistra
+	Top center	In alto al centro
+	Top right	In alto a destra
+	Middle left	Al centro a sinistra
+	Middle right	Al centro a destra
+	Bottom left	In basso a sinistra
+	Bottom center	In basso al centro
+	Bottom right	In basso a destra
+	Text size	Dimensione del testo
+	% of the canvas height	% dell'altezza dell'area di lavoro
+	Text color	Colore del testo
+	Mute the program audio while paused	Disattiva l'audio del programma durante la pausa
+	PAUSED	IN PAUSA
+	Paused for {time}	In pausa da {time}
+	Pause	Pausa
+	Resume	Riprendi
+	Resume, {time} left	Riprendi, mancano {time}
+	Resume, paused for {time}	Riprendi, in pausa da {time}
+	Pause options	Opzioni di pausa
+	Pause for 1 Minute	Pausa di 1 minuto
+	Pause for 2 Minutes	Pausa di 2 minuti
+	Pause for 5 Minutes	Pausa di 5 minuti
+	Pause for 10 Minutes	Pausa di 10 minuti
+	Pause for 15 Minutes	Pausa di 15 minuti
+	Pause Without a Countdown	Pausa senza conto alla rovescia
+	Pause Screen Settings…	Impostazioni della schermata di pausa…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	In pausa. Gli spettatori vedono la schermata di pausa.
+	Paused. Viewers see the pause screen. Back in {time}.	In pausa. Gli spettatori vedono la schermata di pausa. Si riprende tra {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	In pausa. Gli spettatori vedono la schermata di pausa. Il conto alla rovescia è terminato.
+	Paused for {time}. Viewers see the pause screen.	In pausa da {time}. Gli spettatori vedono la schermata di pausa.
+	The program resumed	Il programma è ripreso
+@msg	The program is paused	Il programma è in pausa
+@msg	The program resumed	Il programma è ripreso
+@msg	The countdown ended	Il conto alla rovescia è terminato
+@msg	The pause screen's media could not be shown: {error}	Impossibile mostrare il file multimediale della schermata di pausa: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Impossibile mostrare il conto alla rovescia della schermata di pausa: {error}
+@msg	the countdown text needs {time} where the remaining time goes	il testo del conto alla rovescia deve contenere {time} dove va il tempo rimanente
+@msg	the countdown text holds {time} more than once	il testo del conto alla rovescia contiene {time} più di una volta
+@msg	the countdown text is longer than 200 characters	il testo del conto alla rovescia supera i 200 caratteri
 	Filter delay	Ritardo dei filtri
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	I filtri audio di questa sorgente ritardano il suo suono di {frames} campioni a 48 kHz

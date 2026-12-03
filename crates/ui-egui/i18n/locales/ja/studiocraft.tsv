@@ -561,6 +561,7 @@ menu	Transform	変形
 @msg	there is already a scene collection named `{name}`	`{name}` という名前のシーンコレクションはすでにあります
 @msg	the last scene collection can't be removed	最後のシーンコレクションは削除できません
 @msg	the last profile can't be removed	最後のプロファイルは削除できません
+@msg	Resume before switching the profile	プロファイルを切り替える前にプログラムを再開してください
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	このセッションではアップデートの確認がオフです (--no-prefs、スクリプトによる実行、またはテスト)
 @msg	there are already {count} dock layouts; remove one first	ドックレイアウトはすでに {count} 個あります。先に 1 つ削除してください
 @msg	a name needs 1 to 100 characters	名前は 1 から 100 文字にしてください
@@ -576,5 +577,67 @@ menu	Transform	変形
 	Custom	カスタム
 	Fill Screen	画面を埋める
 @msg	The scenes could not be laid out for the new canvas: {error}	新しいキャンバスにシーンを配置できませんでした: {error}
+	Pause Program	プログラムを一時停止
+	Resume Program	プログラムを再開
+	Pause or Resume Program	プログラムの一時停止/再開
+	Add Time to the Pause	一時停止を延長
+	Pause Status	一時停止の状態
+	Add a Minute to the Pause	一時停止を 1 分延長
+	Pause screen	一時停止画面
+	Picture or video	画像または動画
+	Pictures and videos	画像と動画
+	Picture size	画像のサイズ
+	Fit inside the canvas	キャンバス内に収める
+	Fill the canvas	キャンバスを埋める
+	Stretch to the canvas	キャンバスに合わせて引き伸ばす
+	Countdown	カウントダウン
+	0 shows no countdown	0 でカウントダウンを表示しません
+	Countdown text	カウントダウンのテキスト
+	{time} shows the time left	{time} の位置に残り時間を表示します
+	At zero	ゼロになったとき
+	Keep the pause screen	一時停止画面のままにする
+	Resume the program	プログラムを再開する
+	Text at zero	ゼロになったときのテキスト
+	Text position	テキストの位置
+	Top left	左上
+	Top center	中央上
+	Top right	右上
+	Middle left	左中央
+	Middle right	右中央
+	Bottom left	左下
+	Bottom center	中央下
+	Bottom right	右下
+	Text size	テキストのサイズ
+	% of the canvas height	% (キャンバスの高さに対する割合)
+	Text color	テキストの色
+	Mute the program audio while paused	一時停止中はプログラムの音声をミュート
+	PAUSED	一時停止中
+	Paused for {time}	{time} 一時停止中
+	Pause	一時停止
+	Resume	再開
+	Resume, {time} left	再開、残り {time}
+	Resume, paused for {time}	再開、{time} 一時停止中
+	Pause options	一時停止のオプション
+	Pause for 1 Minute	1 分間一時停止
+	Pause for 2 Minutes	2 分間一時停止
+	Pause for 5 Minutes	5 分間一時停止
+	Pause for 10 Minutes	10 分間一時停止
+	Pause for 15 Minutes	15 分間一時停止
+	Pause Without a Countdown	カウントダウンなしで一時停止
+	Pause Screen Settings…	一時停止画面の設定…
+	+1 min	+1 分
+	Paused. Viewers see the pause screen.	一時停止中です。視聴者には一時停止画面が表示されています。
+	Paused. Viewers see the pause screen. Back in {time}.	一時停止中です。視聴者には一時停止画面が表示されています。{time} 後に戻ります。
+	Paused. Viewers see the pause screen. The countdown ended.	一時停止中です。視聴者には一時停止画面が表示されています。カウントダウンが終了しました。
+	Paused for {time}. Viewers see the pause screen.	{time} 一時停止中です。視聴者には一時停止画面が表示されています。
+	The program resumed	プログラムを再開しました
+@msg	The program is paused	プログラムを一時停止しました
+@msg	The program resumed	プログラムを再開しました
+@msg	The countdown ended	カウントダウンが終了しました
+@msg	The pause screen's media could not be shown: {error}	一時停止画面のメディアを表示できませんでした: {error}
+@msg	The pause screen's countdown could not be shown: {error}	一時停止画面のカウントダウンを表示できませんでした: {error}
+@msg	the countdown text needs {time} where the remaining time goes	カウントダウンのテキストには残り時間を入れる位置に {time} が必要です
+@msg	the countdown text holds {time} more than once	カウントダウンのテキストに {time} が複数あります
+@msg	the countdown text is longer than 200 characters	カウントダウンのテキストが 200 文字を超えています
 	Filter delay	フィルターの遅延
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	このソースの音声フィルターは、音を 48 kHz で {frames} サンプル遅らせます

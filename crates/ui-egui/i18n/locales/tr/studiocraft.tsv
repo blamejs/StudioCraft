@@ -562,6 +562,7 @@ menu	Transform	Dönüştür
 @msg	there is already a scene collection named `{name}`	`{name}` adlı bir sahne koleksiyonu zaten var
 @msg	the last scene collection can't be removed	son sahne koleksiyonu kaldırılamaz
 @msg	the last profile can't be removed	son profil kaldırılamaz
+@msg	Resume before switching the profile	Profili değiştirmeden önce programı sürdürün
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	bu oturumda güncelleme denetimi kapalı (--no-prefs, betikle çalıştırma ya da test)
 @msg	there are already {count} dock layouts; remove one first	zaten {count} panel düzeni var; önce birini kaldırın
 @msg	a name needs 1 to 100 characters	bir ad 1 ile 100 karakter arasında olmalıdır
@@ -578,5 +579,67 @@ menu	Transform	Dönüştür
 	{percent}% ({width} × {height})	%{percent} ({width} × {height})
 	Fill Screen	Ekranı Doldur
 @msg	The scenes could not be laid out for the new canvas: {error}	Sahneler yeni tuvale göre yerleştirilemedi: {error}
+	Pause Program	Programı Duraklat
+	Resume Program	Programı Sürdür
+	Pause or Resume Program	Programı Duraklat veya Sürdür
+	Add Time to the Pause	Duraklatmaya Süre Ekle
+	Pause Status	Duraklatma Durumu
+	Add a Minute to the Pause	Duraklatmaya Bir Dakika Ekle
+	Pause screen	Duraklatma ekranı
+	Picture or video	Resim veya video
+	Pictures and videos	Resimler ve videolar
+	Picture size	Resim boyutu
+	Fit inside the canvas	Tuvalin içine sığdır
+	Fill the canvas	Tuvali doldur
+	Stretch to the canvas	Tuvale uzat
+	Countdown	Geri sayım
+	0 shows no countdown	0 geri sayım göstermez
+	Countdown text	Geri sayım metni
+	{time} shows the time left	{time} kalan süreyi gösterir
+	At zero	Sıfırda
+	Keep the pause screen	Duraklatma ekranında kal
+	Resume the program	Programı sürdür
+	Text at zero	Sıfırdaki metin
+	Text position	Metin konumu
+	Top left	Sol üst
+	Top center	Üst orta
+	Top right	Sağ üst
+	Middle left	Sol orta
+	Middle right	Sağ orta
+	Bottom left	Sol alt
+	Bottom center	Alt orta
+	Bottom right	Sağ alt
+	Text size	Metin boyutu
+	% of the canvas height	% (tuval yüksekliğine göre)
+	Text color	Metin rengi
+	Mute the program audio while paused	Duraklatılınca program sesini kapat
+	PAUSED	DURAKLATILDI
+	Paused for {time}	{time} süredir duraklatıldı
+	Pause	Duraklat
+	Resume	Sürdür
+	Resume, {time} left	Sürdür, {time} kaldı
+	Resume, paused for {time}	Sürdür, {time} süredir duraklatıldı
+	Pause options	Duraklatma seçenekleri
+	Pause for 1 Minute	1 Dakika Duraklat
+	Pause for 2 Minutes	2 Dakika Duraklat
+	Pause for 5 Minutes	5 Dakika Duraklat
+	Pause for 10 Minutes	10 Dakika Duraklat
+	Pause for 15 Minutes	15 Dakika Duraklat
+	Pause Without a Countdown	Geri Sayım Olmadan Duraklat
+	Pause Screen Settings…	Duraklatma Ekranı Ayarları…
+	+1 min	+1 dk
+	Paused. Viewers see the pause screen.	Duraklatıldı. İzleyiciler duraklatma ekranını görüyor.
+	Paused. Viewers see the pause screen. Back in {time}.	Duraklatıldı. İzleyiciler duraklatma ekranını görüyor. {time} sonra dönülecek.
+	Paused. Viewers see the pause screen. The countdown ended.	Duraklatıldı. İzleyiciler duraklatma ekranını görüyor. Geri sayım bitti.
+	Paused for {time}. Viewers see the pause screen.	{time} süredir duraklatıldı. İzleyiciler duraklatma ekranını görüyor.
+	The program resumed	Program sürdürüldü
+@msg	The program is paused	Program duraklatıldı
+@msg	The program resumed	Program sürdürüldü
+@msg	The countdown ended	Geri sayım bitti
+@msg	The pause screen's media could not be shown: {error}	Duraklatma ekranının medyası gösterilemedi: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Duraklatma ekranının geri sayımı gösterilemedi: {error}
+@msg	the countdown text needs {time} where the remaining time goes	geri sayım metninde kalan sürenin yerinde {time} olmalı
+@msg	the countdown text holds {time} more than once	geri sayım metninde {time} birden fazla kez geçiyor
+@msg	the countdown text is longer than 200 characters	geri sayım metni 200 karakterden uzun
 	Filter delay	Filtre gecikmesi
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Bu kaynağın ses filtreleri sesini 48 kHz'de {frames} örnek geciktirir

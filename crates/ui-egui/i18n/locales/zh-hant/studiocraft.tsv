@@ -561,6 +561,7 @@ menu	Transform	變形
 @msg	there is already a scene collection named `{name}`	已有名為 `{name}` 的場景集合
 @msg	the last scene collection can't be removed	無法移除最後一個場景集合
 @msg	the last profile can't be removed	無法移除最後一個設定檔
+@msg	Resume before switching the profile	請先繼續節目畫面，再切換設定檔
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	此工作階段已關閉檢查更新（--no-prefs、指令碼執行或測試）
 @msg	there are already {count} dock layouts; remove one first	已有 {count} 個停駐版面；請先移除一個
 @msg	a name needs 1 to 100 characters	名稱需要 1 到 100 個字元
@@ -576,5 +577,67 @@ menu	Transform	變形
 	Custom	自訂
 	Fill Screen	填滿畫面
 @msg	The scenes could not be laid out for the new canvas: {error}	無法為新畫布排列場景：{error}
+	Pause Program	暫停節目畫面
+	Resume Program	繼續節目畫面
+	Pause or Resume Program	暫停或繼續節目畫面
+	Add Time to the Pause	延長暫停時間
+	Pause Status	暫停狀態
+	Add a Minute to the Pause	將暫停延長 1 分鐘
+	Pause screen	暫停畫面
+	Picture or video	圖片或影片
+	Pictures and videos	圖片和影片
+	Picture size	圖片大小
+	Fit inside the canvas	符合畫布大小
+	Fill the canvas	填滿畫布
+	Stretch to the canvas	延展至畫布
+	Countdown	倒數計時
+	0 shows no countdown	0 表示不顯示倒數計時
+	Countdown text	倒數計時文字
+	{time} shows the time left	{time} 處會顯示剩餘時間
+	At zero	歸零時
+	Keep the pause screen	保留暫停畫面
+	Resume the program	繼續節目畫面
+	Text at zero	歸零時的文字
+	Text position	文字位置
+	Top left	左上
+	Top center	中上
+	Top right	右上
+	Middle left	左中
+	Middle right	右中
+	Bottom left	左下
+	Bottom center	中下
+	Bottom right	右下
+	Text size	文字大小
+	% of the canvas height	%（佔畫布高度）
+	Text color	文字色彩
+	Mute the program audio while paused	暫停時將節目畫面音訊靜音
+	PAUSED	已暫停
+	Paused for {time}	已暫停 {time}
+	Pause	暫停
+	Resume	繼續
+	Resume, {time} left	繼續，剩餘 {time}
+	Resume, paused for {time}	繼續，已暫停 {time}
+	Pause options	暫停選項
+	Pause for 1 Minute	暫停 1 分鐘
+	Pause for 2 Minutes	暫停 2 分鐘
+	Pause for 5 Minutes	暫停 5 分鐘
+	Pause for 10 Minutes	暫停 10 分鐘
+	Pause for 15 Minutes	暫停 15 分鐘
+	Pause Without a Countdown	暫停且不倒數計時
+	Pause Screen Settings…	暫停畫面設定…
+	+1 min	+1 分鐘
+	Paused. Viewers see the pause screen.	已暫停。觀眾看到的是暫停畫面。
+	Paused. Viewers see the pause screen. Back in {time}.	已暫停。觀眾看到的是暫停畫面。{time} 後回來。
+	Paused. Viewers see the pause screen. The countdown ended.	已暫停。觀眾看到的是暫停畫面。倒數計時已結束。
+	Paused for {time}. Viewers see the pause screen.	已暫停 {time}。觀眾看到的是暫停畫面。
+	The program resumed	節目畫面已繼續
+@msg	The program is paused	節目畫面已暫停
+@msg	The program resumed	節目畫面已繼續
+@msg	The countdown ended	倒數計時已結束
+@msg	The pause screen's media could not be shown: {error}	無法顯示暫停畫面的媒體：{error}
+@msg	The pause screen's countdown could not be shown: {error}	無法顯示暫停畫面的倒數計時：{error}
+@msg	the countdown text needs {time} where the remaining time goes	倒數計時文字必須在剩餘時間的位置包含 {time}
+@msg	the countdown text holds {time} more than once	倒數計時文字包含多個 {time}
+@msg	the countdown text is longer than 200 characters	倒數計時文字超過 200 個字元
 	Filter delay	濾鏡延遲
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	此來源的音訊濾鏡使其聲音延遲 {frames} 個取樣（48 kHz）

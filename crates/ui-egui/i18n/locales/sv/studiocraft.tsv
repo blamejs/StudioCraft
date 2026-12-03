@@ -561,6 +561,7 @@ menu	Transform	Transformera
 @msg	there is already a scene collection named `{name}`	det finns redan en scensamling som heter `{name}`
 @msg	the last scene collection can't be removed	den sista scensamlingen kan inte tas bort
 @msg	the last profile can't be removed	den sista profilen kan inte tas bort
+@msg	Resume before switching the profile	Återuppta programmet innan du byter profil
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	sökning efter uppdateringar är avstängd i den här sessionen (--no-prefs, en skriptkörning eller ett test)
 @msg	there are already {count} dock layouts; remove one first	det finns redan {count} panellayouter; ta bort en först
 @msg	a name needs 1 to 100 characters	ett namn behöver 1 till 100 tecken
@@ -577,5 +578,67 @@ menu	Transform	Transformera
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Fyll skärmen
 @msg	The scenes could not be laid out for the new canvas: {error}	Scenerna kunde inte ordnas för den nya arbetsytan: {error}
+	Pause Program	Pausa programmet
+	Resume Program	Återuppta programmet
+	Pause or Resume Program	Pausa eller återuppta programmet
+	Add Time to the Pause	Lägg till tid i pausen
+	Pause Status	Pausstatus
+	Add a Minute to the Pause	Lägg till en minut i pausen
+	Pause screen	Pausskärm
+	Picture or video	Bild eller video
+	Pictures and videos	Bilder och videor
+	Picture size	Bildstorlek
+	Fit inside the canvas	Passa in i arbetsytan
+	Fill the canvas	Fyll arbetsytan
+	Stretch to the canvas	Sträck ut till arbetsytan
+	Countdown	Nedräkning
+	0 shows no countdown	0 visar ingen nedräkning
+	Countdown text	Nedräkningstext
+	{time} shows the time left	{time} visar återstående tid
+	At zero	Vid noll
+	Keep the pause screen	Behåll pausskärmen
+	Resume the program	Återuppta programmet
+	Text at zero	Text vid noll
+	Text position	Textposition
+	Top left	Uppe till vänster
+	Top center	Uppe i mitten
+	Top right	Uppe till höger
+	Middle left	Mitten till vänster
+	Middle right	Mitten till höger
+	Bottom left	Nere till vänster
+	Bottom center	Nere i mitten
+	Bottom right	Nere till höger
+	Text size	Textstorlek
+	% of the canvas height	% av arbetsytans höjd
+	Text color	Textfärg
+	Mute the program audio while paused	Stäng av programljudet under pausen
+	PAUSED	PAUSAT
+	Paused for {time}	Pausat i {time}
+	Pause	Paus
+	Resume	Återuppta
+	Resume, {time} left	Återuppta, {time} kvar
+	Resume, paused for {time}	Återuppta, pausat i {time}
+	Pause options	Pausalternativ
+	Pause for 1 Minute	Pausa i 1 minut
+	Pause for 2 Minutes	Pausa i 2 minuter
+	Pause for 5 Minutes	Pausa i 5 minuter
+	Pause for 10 Minutes	Pausa i 10 minuter
+	Pause for 15 Minutes	Pausa i 15 minuter
+	Pause Without a Countdown	Pausa utan nedräkning
+	Pause Screen Settings…	Inställningar för pausskärmen…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Pausat. Tittarna ser pausskärmen.
+	Paused. Viewers see the pause screen. Back in {time}.	Pausat. Tittarna ser pausskärmen. Tillbaka om {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pausat. Tittarna ser pausskärmen. Nedräkningen är slut.
+	Paused for {time}. Viewers see the pause screen.	Pausat i {time}. Tittarna ser pausskärmen.
+	The program resumed	Programmet återupptogs
+@msg	The program is paused	Programmet är pausat
+@msg	The program resumed	Programmet återupptogs
+@msg	The countdown ended	Nedräkningen är slut
+@msg	The pause screen's media could not be shown: {error}	Pausskärmens media kunde inte visas: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Pausskärmens nedräkning kunde inte visas: {error}
+@msg	the countdown text needs {time} where the remaining time goes	nedräkningstexten behöver {time} där den återstående tiden ska stå
+@msg	the countdown text holds {time} more than once	nedräkningstexten innehåller {time} mer än en gång
+@msg	the countdown text is longer than 200 characters	nedräkningstexten är längre än 200 tecken
 	Filter delay	Filterfördröjning
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Ljudfiltren på den här källan fördröjer ljudet med {frames} sampel vid 48 kHz

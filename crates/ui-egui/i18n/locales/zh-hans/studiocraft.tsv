@@ -561,6 +561,7 @@ menu	Transform	变换
 @msg	there is already a scene collection named `{name}`	已有名为 `{name}` 的场景集合
 @msg	the last scene collection can't be removed	无法删除最后一个场景集合
 @msg	the last profile can't be removed	无法删除最后一个配置文件
+@msg	Resume before switching the profile	请先恢复节目，再切换配置文件
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	此会话中已关闭检查更新（--no-prefs、脚本运行或测试）
 @msg	there are already {count} dock layouts; remove one first	已有 {count} 个停靠布局；请先删除一个
 @msg	a name needs 1 to 100 characters	名称需要 1 到 100 个字符
@@ -576,5 +577,67 @@ menu	Transform	变换
 	Custom	自定义
 	Fill Screen	填满屏幕
 @msg	The scenes could not be laid out for the new canvas: {error}	无法为新画布排列场景：{error}
+	Pause Program	暂停节目
+	Resume Program	恢复节目
+	Pause or Resume Program	暂停或恢复节目
+	Add Time to the Pause	延长暂停时间
+	Pause Status	暂停状态
+	Add a Minute to the Pause	将暂停延长 1 分钟
+	Pause screen	暂停画面
+	Picture or video	图片或视频
+	Pictures and videos	图片和视频
+	Picture size	图片大小
+	Fit inside the canvas	适应画布
+	Fill the canvas	填满画布
+	Stretch to the canvas	拉伸到画布
+	Countdown	倒计时
+	0 shows no countdown	0 表示不显示倒计时
+	Countdown text	倒计时文字
+	{time} shows the time left	{time} 处显示剩余时间
+	At zero	归零时
+	Keep the pause screen	保留暂停画面
+	Resume the program	恢复节目
+	Text at zero	归零时的文字
+	Text position	文字位置
+	Top left	左上
+	Top center	中上
+	Top right	右上
+	Middle left	左中
+	Middle right	右中
+	Bottom left	左下
+	Bottom center	中下
+	Bottom right	右下
+	Text size	文字大小
+	% of the canvas height	%（占画布高度）
+	Text color	文字颜色
+	Mute the program audio while paused	暂停时将节目音频静音
+	PAUSED	已暂停
+	Paused for {time}	已暂停 {time}
+	Pause	暂停
+	Resume	恢复
+	Resume, {time} left	恢复，剩余 {time}
+	Resume, paused for {time}	恢复，已暂停 {time}
+	Pause options	暂停选项
+	Pause for 1 Minute	暂停 1 分钟
+	Pause for 2 Minutes	暂停 2 分钟
+	Pause for 5 Minutes	暂停 5 分钟
+	Pause for 10 Minutes	暂停 10 分钟
+	Pause for 15 Minutes	暂停 15 分钟
+	Pause Without a Countdown	暂停且不倒计时
+	Pause Screen Settings…	暂停画面设置…
+	+1 min	+1 分钟
+	Paused. Viewers see the pause screen.	已暂停。观众看到的是暂停画面。
+	Paused. Viewers see the pause screen. Back in {time}.	已暂停。观众看到的是暂停画面。{time} 后回来。
+	Paused. Viewers see the pause screen. The countdown ended.	已暂停。观众看到的是暂停画面。倒计时已结束。
+	Paused for {time}. Viewers see the pause screen.	已暂停 {time}。观众看到的是暂停画面。
+	The program resumed	节目已恢复
+@msg	The program is paused	节目已暂停
+@msg	The program resumed	节目已恢复
+@msg	The countdown ended	倒计时已结束
+@msg	The pause screen's media could not be shown: {error}	无法显示暂停画面的媒体：{error}
+@msg	The pause screen's countdown could not be shown: {error}	无法显示暂停画面的倒计时：{error}
+@msg	the countdown text needs {time} where the remaining time goes	倒计时文字需要在剩余时间的位置包含 {time}
+@msg	the countdown text holds {time} more than once	倒计时文字包含多个 {time}
+@msg	the countdown text is longer than 200 characters	倒计时文字超过 200 个字符
 	Filter delay	滤镜延迟
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	此来源的音频滤镜使其声音延迟 {frames} 个采样（48 kHz）

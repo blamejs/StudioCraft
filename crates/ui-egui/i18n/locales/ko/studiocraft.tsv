@@ -561,6 +561,7 @@ menu	Transform	변형
 @msg	there is already a scene collection named `{name}`	이름이 `{name}`인 장면 모음이 이미 있습니다
 @msg	the last scene collection can't be removed	마지막 장면 모음은 제거할 수 없습니다
 @msg	the last profile can't be removed	마지막 프로필은 제거할 수 없습니다
+@msg	Resume before switching the profile	프로필을 전환하기 전에 프로그램을 재개하세요
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	이 세션에서는 업데이트 확인이 꺼져 있습니다 (--no-prefs, 스크립트 실행 또는 테스트)
 @msg	there are already {count} dock layouts; remove one first	도크 레이아웃이 이미 {count}개 있습니다. 먼저 하나를 제거하세요
 @msg	a name needs 1 to 100 characters	이름은 1~100자여야 합니다
@@ -576,5 +577,67 @@ menu	Transform	변형
 	Custom	사용자 지정
 	Fill Screen	화면 채우기
 @msg	The scenes could not be laid out for the new canvas: {error}	새 캔버스에 맞게 장면을 배치할 수 없습니다: {error}
+	Pause Program	프로그램 일시 중지
+	Resume Program	프로그램 재개
+	Pause or Resume Program	프로그램 일시 중지/재개
+	Add Time to the Pause	일시 중지 시간 늘리기
+	Pause Status	일시 중지 상태
+	Add a Minute to the Pause	일시 중지를 1분 늘리기
+	Pause screen	일시 중지 화면
+	Picture or video	이미지 또는 동영상
+	Pictures and videos	이미지 및 동영상
+	Picture size	이미지 크기
+	Fit inside the canvas	캔버스 안에 맞추기
+	Fill the canvas	캔버스 채우기
+	Stretch to the canvas	캔버스에 맞게 늘이기
+	Countdown	카운트다운
+	0 shows no countdown	0이면 카운트다운을 표시하지 않습니다
+	Countdown text	카운트다운 텍스트
+	{time} shows the time left	{time} 자리에 남은 시간이 표시됩니다
+	At zero	0이 되면
+	Keep the pause screen	일시 중지 화면 유지
+	Resume the program	프로그램 재개
+	Text at zero	0이 되었을 때의 텍스트
+	Text position	텍스트 위치
+	Top left	왼쪽 위
+	Top center	가운데 위
+	Top right	오른쪽 위
+	Middle left	왼쪽 가운데
+	Middle right	오른쪽 가운데
+	Bottom left	왼쪽 아래
+	Bottom center	가운데 아래
+	Bottom right	오른쪽 아래
+	Text size	텍스트 크기
+	% of the canvas height	% (캔버스 높이 기준)
+	Text color	텍스트 색상
+	Mute the program audio while paused	일시 중지 중에는 프로그램 오디오 음소거
+	PAUSED	일시 중지됨
+	Paused for {time}	{time} 동안 일시 중지됨
+	Pause	일시 중지
+	Resume	재개
+	Resume, {time} left	재개, {time} 남음
+	Resume, paused for {time}	재개, {time} 동안 일시 중지됨
+	Pause options	일시 중지 옵션
+	Pause for 1 Minute	1분 동안 일시 중지
+	Pause for 2 Minutes	2분 동안 일시 중지
+	Pause for 5 Minutes	5분 동안 일시 중지
+	Pause for 10 Minutes	10분 동안 일시 중지
+	Pause for 15 Minutes	15분 동안 일시 중지
+	Pause Without a Countdown	카운트다운 없이 일시 중지
+	Pause Screen Settings…	일시 중지 화면 설정…
+	+1 min	+1분
+	Paused. Viewers see the pause screen.	일시 중지됨. 시청자에게 일시 중지 화면이 보입니다.
+	Paused. Viewers see the pause screen. Back in {time}.	일시 중지됨. 시청자에게 일시 중지 화면이 보입니다. {time} 후에 돌아옵니다.
+	Paused. Viewers see the pause screen. The countdown ended.	일시 중지됨. 시청자에게 일시 중지 화면이 보입니다. 카운트다운이 끝났습니다.
+	Paused for {time}. Viewers see the pause screen.	{time} 동안 일시 중지됨. 시청자에게 일시 중지 화면이 보입니다.
+	The program resumed	프로그램을 재개했습니다
+@msg	The program is paused	프로그램이 일시 중지되었습니다
+@msg	The program resumed	프로그램을 재개했습니다
+@msg	The countdown ended	카운트다운이 끝났습니다
+@msg	The pause screen's media could not be shown: {error}	일시 중지 화면의 미디어를 표시할 수 없습니다: {error}
+@msg	The pause screen's countdown could not be shown: {error}	일시 중지 화면의 카운트다운을 표시할 수 없습니다: {error}
+@msg	the countdown text needs {time} where the remaining time goes	카운트다운 텍스트에는 남은 시간이 들어갈 자리에 {time}이(가) 있어야 합니다
+@msg	the countdown text holds {time} more than once	카운트다운 텍스트에 {time}이(가) 두 번 이상 있습니다
+@msg	the countdown text is longer than 200 characters	카운트다운 텍스트가 200자를 넘습니다
 	Filter delay	필터 지연
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	이 소스의 오디오 필터가 소리를 48kHz에서 {frames}샘플만큼 지연시킵니다

@@ -544,6 +544,7 @@ menu	Transform	Transformieren
 @msg	there is already a scene collection named `{name}`	es gibt bereits eine Szenensammlung namens `{name}`
 @msg	the last scene collection can't be removed	die letzte Szenensammlung kann nicht entfernt werden
 @msg	the last profile can't be removed	das letzte Profil kann nicht entfernt werden
+@msg	Resume before switching the profile	Setzen Sie das Programm fort, bevor Sie das Profil wechseln
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	die Suche nach Updates ist in dieser Sitzung ausgeschaltet (--no-prefs, ein Skriptlauf oder ein Test)
 @msg	there are already {count} dock layouts; remove one first	es gibt bereits {count} Dock-Layouts; entfernen Sie zuerst eines
 @msg	a name needs 1 to 100 characters	ein Name braucht 1 bis 100 Zeichen
@@ -560,5 +561,67 @@ menu	Transform	Transformieren
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Bildschirm füllen
 @msg	The scenes could not be laid out for the new canvas: {error}	Die Szenen konnten nicht für die neue Leinwand angeordnet werden: {error}
+	Pause Program	Programm pausieren
+	Resume Program	Programm fortsetzen
+	Pause or Resume Program	Programm pausieren oder fortsetzen
+	Add Time to the Pause	Zeit zur Pause hinzufügen
+	Pause Status	Pausenstatus
+	Add a Minute to the Pause	Eine Minute zur Pause hinzufügen
+	Pause screen	Pausenbildschirm
+	Picture or video	Bild oder Video
+	Pictures and videos	Bilder und Videos
+	Picture size	Bildgröße
+	Fit inside the canvas	In die Leinwand einpassen
+	Fill the canvas	Leinwand füllen
+	Stretch to the canvas	Auf die Leinwand strecken
+	Countdown	Countdown
+	0 shows no countdown	0 zeigt keinen Countdown
+	Countdown text	Countdown-Text
+	{time} shows the time left	{time} zeigt die verbleibende Zeit
+	At zero	Bei null
+	Keep the pause screen	Pausenbildschirm beibehalten
+	Resume the program	Programm fortsetzen
+	Text at zero	Text bei null
+	Text position	Textposition
+	Top left	Oben links
+	Top center	Oben mittig
+	Top right	Oben rechts
+	Middle left	Mitte links
+	Middle right	Mitte rechts
+	Bottom left	Unten links
+	Bottom center	Unten mittig
+	Bottom right	Unten rechts
+	Text size	Textgröße
+	% of the canvas height	% der Leinwandhöhe
+	Text color	Textfarbe
+	Mute the program audio while paused	Programmton während der Pause stummschalten
+	PAUSED	PAUSIERT
+	Paused for {time}	Seit {time} pausiert
+	Pause	Pause
+	Resume	Fortsetzen
+	Resume, {time} left	Fortsetzen, noch {time}
+	Resume, paused for {time}	Fortsetzen, seit {time} pausiert
+	Pause options	Pause-Optionen
+	Pause for 1 Minute	1 Minute pausieren
+	Pause for 2 Minutes	2 Minuten pausieren
+	Pause for 5 Minutes	5 Minuten pausieren
+	Pause for 10 Minutes	10 Minuten pausieren
+	Pause for 15 Minutes	15 Minuten pausieren
+	Pause Without a Countdown	Ohne Countdown pausieren
+	Pause Screen Settings…	Einstellungen für den Pausenbildschirm…
+	+1 min	+1 Min.
+	Paused. Viewers see the pause screen.	Pausiert. Die Zuschauer sehen den Pausenbildschirm.
+	Paused. Viewers see the pause screen. Back in {time}.	Pausiert. Die Zuschauer sehen den Pausenbildschirm. Zurück in {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pausiert. Die Zuschauer sehen den Pausenbildschirm. Der Countdown ist abgelaufen.
+	Paused for {time}. Viewers see the pause screen.	Seit {time} pausiert. Die Zuschauer sehen den Pausenbildschirm.
+	The program resumed	Das Programm läuft wieder
+@msg	The program is paused	Das Programm ist pausiert
+@msg	The program resumed	Das Programm läuft wieder
+@msg	The countdown ended	Der Countdown ist abgelaufen
+@msg	The pause screen's media could not be shown: {error}	Die Medien des Pausenbildschirms konnten nicht angezeigt werden: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Der Countdown des Pausenbildschirms konnte nicht angezeigt werden: {error}
+@msg	the countdown text needs {time} where the remaining time goes	der Countdown-Text braucht {time} an der Stelle der verbleibenden Zeit
+@msg	the countdown text holds {time} more than once	der Countdown-Text enthält {time} mehr als einmal
+@msg	the countdown text is longer than 200 characters	der Countdown-Text ist länger als 200 Zeichen
 	Filter delay	Filterverzögerung
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Die Audiofilter dieser Quelle verzögern ihren Ton um {frames} Samples bei 48 kHz

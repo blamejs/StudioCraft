@@ -570,6 +570,7 @@ menu	Transform	Перетворення
 @msg	there is already a scene collection named `{name}`	колекція сцен з назвою `{name}` уже є
 @msg	the last scene collection can't be removed	останню колекцію сцен не можна видалити
 @msg	the last profile can't be removed	останній профіль не можна видалити
+@msg	Resume before switching the profile	Відновіть програму перед зміною профілю
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	перевірку оновлень у цьому сеансі вимкнено (--no-prefs, запуск зі скрипту або тест)
 @msg	there are already {count} dock layouts; remove one first	розкладок панелей уже {count}; спочатку видаліть одну
 @msg	a name needs 1 to 100 characters	назва має містити від 1 до 100 символів
@@ -586,5 +587,67 @@ menu	Transform	Перетворення
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Заповнити екран
 @msg	The scenes could not be laid out for the new canvas: {error}	Не вдалося розташувати сцени для нового полотна: {error}
+	Pause Program	Призупинити програму
+	Resume Program	Відновити програму
+	Pause or Resume Program	Призупинити або відновити програму
+	Add Time to the Pause	Подовжити паузу
+	Pause Status	Стан паузи
+	Add a Minute to the Pause	Подовжити паузу на хвилину
+	Pause screen	Екран паузи
+	Picture or video	Зображення або відео
+	Pictures and videos	Зображення та відео
+	Picture size	Розмір зображення
+	Fit inside the canvas	Вписати в полотно
+	Fill the canvas	Заповнити полотно
+	Stretch to the canvas	Розтягнути по полотну
+	Countdown	Зворотний відлік
+	0 shows no countdown	Значення 0 вимикає зворотний відлік
+	Countdown text	Текст зворотного відліку
+	{time} shows the time left	{time} показує час, що залишився
+	At zero	На нулі
+	Keep the pause screen	Залишити екран паузи
+	Resume the program	Відновити програму
+	Text at zero	Текст на нулі
+	Text position	Положення тексту
+	Top left	Ліворуч угорі
+	Top center	По центру вгорі
+	Top right	Праворуч угорі
+	Middle left	Ліворуч посередині
+	Middle right	Праворуч посередині
+	Bottom left	Ліворуч унизу
+	Bottom center	По центру внизу
+	Bottom right	Праворуч унизу
+	Text size	Розмір тексту
+	% of the canvas height	% висоти полотна
+	Text color	Колір тексту
+	Mute the program audio while paused	Вимикати звук програми під час паузи
+	PAUSED	ПАУЗА
+	Paused for {time}	На паузі {time}
+	Pause	Пауза
+	Resume	Відновити
+	Resume, {time} left	Відновити, залишилося {time}
+	Resume, paused for {time}	Відновити, на паузі {time}
+	Pause options	Параметри паузи
+	Pause for 1 Minute	Пауза на 1 хвилину
+	Pause for 2 Minutes	Пауза на 2 хвилини
+	Pause for 5 Minutes	Пауза на 5 хвилин
+	Pause for 10 Minutes	Пауза на 10 хвилин
+	Pause for 15 Minutes	Пауза на 15 хвилин
+	Pause Without a Countdown	Пауза без зворотного відліку
+	Pause Screen Settings…	Налаштування екрана паузи…
+	+1 min	+1 хв
+	Paused. Viewers see the pause screen.	Пауза. Глядачі бачать екран паузи.
+	Paused. Viewers see the pause screen. Back in {time}.	Пауза. Глядачі бачать екран паузи. Повернення через {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Пауза. Глядачі бачать екран паузи. Зворотний відлік завершився.
+	Paused for {time}. Viewers see the pause screen.	На паузі {time}. Глядачі бачать екран паузи.
+	The program resumed	Програму відновлено
+@msg	The program is paused	Програму призупинено
+@msg	The program resumed	Програму відновлено
+@msg	The countdown ended	Зворотний відлік завершився
+@msg	The pause screen's media could not be shown: {error}	Не вдалося показати медіафайл екрана паузи: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Не вдалося показати зворотний відлік екрана паузи: {error}
+@msg	the countdown text needs {time} where the remaining time goes	у тексті зворотного відліку потрібен {time} на місці часу, що залишився
+@msg	the countdown text holds {time} more than once	текст зворотного відліку містить {time} більше одного разу
+@msg	the countdown text is longer than 200 characters	текст зворотного відліку довший за 200 символів
 	Filter delay	Затримка фільтрів
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Аудіофільтри цього джерела затримують його звук на {frames} семплів при 48 кГц
