@@ -823,9 +823,9 @@ impl Checks {
         entries.retain(|e| !running(e));
     }
 
-    /// How many checks wait for a place.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> usize {
+    /// How many checks wait for a place. A waiting check that starts is shown by [`Checks::state`]
+    /// before it stops being counted here.
+    pub fn waiting(&self) -> usize {
         lock(&self.waiting).len()
     }
 
