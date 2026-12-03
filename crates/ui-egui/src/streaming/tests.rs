@@ -987,11 +987,10 @@ fn every_check_message_has_an_english_row() {
 fn check_connection_runs_a_check_and_the_service_setting_is_changed() {
     let mut a = app();
     let ctx = egui::Context::default();
-    // An address with nothing behind it on this computer: the check stays on this computer.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = closed.local_addr().unwrap();
-    drop(closed);
-    run(&mut a, &ctx, "stream.destination_add", json!({"server": format!("rtmp://{addr}/live"), "key": "none"})).unwrap();
+    // An address with nothing behind it on this computer: the check stays on this computer. Port 2
+    // is outside the range the system gives a listener bound to port 0, so another test's server
+    // never takes it.
+    run(&mut a, &ctx, "stream.destination_add", json!({"server": "rtmp://127.0.0.1:2/live", "key": "none"})).unwrap();
     run(&mut a, &ctx, "stream.destination_add", json!({"key": "none"})).unwrap();
     assert!(run(&mut a, &ctx, "stream.diagnose", json!({"id": "nope"})).unwrap_err().contains("no stream destination `nope`"));
     assert!(run(&mut a, &ctx, "stream.diagnose", json!({"id": "destination-2"})).unwrap_err().contains("has no server"));
