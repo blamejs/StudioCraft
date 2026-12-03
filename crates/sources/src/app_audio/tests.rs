@@ -669,15 +669,17 @@ fn a_source_captures_its_application_into_the_mixer() {
         std::thread::yield_now();
     }
     assert_eq!(fake.opened(), [Target { pid: 40 }]);
-    // 480 frames do not fill a 1024-frame block; wait for later packets.
-    let block = loop {
+    // 480 frames do not fill a 1024-frame block; wait for later packets. The feed keeps in step
+    // with the mixer, so two silent blocks start the queue at the depth it keeps.
+    let mut firsts = Vec::new();
+    while firsts.last() != Some(&0.25) {
         if let Some(b) = audio.pop() {
-            break b;
+            firsts.push(b.samples[0]);
         }
         assert!(Instant::now() < deadline, "a block reached the mixer");
         std::thread::yield_now();
-    };
-    assert_eq!(block.samples[0], 0.25);
+    }
+    assert_eq!(firsts, [0.0, 0.0, 0.25]);
     instance.produce(&io).unwrap();
     assert_eq!(discovery.capture_count(), 1);
     // Another choice while blocks of the old one wait in the queue: 5 more 480-frame packets fill

@@ -322,12 +322,18 @@ impl Env for Live<'_> {
         if self.closing.is_some() {
             return Ok(None);
         }
-        let mut feed = AudioFeed::new(SAMPLE_RATE, craft_app_audio::CHANNELS, Arc::clone(&self.io.audio), self.io.clock);
+        let mut feed = feed(self.io);
         *self.stats = Some(feed.stats());
         let gate = Arc::new(Gate::new());
         *self.gate = Some(Arc::clone(&gate));
         self.discovery.open_capture(key.clone(), target, Box::new(move |samples: &[f32], _| gate.pass(|| feed.push(samples)))).map(Some)
     }
+}
+
+/// The feed a capture's callback pushes its samples into. The samples follow the clock of the
+/// device the application plays on, so the feed keeps in step with the mixer.
+pub(crate) fn feed(io: &SourceIo) -> AudioFeed {
+    AudioFeed::new(SAMPLE_RATE, craft_app_audio::CHANNELS, Arc::clone(&io.audio), io.clock).keep_in_step()
 }
 
 /// The chosen application: `None` when `app` is missing, null or empty, and an error when it is
