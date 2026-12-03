@@ -590,6 +590,18 @@ impl Outputs {
 
     /// Finished stops and failed outputs.
     pub(crate) fn poll(&mut self) -> Events {
+        self.poll_waiting(false)
+    }
+
+    /// [`Outputs::poll`], once every stop thread and replay save has finished.
+    #[cfg(test)]
+    pub(crate) fn poll_finished(&mut self) -> Events {
+        self.poll_waiting(true)
+    }
+
+    /// [`Outputs::poll`]. With `wait`, it waits for each stop thread and replay save to finish
+    /// instead of leaving the ones still running for the next poll.
+    fn poll_waiting(&mut self, wait: bool) -> Events {
         let mut ev = Events::default();
         // The tick has written the timelines of the copies that ended in the last poll, so only
         // the last ones are kept.
@@ -623,7 +635,7 @@ impl Outputs {
                 ev.sinks_changed = true;
             }
         }
-        let (done, running): (Vec<_>, Vec<_>) = self.stopping.drain(..).partition(|s| s.handle.is_finished());
+        let (done, running): (Vec<_>, Vec<_>) = self.stopping.drain(..).partition(|s| wait || s.handle.is_finished());
         self.stopping = running;
         ev.notices.extend(self.finished.drain(..).flatten());
         for s in done {
@@ -652,7 +664,7 @@ impl Outputs {
             self.copy_failure = Some(e.clone());
             ev.notices.push(Notice::new("The stream's copy stopped; the stream goes on: {error}", vec![("error", e)], true));
         }
-        let (saved, writing): (Vec<_>, Vec<_>) = self.saving.drain(..).partition(|s| s.handle.is_finished());
+        let (saved, writing): (Vec<_>, Vec<_>) = self.saving.drain(..).partition(|s| wait || s.handle.is_finished());
         self.saving = writing;
         for s in saved {
             ev.notices.push(save_notice(&s.path, s.handle.join()));
@@ -2663,13 +2675,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The notices of `o` until nothing is active or finishing.
+    /// The notices of `o` once its stopped outputs have finished, with nothing left running.
     fn notices_until_idle(o: &mut Outputs) -> Vec<(String, bool)> {
-        let mut notices = Vec::new();
-        while o.any_active() {
-            notices.extend(o.poll().notices);
-            std::thread::yield_now();
-        }
+        let notices = o.poll_finished().notices;
+        assert!(!o.any_active(), "an output still runs");
         notices.iter().map(|n| (n.text(), n.error)).collect()
     }
 
@@ -2853,12 +2862,7 @@ pub(crate) mod tests {
             let handle = std::thread::spawn(|| Err(PluginError::Unavailable("the muxer stopped".into())));
             o.stopping.push(Stopping { kind, target: String::new(), failed, handle, copy: None, copy_path: None });
         }
-        let mut notices = Vec::new();
-        while o.any_active() {
-            notices.extend(o.poll().notices);
-            std::thread::yield_now();
-        }
-        let texts: Vec<(String, bool)> = notices.iter().map(|n| (n.text(), n.error)).collect();
+        let texts = notices_until_idle(&mut o);
         assert_eq!(
             texts,
             [("The recording could not be finished: the muxer stopped".to_string(), true)],
@@ -3007,11 +3011,8 @@ pub(crate) mod tests {
         let mut o = Outputs::default();
         o.saving.push(Saving { path: path.clone(), handle: std::thread::spawn(|| Ok(())) });
         o.saving.push(Saving { path: dir.join("b.mkv"), handle: std::thread::spawn(|| Err(PluginError::Failed("no space left".into()))) });
-        let mut notices = Vec::new();
-        while o.saving() > 0 {
-            notices.extend(o.poll().notices);
-            std::thread::yield_now();
-        }
+        let notices = o.poll_finished().notices;
+        assert_eq!(o.saving(), 0);
         let mut texts: Vec<(String, bool)> = notices.iter().map(|n| (n.text(), n.error)).collect();
         texts.sort();
         assert_eq!(
