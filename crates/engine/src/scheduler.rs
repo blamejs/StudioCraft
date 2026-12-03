@@ -62,27 +62,40 @@ mod tests {
         let rate = FrameRate::new(100, 1);
         let stats = Arc::new(RenderStats::default());
         let (tx, rx) = std::sync::mpsc::channel();
+        let mut slow = false;
         let s = Scheduler::spawn("test frames", clock, rate, Arc::clone(&stats), move |t| {
-            let _ = tx.send((t, Instant::now() >= clock.instant_of(t.pts)));
+            // Every other frame, the first included, is slow: it returns only once the clock is
+            // past the tick three after it, so the thread wakes too late for at least the two
+            // ticks in between.
+            slow = !slow;
+            let _ = tx.send((t, Instant::now() >= clock.instant_of(t.pts), slow));
+            if slow {
+                while clock.now() <= rate.tick_of(t.index + 3) {
+                    std::thread::yield_now();
+                }
+            }
         })
         .unwrap();
-        let mut ran: Vec<(PaceTick, bool)> = (0..5).map(|_| rx.recv().unwrap()).collect();
+        let mut ran: Vec<(PaceTick, bool, bool)> = (0..5).map(|_| rx.recv().unwrap()).collect();
         drop(s);
         // The thread has ended and dropped the sender, so this adds every other frame it ran.
         ran.extend(rx.try_iter());
         assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
-        let mut prev: Option<PaceTick> = None;
-        for &(t, on_time) in &ran {
+        let mut prev: Option<(PaceTick, bool)> = None;
+        for &(t, on_time, slow) in &ran {
             assert!(on_time, "{t:?} ran before it was due");
             assert_eq!(t.pts, rate.tick_of(t.index), "{t:?}");
-            if let Some(p) = prev {
+            if let Some((p, p_slow)) = prev {
                 // Each frame is the next tick, after the ticks the thread woke too late for.
                 assert_eq!(t.index, p.index + 1 + i64::try_from(t.skipped).unwrap_or(i64::MAX), "{p:?} then {t:?}");
+                if p_slow {
+                    assert!(t.skipped >= 2, "{p:?} was slow, then {t:?}");
+                }
             }
-            prev = Some(t);
+            prev = Some((t, slow));
         }
         assert_eq!(stats.frames.load(Ordering::Relaxed), u64::try_from(ran.len()).unwrap_or(u64::MAX));
-        assert_eq!(stats.lagged.load(Ordering::Relaxed), ran.iter().map(|(t, _)| t.skipped).sum::<u64>());
+        assert_eq!(stats.lagged.load(Ordering::Relaxed), ran.iter().map(|(t, _, _)| t.skipped).sum::<u64>());
     }
 
     #[test]
