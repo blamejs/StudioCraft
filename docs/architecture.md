@@ -279,7 +279,9 @@ elsewhere while a change waits, the change made elsewhere is kept.
 
 **Plugged-in devices.** Every frame the window reads `Plugin::lists_generation`, a value that
 changes when the system reports that the source's devices changed, and reads the lists again when
-the value changed. The camera source gives the generation of the camera watch on Windows and Linux
+the value changed. While the lists are being read, the window does not compare the value, so each
+read ends and its lists are shown; the first frame after the read compares the value with the one
+the read took. The camera source gives the generation of the camera watch on Windows and Linux
 while the watch's notices arrive and its last listing of the cameras worked. When a source gives
 `None` (the camera source on macOS, while the watch's listing fails, or after its notices
 stopped), every 3 seconds the window asks the source on another thread for

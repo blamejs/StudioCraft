@@ -320,16 +320,16 @@ impl Properties {
     }
 
     /// Read the lists again when the devices changed. While the system sends notices about the
-    /// source's devices, their generation is read every frame. Otherwise, every [`WATCH`], a look
-    /// on another thread compares the devices' stamp; the look waits while the lists are read.
-    /// True when a read started.
+    /// source's devices, their generation is read every frame; a read in progress is let finish,
+    /// and the first frame after it compares the generation it was started with. Otherwise, every
+    /// [`WATCH`], a look on another thread compares the devices' stamp; the look waits while the
+    /// lists are read. True when a read started.
     fn watch(&mut self, now: Instant) -> bool {
         if let Some(generation) = (self.watch.generation)() {
-            if self.watch.heard == Some(generation) {
+            if self.reading.is_some() || self.watch.heard == Some(generation) {
                 return false;
             }
-            self.watch.heard = Some(generation);
-            self.read(None, None);
+            self.start(None, None);
             return true;
         }
         if self.watch.off {
@@ -1090,13 +1090,39 @@ mod tests {
         let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), reader, Arc::new(|| None), generation);
         // Reported after the lists were asked for and before the window's first frame.
         *heard.lock().unwrap() = Some(2);
-        assert!(p.watch(Instant::now()));
-        assert_eq!(p.reading.as_ref().map(|r| r.again), Some(true), "read again once the first read ends");
+        assert!(!p.watch(Instant::now()), "the first read is let finish");
+        assert_eq!(p.reading.as_ref().map(|r| r.again), Some(false));
         open_gate.send(()).unwrap();
+        assert!(!finish(&mut p));
+        assert!(p.loaded, "the first lists are shown");
+        assert!(p.watch(Instant::now()), "then read again for the camera reported");
         open_gate.send(()).unwrap();
         assert!(!finish(&mut p));
         assert_eq!(p.watch.heard, Some(2));
         assert!(!p.watch(Instant::now()), "the lists shown are for the newest devices");
+    }
+
+    #[test]
+    fn a_camera_reported_during_every_read_still_shows_the_lists() {
+        let (heard, generation) = notices(Some(1));
+        let (open_gate, reader) = held();
+        let mut p = Properties::with_readers(SourceId(1), Settings::new().with("device", "a"), reader, Arc::new(|| None), generation);
+        for n in 2..12 {
+            // A camera that keeps connecting and disconnecting is reported again while each read runs.
+            *heard.lock().unwrap() = Some(n);
+            p.watch(Instant::now());
+            let reply = p.reading.as_ref().expect("a read in progress").reply.clone();
+            open_gate.send(()).unwrap();
+            let read = loop {
+                if let Some(read) = reply.ended() {
+                    break read;
+                }
+                std::thread::yield_now();
+            };
+            assert!(p.deliver(read).is_some(), "the lists read are shown");
+            assert!(p.loaded);
+            assert!(p.watch(Instant::now()), "and read again for the newest devices");
+        }
     }
 
     #[test]
