@@ -109,8 +109,8 @@ fn a_cut_switches_at_once() {
 }
 
 mod scene_thumbnails {
-    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use super::*;
 
@@ -243,10 +243,12 @@ mod scene_thumbnails {
     type Outcome = Arc<std::sync::Mutex<Option<Result<(), String>>>>;
 
     /// A video filter whose pass appears once the test finishes its work, as a filter that reads a
-    /// file on a thread of its own does. It counts the settings it takes.
+    /// file on a thread of its own does. It counts the settings it takes, and is busy from when the
+    /// test sets `busy` until a poll takes the outcome.
     struct Later {
         outcome: Outcome,
         updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
     }
     impl studiocraft_plugin::Plugin for Later {
         fn id(&self) -> &'static str {
@@ -265,12 +267,18 @@ mod scene_thumbnails {
         }
         fn create(&self, _: &Settings) -> Result<Box<dyn studiocraft_plugin::FilterInstance>, PluginError> {
             self.updates.fetch_add(1, SeqCst);
-            Ok(Box::new(LaterInstance { outcome: Arc::clone(&self.outcome), updates: Arc::clone(&self.updates), ready: false }))
+            Ok(Box::new(LaterInstance {
+                outcome: Arc::clone(&self.outcome),
+                updates: Arc::clone(&self.updates),
+                busy: Arc::clone(&self.busy),
+                ready: false,
+            }))
         }
     }
     struct LaterInstance {
         outcome: Outcome,
         updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
         ready: bool,
     }
     impl studiocraft_plugin::FilterInstance for LaterInstance {
@@ -279,7 +287,11 @@ mod scene_thumbnails {
             Ok(())
         }
         fn poll(&mut self) -> Result<bool, PluginError> {
-            match self.outcome.lock().unwrap().take() {
+            let outcome = self.outcome.lock().unwrap().take();
+            if outcome.is_some() {
+                self.busy.store(false, SeqCst);
+            }
+            match outcome {
                 None => Ok(false),
                 Some(Ok(())) => {
                     self.ready = true;
@@ -287,6 +299,9 @@ mod scene_thumbnails {
                 }
                 Some(Err(e)) => Err(PluginError::Failed(e)),
             }
+        }
+        fn busy(&self) -> bool {
+            self.busy.load(SeqCst)
         }
         fn video_effect(&self) -> Option<studiocraft_plugin::VideoEffect> {
             let wgsl = "fn effect(color: vec4<f32>, uv: vec2<f32>, size: vec2<f32>, p0: vec4<f32>, p1: vec4<f32>) -> vec4<f32> { return color; }";
@@ -297,14 +312,22 @@ mod scene_thumbnails {
     /// A video filter whose pass changes after work it did off the interface thread reaches the
     /// compositor at the next tick, without another change to the collection. Work that failed is
     /// reported, and the filter takes its settings again at the next sync.
-    #[test]
-    fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
+    /// A studio that has the [`Later`] filter, with its outcome, its count of settings taken and
+    /// its busy flag.
+    fn later_studio() -> (Studio, Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) {
         let ffmpeg: FfmpegSetting = Arc::new(RwLock::new(String::new()));
         let captions = Arc::new(CaptionBoard::new());
         let mut registry = builtin_registry(&ffmpeg, &captions).unwrap();
-        let (outcome, updates): (Outcome, Arc<AtomicUsize>) = (Arc::default(), Arc::default());
-        registry.register_filter(Arc::new(Later { outcome: Arc::clone(&outcome), updates: Arc::clone(&updates) })).unwrap();
-        let mut s = Studio::new(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), small_profile(), Arc::new(registry), ffmpeg, captions);
+        let (outcome, updates, busy): (Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) = Default::default();
+        let later = Later { outcome: Arc::clone(&outcome), updates: Arc::clone(&updates), busy: Arc::clone(&busy) };
+        registry.register_filter(Arc::new(later)).unwrap();
+        let s = Studio::new(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), small_profile(), Arc::new(registry), ffmpeg, captions);
+        (s, outcome, updates, busy)
+    }
+
+    #[test]
+    fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
+        let (mut s, outcome, updates, _) = later_studio();
         s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
         s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
         s.run("scene.thumbnails", &json!({"scenes": ["Scene"]})).unwrap();
@@ -334,6 +357,44 @@ mod scene_thumbnails {
         s.run("source.add", &json!({"kind": "color", "name": "Other"})).unwrap();
         s.tick();
         assert_eq!(updates.load(SeqCst), taken + 1, "the filter takes its settings again");
+    }
+
+    /// A picture taken while an enabled video filter of a shown source still reads its picture
+    /// would show the filter as it was, so the view is not settled until a poll takes the work.
+    #[test]
+    fn a_view_waits_for_a_shown_source_s_filter_to_finish_its_work() {
+        let (mut s, outcome, _, busy) = later_studio();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
+        s.tick();
+        let (tx, shown) = std::sync::mpsc::sync_channel(1);
+        assert!(s.notify_source_shown(card, tx), "the card runs");
+        shown.recv().unwrap();
+        assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
+
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+        let enable = |s: &mut Studio, enabled: bool| {
+            s.run("filter.enable", &json!({"source": "Card", "filter": filter, "enabled": enabled})).unwrap();
+            s.tick();
+        };
+        enable(&mut s, false);
+        assert!(s.view_settled(View::Program), "a disabled filter is not drawn");
+        enable(&mut s, true);
+        assert!(!s.view_settled(View::Program));
+        s.run("item.visible", &json!({"item": "Card", "visible": false})).unwrap();
+        s.tick();
+        assert!(s.view_settled(View::Program), "a hidden item is not drawn");
+        s.run("item.visible", &json!({"item": "Card", "visible": true})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program));
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert!(s.view_settled(View::Program), "the tick took the picture");
     }
 }
 

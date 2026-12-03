@@ -83,7 +83,7 @@ code 2 without starting the server:
 | Streaming | A stream starts only with `--allow-streaming`. | A stream starts as the app's Start Streaming does. |
 | Virtual camera | The virtual camera starts only with `--allow-virtual-camera`. | The virtual camera starts as the app's Start Virtual Camera does. |
 | File roots | `--read-root` and `--write-root` apply. | The server does not accept them. |
-| `render_preview` | The tool waits up to 2 seconds for a running transition to end and for the shown scene's sources to show their first picture, then draws. It fails without a graphics device. | The tool waits up to 5 seconds for the app's compositor. |
+| `render_preview` | The tool waits up to 2 seconds for a running transition to end, for the shown scene's sources to show their first picture and for an Image mask on one of them to finish reading a new picture file, then draws. It fails without a graphics device. | The tool waits up to 5 seconds for the app's compositor. |
 
 On the app backend, connecting waits at most 800 ms, and a reply may be up to 256 MiB long. When
 the connection drops after a request was sent, a request that only reads is sent once more on a
@@ -203,7 +203,7 @@ error -32602. A command that fails is a tool result with `isError: true` and the
 | `command_run` | `id`, `params?` | Runs one command and returns its result. |
 | `command_batch` | `steps: [{id, params?}]`, `stop_on_error?` | Runs the steps in order and reports `completed`, `failed`, `skipped` and each step's result or error. It stops at the first failed step unless `stop_on_error` is `false` (default `true`). A batch of more than 1,000 steps, or one with a malformed step, runs nothing. |
 | `doc_inspect` | `detail?: summary \| full` | Returns the scene collection, studio mode, program and preview scenes, outputs, statistics and canvas. `summary` (the default) leaves out source, filter and transition settings. |
-| `render_preview` | `view?: program \| preview`, `max_side?` | Returns a PNG image of the program (the default), or of the preview in studio mode. `max_side` is 0 to 4096 pixels (default 960; 0 is full size). On the headless backend it first waits up to 2 seconds for a running transition to end and for sources just added to show their first picture. Without a graphics device it fails with "nothing is drawn: the studio runs without a graphics device". |
+| `render_preview` | `view?: program \| preview`, `max_side?` | Returns a PNG image of the program (the default), or of the preview in studio mode. `max_side` is 0 to 4096 pixels (default 960; 0 is full size). On the headless backend it first waits up to 2 seconds for a running transition to end, for sources just added to show their first picture and for an Image mask to finish reading a new picture file. Without a graphics device it fails with "nothing is drawn: the studio runs without a graphics device". |
 | `undo`, `redo` | none | Runs `edit.undo` or `edit.redo`. |
 | `scene_add` | `name?` | Runs `scene.add`. The name defaults to the next free "Scene N". The tool returns `scene`, the new scene's id. |
 | `scene_select` | `scene` | Runs `scene.select`, by id or name. In studio mode it sets the preview scene. |

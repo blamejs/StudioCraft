@@ -206,6 +206,13 @@ impl Wiring {
         Reframe::chain(reframes, native)
     }
 
+    /// Whether an enabled video filter of `source` has work off the interface thread that
+    /// [`Wiring::poll_video_filters`] has not taken yet ([`FilterInstance::busy`]).
+    pub(crate) fn filters_busy(&self, c: &SceneCollection, source: SourceId) -> bool {
+        c.source(source)
+            .is_some_and(|src| src.filters.iter().filter(|f| f.enabled).any(|f| self.video_filters.get(&f.id).is_some_and(|v| v.instance.busy())))
+    }
+
     fn sync_video_filters(&mut self, c: &SceneCollection, registry: &Registry, notices: &mut Vec<Notice>) {
         let mut seen = HashSet::new();
         for src in &c.sources {

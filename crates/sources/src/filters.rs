@@ -966,6 +966,10 @@ impl FilterInstance for MaskInstance {
         }
         Ok(false)
     }
+    /// A file is being read, or its picture waits for [`poll`](FilterInstance::poll).
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     fn video_effect(&self) -> Option<VideoEffect> {
         let image = self.image.clone()?;
         let mut params = self.params;
@@ -2023,6 +2027,7 @@ mod tests {
         for bad in unreadable {
             let mut f = MaskInstance::new(&mask_file(&bad), Arc::new(load_mask)).unwrap_or_else(|e| panic!("{bad}: {e}"));
             assert!(f.settle().is_err(), "{bad}");
+            assert!(!f.busy(), "{bad}: a failed read is finished");
             assert!(f.video_effect().is_none(), "{bad}");
 
             let mut f = loaded(&mask_file(&file));
@@ -2083,8 +2088,17 @@ mod tests {
         assert_eq!((drawn.image.as_ref(), drawn.params[6..8].to_vec()), (old.image.as_ref(), vec![1.0, 1.0]), "the old picture stays");
         assert_eq!(drawn.params[3], 0.5, "the other settings apply at once");
         assert!(matches!(f.poll(), Ok(false)));
+        assert!(f.busy(), "the second file is read");
+        // Another setting changed during the read neither restarts it nor asks for it again.
+        let reading = f.requests;
+        f.update(&mask_file(&second).with("opacity", 25.0)).unwrap();
+        assert_eq!(f.requests, reading, "the file being read is not asked for again");
+        assert!(f.loader.shared.requests.is_empty(), "no second read of the file waits");
+        assert_eq!(f.video_effect().map(|e| e.params[3]), Some(0.25));
         go.send(()).unwrap();
         assert!(matches!(f.settle(), Ok(true)));
+        assert!(!f.busy(), "the poll took the picture");
+        assert!(started.try_recv().is_err(), "the second file is read once");
         let new = f.video_effect().unwrap();
         assert_ne!(new.image, old.image);
         assert_eq!(new.params[6..8], [2.0, 1.0]);

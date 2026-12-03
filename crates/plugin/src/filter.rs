@@ -227,6 +227,12 @@ pub trait FilterInstance: Send {
     fn poll(&mut self) -> Result<bool, PluginError> {
         Ok(false)
     }
+    /// Whether work started off the interface thread has not been taken by [`poll`](Self::poll)
+    /// yet, so the pass may still change. A picture of the filter's source taken meanwhile shows
+    /// the pass as it was before that work.
+    fn busy(&self) -> bool {
+        false
+    }
     /// Process one interleaved stereo block in place (audio filters).
     fn process_audio(&mut self, block: &mut [f32]) {
         let _ = block;
@@ -320,6 +326,7 @@ mod tests {
         assert!(Plain.meter().is_none());
         assert_eq!(Plain.latency_frames(), 0);
         assert!(matches!(Plain.poll(), Ok(false)), "nothing finished off the interface thread");
+        assert!(!Plain.busy(), "no work runs off the interface thread");
     }
 
     #[test]

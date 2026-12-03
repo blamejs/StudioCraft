@@ -1489,8 +1489,8 @@ impl Studio {
 
     /// Whether a picture of `view` would show the scene as it now stands: for the program, no
     /// transition is running, and every visible item of the scene `view` shows whose source draws
-    /// has published its first content or has failed. The preview outside studio mode is always
-    /// settled.
+    /// has published its first content or has failed, and has no enabled video filter still
+    /// reading a picture. The preview outside studio mode is always settled.
     pub fn view_settled(&self, view: View) -> bool {
         let c = self.engine.collection();
         let scene = match view {
@@ -1506,7 +1506,7 @@ impl Studio {
         let Some(scene) = c.scene(scene) else { return true };
         scene.items.iter().filter(|i| i.visible).all(|i| {
             let draws = c.source(i.source).and_then(|s| self.engine.registry().source(&s.kind).ok()).is_some_and(|p| p.caps().video);
-            !draws || self.sources.published(i.source) || self.sources.error(i.source).is_some()
+            !draws || ((self.sources.published(i.source) || self.sources.error(i.source).is_some()) && !self.wiring.filters_busy(c, i.source))
         })
     }
 
