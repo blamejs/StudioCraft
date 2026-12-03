@@ -370,6 +370,24 @@ fn a_lease_keeps_the_list_current_and_then_ends_by_itself() {
 }
 
 #[test]
+fn an_extended_lease_keeps_a_running_thread_after_the_last_use_ends() {
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let d = discovery(&fake);
+    d.extend_lease(Duration::from_secs(600));
+    assert!(!d.running(), "extending the lease starts nothing");
+    let usage = d.acquire();
+    assert!(d.running());
+    d.extend_lease(Duration::from_secs(600));
+    drop(usage);
+    assert!(d.running(), "the extended lease keeps the thread after its last use");
+    // Without a lease, the last use's end stops the thread at once.
+    let d2 = discovery(&fake);
+    drop(d2.acquire());
+    assert!(!d2.running());
+}
+
+#[test]
 fn a_restarted_discovery_does_not_return_the_earlier_runs_list() {
     let fake = FakeBackend::new();
     fake.set_apps(vec![app("player.exe", 40, true)]);

@@ -108,7 +108,9 @@ show PipeWire's devices by their descriptions, with the default device first.
 
 An Application audio capture source records what one application plays, and nothing else the
 computer plays. Its Properties list the running applications that have an audio session on any
-active playback device, sorted by name. The capture also records the processes the application
+active playback device, sorted by name. While the Properties window is open, the list shows an
+application that starts or quits as soon as the source lists the applications again, which it does
+about once a second. The capture also records the processes the application
 starts. The source names the application by its program file and folder, so it keeps capturing
 after the application quits and starts again, and after an update moves the program when no other
 program with that file name runs. Applications whose program files share a name are listed with

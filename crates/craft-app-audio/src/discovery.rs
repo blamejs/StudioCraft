@@ -67,6 +67,9 @@ struct Inner {
     peaks_until: AtomicU64,
     /// The thread keeps running until this time ([`crate::now_ms`]) without any `DiscoveryUse`.
     lease_until: AtomicU64,
+    /// A run has started and not stopped: `run.tx` is set. Written under the run lock, read
+    /// without it.
+    started: AtomicBool,
     /// The running thread has scanned once, so the list is not left over from an earlier run.
     fresh: AtomicBool,
     /// Which run of the thread may publish; a thread from an earlier run stops at its next wake.
@@ -157,6 +160,7 @@ fn stop(inner: &Inner, run: &mut Run) {
     }
     // A thread stuck in a call no longer counts as the running one.
     inner.busy_since.store(Arc::new(AtomicU64::new(0)));
+    inner.started.store(false, Ordering::Release);
     if let Some(tx) = run.tx.take() {
         let _ = tx.try_send(Cmd::Stop);
     }
@@ -205,6 +209,7 @@ fn start(inner: &Arc<Inner>, run: &mut Run) {
         Ok(t) => {
             run.tx = Some(tx);
             run.thread = Some(t);
+            inner.started.store(true, Ordering::Release);
         }
         Err(e) => {
             inner.alive.fetch_sub(1, Ordering::AcqRel);
@@ -228,6 +233,7 @@ impl Discovery {
                 visible: AtomicBool::new(false),
                 peaks_until: AtomicU64::new(0),
                 lease_until: AtomicU64::new(0),
+                started: AtomicBool::new(false),
                 fresh: AtomicBool::new(false),
                 epoch: AtomicU64::new(0),
                 run: Mutex::new(Run { users: 0, tx: None, thread: None, pending: false }),
@@ -278,16 +284,24 @@ impl Discovery {
     /// settings form that needs the list before any source holds it. Each call extends the time;
     /// once it ends and no `DiscoveryUse` remains, the thread stops by itself within a scan.
     pub fn lease(&self, time: Duration) {
-        let until = crate::now_ms().saturating_add(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
-        self.inner.lease_until.fetch_max(until, Ordering::AcqRel);
+        self.extend_lease(time);
         if let Ok(mut run) = self.inner.run.lock() {
             start(&self.inner, &mut run);
         }
     }
 
-    /// Whether the thread runs.
+    /// Extend the time [`Discovery::lease`] keeps the list current to the next `time`, without a
+    /// lock and without starting the thread: for a reader that renews often while
+    /// [`Discovery::running`] is true. A thread whose lease had already ended can stop as this
+    /// runs; [`Discovery::running`] then reads false, and [`Discovery::lease`] starts it again.
+    pub fn extend_lease(&self, time: Duration) {
+        let until = crate::now_ms().saturating_add(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
+        self.inner.lease_until.fetch_max(until, Ordering::AcqRel);
+    }
+
+    /// Whether the thread runs. Read without a lock.
     pub fn running(&self) -> bool {
-        self.inner.run.lock().is_ok_and(|r| r.tx.is_some())
+        self.inner.started.load(Ordering::Acquire)
     }
 
     /// Whether the running thread has been inside one system call for longer than

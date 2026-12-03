@@ -1,10 +1,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use craft_app_audio::fake::{Behavior, FakeBackend, app};
-use craft_app_audio::{AppAudioError, AppKey, CaptureState, Discovery, Target};
+use craft_app_audio::{AppAudioError, AppKey, Backend, CaptureShared, CaptureState, Discovery, OnData, Support, Target, Wake, Watcher};
 use studiocraft_media::clock::MasterClock;
 use studiocraft_model::{FieldKind, Settings};
 use studiocraft_plugin::{Plugin, Source, SourceIo};
@@ -444,6 +445,115 @@ fn an_open_form_replaces_a_stuck_discovery_thread() {
     // The form's next stamp check starts a new thread, whose list the form then reads.
     let _ = source.lists_stamp();
     assert_eq!(discovery.wait_newer(first.generation, wait).apps[0].name, "browser");
+    fake.release_scan();
+}
+
+/// A clock the test sets, in milliseconds.
+fn test_clock() -> (Arc<AtomicU64>, super::Clock) {
+    let now = Arc::new(AtomicU64::new(0));
+    let theirs = Arc::clone(&now);
+    (now, Arc::new(move || theirs.load(Ordering::Acquire)))
+}
+
+/// The fake backend, counting the times anything asks whether capture is supported. The source
+/// asks before each lease that takes the discovery's lock, and the discovery asks under that lock
+/// before it starts a thread.
+struct Counted {
+    fake: FakeBackend,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Backend for Counted {
+    fn support(&self) -> Support {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        self.fake.support()
+    }
+    fn watch(&self, wake: Wake) -> Result<Box<dyn Watcher>, AppAudioError> {
+        self.fake.watch(wake)
+    }
+    fn capture(&self, target: Target, shared: &CaptureShared, on_data: &mut OnData) -> Result<(), AppAudioError> {
+        self.fake.capture(target, shared, on_data)
+    }
+}
+
+#[test]
+fn an_open_form_sees_a_new_application_at_its_next_frame() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let discovery = Discovery::new(Arc::new(fake.clone()));
+    let (_now, clock) = test_clock();
+    let source = AppAudioSource::with_clock(discovery.clone(), clock);
+    // Opening the form reads the schema on another thread, which starts the discovery.
+    let _ = source.schema();
+    let listed = discovery.fresh_list(wait).expect("the discovery has listed the applications");
+    assert_eq!(source.lists_generation(), Some(listed.generation), "the form reads the generation of the newest list");
+    // An application starts while the form is open; the clock does not move between frames.
+    fake.set_apps(vec![app("player.exe", 40, true), app("browser.exe", 41, true)]);
+    let newer = discovery.wait_newer(listed.generation, wait);
+    assert_eq!(newer.apps.len(), 2);
+    assert_eq!(source.lists_generation(), Some(newer.generation), "the next frame sees the new list");
+}
+
+#[test]
+fn an_open_form_extends_the_lease_on_a_timer_without_a_lock() {
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let discovery = Discovery::new(Arc::new(Counted { fake: fake.clone(), asked: Arc::clone(&asked) }));
+    let (now, clock) = test_clock();
+    let source = AppAudioSource::with_clock(discovery.clone(), clock);
+    let _ = source.schema();
+    assert!(discovery.fresh_list(Duration::from_secs(10)).is_some_and(|l| l.apps.len() == 1));
+    let opened = asked.load(Ordering::Acquire);
+    let renewals = || source.renewals.load(Ordering::Acquire);
+    let renew = u64::try_from(super::RENEW.as_millis()).unwrap();
+    for t in [0, 1, renew / 2, renew - 1] {
+        now.store(t, Ordering::Release);
+        for _ in 0..100 {
+            assert_eq!(source.lists_generation(), Some(discovery.generation()));
+        }
+    }
+    assert_eq!(renewals(), 1, "the first frame extends the lease, and the frames after it until the timer do not");
+    now.store(renew, Ordering::Release);
+    for _ in 0..100 {
+        let _ = source.lists_generation();
+    }
+    assert_eq!(renewals(), 2, "the first frame after the timer extends it again, once");
+    assert_eq!(asked.load(Ordering::Acquire), opened, "no frame asks the system or takes the discovery's lock");
+    // The form closes: no frame reads the generation, so nothing extends the lease.
+    now.store(renew * 100, Ordering::Release);
+    assert_eq!(renewals(), 2);
+    // A form opened later extends it at its first frame.
+    let _ = source.lists_generation();
+    assert_eq!(renewals(), 3);
+}
+
+#[test]
+fn a_form_checks_the_stamp_while_the_discovery_does_not_run_or_is_stuck() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let discovery = Discovery::new(Arc::new(fake.clone()));
+    let (_now, clock) = test_clock();
+    let source = AppAudioSource::with_clock(discovery.clone(), clock);
+    assert_eq!(source.lists_generation(), None, "a frame does not start the discovery");
+    assert!(!discovery.running());
+    // The form's check of the stamp on another thread starts it.
+    let _ = source.lists_stamp();
+    let first = discovery.fresh_list(wait).expect("the check started the discovery");
+    assert_eq!(source.lists_generation(), Some(first.generation));
+    discovery.set_stall_limits(craft_app_audio::ACTIVATE_MS, craft_app_audio::WEDGE_MS, 0);
+    fake.hold_next_scan();
+    discovery.refresh();
+    assert!(fake.wait_scan_stalled(&discovery, 1, wait), "the stuck scan shows as a stall");
+    assert_eq!(source.lists_generation(), None, "a stuck discovery is left to the check of the stamp");
+    fake.set_apps(vec![app("browser.exe", 41, true)]);
+    let _ = source.lists_stamp();
+    discovery.set_stall_limits(craft_app_audio::ACTIVATE_MS, craft_app_audio::WEDGE_MS, craft_app_audio::DISCOVERY_WEDGE_MS);
+    let newer = discovery.wait_newer(first.generation, wait);
+    assert_eq!(newer.apps[0].name, "browser");
+    assert_eq!(source.lists_generation(), Some(newer.generation), "the replaced discovery is read every frame again");
     fake.release_scan();
 }
 
