@@ -888,8 +888,11 @@ impl Filter for ImageMask {
     }
 }
 
+/// Reads what a filter needs from a file.
+type ReadFile<T> = Arc<dyn Fn(&str) -> Result<T, PluginError> + Send + Sync>;
+
 /// Reads a mask picture from a file.
-type ReadMask = Arc<dyn Fn(&str) -> Result<EffectImage, PluginError> + Send + Sync>;
+type ReadMask = ReadFile<EffectImage>;
 
 struct MaskInstance {
     /// The file `image` was read from.
@@ -902,12 +905,12 @@ struct MaskInstance {
     pending: Option<(u64, String)>,
     /// The number of the last request.
     requests: u64,
-    loader: MaskLoader,
+    loader: FileLoader<EffectImage>,
 }
 
 impl MaskInstance {
     fn new(settings: &Settings, read: ReadMask) -> Result<Self, PluginError> {
-        let loader = MaskLoader::new(read);
+        let loader = FileLoader::new("image mask loader", read);
         let mut f = MaskInstance { file: String::new(), image: None, params: [0.0; VIDEO_EFFECT_PARAMS], pending: None, requests: 0, loader };
         f.update(settings)?;
         Ok(f)
@@ -979,33 +982,36 @@ impl FilterInstance for MaskInstance {
     }
 }
 
-/// Reads an Image mask's pictures on a thread of its own, so a large file does not hold the
-/// interface. Only the newest request waits: a request replaces one the thread has not started,
-/// and a result replaces one that was not taken, so the loader holds at most one waiting file
-/// name and one finished picture besides the one being read. The thread starts with a request
-/// and ends when none is waiting. Once the loader is dropped, the thread starts no other read and
-/// ends when the read it runs returns.
-struct MaskLoader {
-    shared: Arc<LoaderShared>,
+/// Reads a filter's files on a thread of its own, so a large file does not hold the interface:
+/// an Image mask's pictures and an Apply LUT filter's tables. Only the newest request waits: a
+/// request replaces one the thread has not started, and a result replaces one that was not
+/// taken, so the loader holds at most one waiting file name and one finished result besides the
+/// one being read. The thread starts with a request and ends when none is waiting. Once the
+/// loader is dropped, the thread starts no other read and ends when the read it runs returns.
+struct FileLoader<T> {
+    shared: Arc<LoaderShared<T>>,
 }
 
-struct LoaderShared {
-    read: ReadMask,
+struct LoaderShared<T> {
+    /// The thread's name.
+    name: &'static str,
+    read: ReadFile<T>,
     requests: ArrayQueue<(u64, String)>,
-    results: ArrayQueue<(u64, Result<EffectImage, PluginError>)>,
+    results: ArrayQueue<(u64, Result<T, PluginError>)>,
     /// Set while a thread takes requests.
     running: AtomicBool,
-    /// Set when the [`MaskLoader`] is dropped.
+    /// Set when the [`FileLoader`] is dropped.
     closed: AtomicBool,
     /// The number of the last request the thread finished, for tests to wait on.
     #[cfg(test)]
     finished: (std::sync::Mutex<u64>, std::sync::Condvar),
 }
 
-impl MaskLoader {
-    fn new(read: ReadMask) -> Self {
+impl<T: Send + 'static> FileLoader<T> {
+    fn new(name: &'static str, read: ReadFile<T>) -> Self {
         Self {
             shared: Arc::new(LoaderShared {
+                name,
                 read,
                 requests: ArrayQueue::new(1),
                 results: ArrayQueue::new(1),
@@ -1024,10 +1030,10 @@ impl MaskLoader {
             return Ok(());
         }
         let shared = Arc::clone(&self.shared);
-        let spawned = std::thread::Builder::new().name("image mask loader".into()).spawn(move || shared.run());
+        let spawned = std::thread::Builder::new().name(self.shared.name.into()).spawn(move || shared.run());
         if let Err(e) = spawned {
             self.shared.running.store(false, Ordering::SeqCst);
-            return Err(PluginError::Failed(format!("the picture cannot be read: no thread could be started ({e})")));
+            return Err(PluginError::Failed(format!("{file} cannot be read: no thread could be started ({e})")));
         }
         Ok(())
     }
@@ -1038,18 +1044,28 @@ impl MaskLoader {
     }
 
     /// The newest finished read that was not taken, with its request number.
-    fn take(&self) -> Option<(u64, Result<EffectImage, PluginError>)> {
+    fn take(&self) -> Option<(u64, Result<T, PluginError>)> {
         self.shared.results.pop()
+    }
+
+    /// Wait until the thread has finished request `id`.
+    #[cfg(test)]
+    fn wait_for(&self, id: u64) {
+        let (last, changed) = &self.shared.finished;
+        let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *last < id {
+            last = changed.wait(last).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 }
 
-impl Drop for MaskLoader {
+impl<T> Drop for FileLoader<T> {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
     }
 }
 
-impl LoaderShared {
+impl<T> LoaderShared<T> {
     fn run(&self) {
         loop {
             while let Some((id, file)) = self.requests.pop() {
@@ -1852,11 +1868,7 @@ mod tests {
 
         /// Wait until the loader thread has finished request `id`.
         fn wait_for(&self, id: u64) {
-            let (last, changed) = &self.loader.shared.finished;
-            let mut last = last.lock().unwrap();
-            while *last < id {
-                last = changed.wait(last).unwrap();
-            }
+            self.loader.wait_for(id);
         }
     }
 
@@ -2207,7 +2219,7 @@ mod tests {
     }
 
     fn lut(s: &Settings) -> VideoEffect {
-        ApplyLut.create(s).unwrap().video_effect().unwrap()
+        lut::loaded(s).unwrap().video_effect().unwrap()
     }
 
     /// Each table over two opaque pixels, drawn over black.

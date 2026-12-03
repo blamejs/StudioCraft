@@ -919,8 +919,8 @@ mod tests {
         assert_eq!(wiring.filtered_size(&c, SourceId(123_456), (640, 360)), (640, 360));
     }
 
-    /// Settings a filter rejected reach it again at the next sync, so a file that was missing
-    /// is read once it is there.
+    /// Settings whose file a filter could not read reach it again at the next sync, so a file
+    /// that was missing is read once it is there.
     #[test]
     fn rejected_filter_settings_are_tried_again_at_the_next_sync() {
         use studiocraft_model::FilterConfig;
@@ -940,7 +940,17 @@ mod tests {
             settings: Settings::new().with("file", table("first.cube")),
         }];
         let (mut wiring, mut notices) = (Wiring::default(), Vec::new());
+        // Polls until the filter's read is taken; whether a poll changed its pass.
+        let settle = |w: &mut Wiring, c: &SceneCollection, notices: &mut Vec<Notice>| {
+            let mut changed = false;
+            while w.video_filters.get(&id).is_some_and(|v| v.instance.busy()) {
+                changed |= w.poll_video_filters(c, notices);
+                std::thread::yield_now();
+            }
+            changed
+        };
         wiring.sync_video_filters(&c, &registry, &mut notices);
+        assert!(settle(&mut wiring, &c, &mut notices), "the first table is read");
         assert!(notices.is_empty());
         let image = |w: &Wiring| w.video_filters.get(&id).and_then(|v| v.instance.video_effect()).and_then(|e| e.image);
         let first = image(&wiring);
@@ -948,11 +958,14 @@ mod tests {
         // The second file is missing: the filter keeps its table.
         c.sources[0].filters[0].settings = Settings::new().with("file", table("second.cube"));
         wiring.sync_video_filters(&c, &registry, &mut notices);
+        assert!(!settle(&mut wiring, &c, &mut notices));
         assert_eq!(notices.len(), 1);
+        assert!(notices[0].text().starts_with("Look: "), "{}", notices[0].text());
         assert_eq!(image(&wiring), first);
         // Once the file is there, the same settings load it.
         std::fs::write(table("second.cube"), identity.replace("1 1 1\n", "0.5 0.5 0.5\n")).unwrap();
         wiring.sync_video_filters(&c, &registry, &mut notices);
+        assert!(settle(&mut wiring, &c, &mut notices), "the second table is read");
         assert_eq!(notices.len(), 1);
         assert_ne!(image(&wiring), first);
     }
