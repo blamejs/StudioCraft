@@ -459,6 +459,54 @@
 @msg	The stream could not be finished	לא ניתן לסיים את השידור
 @msg	The stream could not be finished: {error}	לא ניתן לסיים את השידור: {error}
 @msg	The stream ended	השידור הסתיים
+	Check Connection	בדיקת חיבור
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	שואלת את המחשב הזה אם יש לו נתיב לשרת, מחפשת את שם השרת ומתחברת לשרת ביציאה שלו וביציאה 443, בחיבור מאובטח כשהכתובת משתמשת בחיבור כזה. בשירות שמפרסם אותם, הבדיקה קוראת גם את רשימת שרתי הקליטה של השירות ואת סיכום המצב שלו, ומתחברת לשניים משרתי הקליטה האחרים שלו. היא לא שולחת מפתח שידור ושום חלק מהכתובת שאחרי שם השרת. כל שרת שהיא פונה אליו רואה את הכתובת של המחשב הזה, וחיבור מאובטח שולח את שם השרת ללא הצפנה.
+	Set a server for this destination first	יש להגדיר תחילה שרת ליעד הזה
+	Checking the connection…	בודק את החיבור…
+	Checked by itself after the destination failed	נבדק אוטומטית לאחר כשל היעד
+	What the check found	מה הבדיקה מצאה
+	Route to any address	נתיב לכתובת כלשהי
+	Route to	נתיב אל
+	Proxy variable	משתנה פרוקסי
+	Name lookup of	חיפוש השם
+	Connection to	חיבור אל
+	Secure connection to	חיבור מאובטח אל
+	Secure connection on port 443 to	חיבור מאובטח ביציאה 443 אל
+	The service's list of ingest servers	רשימת שרתי הקליטה של השירות
+	Secure connection to the service's ingest server	חיבור מאובטח אל שרת הקליטה של השירות
+	The service's status summary	סיכום המצב של השירות
+	works	עובד
+	set	מוגדר
+	reports a problem	מדווח על בעיה
+	this computer could not say	המחשב הזה לא הצליח לקבוע
+	not finished in time	לא הסתיים בזמן
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	בדיקת חיבור
+	Also check the service's server list and status page after a failure	לאחר כשל, לבדוק גם את רשימת השרתים ואת דף המצב של השירות
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	כשיעד נכשל שלושה ניסיונות ברצף או מוותר, StudioCraft בודק פעם אחת את השם, הנתיב והיציאה של השרת שלו. כשהאפשרות הזו מופעלת, הבדיקה הזו קוראת גם את רשימת שרתי הקליטה של השירות ואת סיכום המצב שלו, ומתחברת לשניים משרתי הקליטה האחרים שלו, כך שהשרתים האלה רואים את הכתובת של המחשב הזה. "בדיקת חיבור" בחלון Streaming פונה אליהם תמיד.
+	Check Stream Destination Connection	בדיקת החיבור של יעד השידור
+	Change Connection Checks After a Failure	שינוי בדיקות החיבור לאחר כשל
+@msg	This computer has no network route	למחשב הזה אין נתיב רשת
+@msg	The server name {host} does not exist; check the server address	שם השרת {host} לא קיים; יש לבדוק את כתובת השרת
+@msg	The DNS server did not answer for {host}	שרת ה-DNS לא ענה עבור {host}
+@msg	The server name {host} could not be looked up: {detail}	לא ניתן היה לחפש את שם השרת {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	השרת דחה את השידור; יש לבדוק את מפתח השידור ואת כתובת השרת
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	החיבור המאובטח אל {host} לא התקבל ({reason}). ייתכן שכתובת השרת שגויה, שהאישור של השרת פגום, שהשעון של המחשב הזה שגוי, או שמשהו ברשת הזו מיירט חיבורים מאובטחים
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} מדווח על בעיה ב-{component}: {status}. ייתכן שגם השרת הזה מושפע
+@msg	{host} cannot be reached from this network, but {other} can	אי אפשר להגיע אל {host} מהרשת הזו, אבל אפשר להגיע אל {other}
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} עונה ביציאה 443 אבל לא ביציאה {port}. ייתכן שהרשת הזו או השרת חוסמים את יציאה {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} דחה את החיבור ביציאה {port}; שום דבר בשרת הזה לא מקבל חיבורים ביציאה הזו
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	אף אחד מהשרתים של {service} שנוסו לא עונה מהרשת הזו. ייתכן שהשירות מושבת, או שמשהו בין הרשת הזו לשירות חוסם אותו
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} לא עונה ביציאה {port}. ייתכן שהשרת מושבת, או שהרשת הזו חוסמת אותו
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	חיבור מאובטח אל {host} ביציאה {port} מצליח; הכשל קרה אחר כך, בזמן הכנת השידור או שליחתו: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	חיבור אל {host} ביציאה {port} מצליח; הכשל קרה אחר כך, בזמן הכנת השידור או שליחתו: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	חיבור מאובטח אל {host} ביציאה {port} מצליח
+@msg	A connection to {host} on port {port} succeeds	חיבור אל {host} ביציאה {port} מצליח
+@msg	The cause could not be determined	לא ניתן היה לקבוע את הסיבה
+@msg	the stream destination `{id}` has no server to check	ליעד השידור `{id}` אין שרת לבדיקה
 @msg	The stream stopped: {error}	השידור נעצר: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg לא נמצא ב־{path}
 menu	Transform	שינוי צורה

@@ -487,6 +487,54 @@
 @msg	The stream could not be finished	Не вдалося завершити трансляцію
 @msg	The stream could not be finished: {error}	Не вдалося завершити трансляцію: {error}
 @msg	The stream ended	Трансляцію завершено
+	Check Connection	Перевірити підключення
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Запитує цей комп’ютер, чи має він маршрут до сервера, визначає ім’я сервера й підключається до сервера на його порту та на порту 443, через захищене з’єднання, якщо адреса його використовує. Для служби, яка їх публікує, перевірка також читає список серверів прийому та зведення стану служби й підключається до двох інших її серверів прийому. Вона не надсилає ключ трансляції й нічого з адреси після імені сервера. Кожен сервер, до якого вона звертається, бачить адресу цього комп’ютера, а захищене з’єднання надсилає ім’я сервера незашифрованим.
+	Set a server for this destination first	Спочатку вкажіть сервер для цього призначення
+	Checking the connection…	Перевірка підключення…
+	Checked by itself after the destination failed	Перевірено автоматично після збою призначення
+	What the check found	Що виявила перевірка
+	Route to any address	Маршрут до будь-якої адреси
+	Route to	Маршрут до
+	Proxy variable	Змінна проксі
+	Name lookup of	Пошук імені
+	Connection to	З’єднання з
+	Secure connection to	Захищене з’єднання з
+	Secure connection on port 443 to	Захищене з’єднання на порту 443 з
+	The service's list of ingest servers	Список серверів прийому служби
+	Secure connection to the service's ingest server	Захищене з’єднання із сервером прийому служби
+	The service's status summary	Зведення стану служби
+	works	працює
+	set	задано
+	reports a problem	повідомляє про проблему
+	this computer could not say	цей комп’ютер не зміг визначити
+	not finished in time	не завершено вчасно
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Перевірка підключення
+	Also check the service's server list and status page after a failure	Після збою також перевіряти список серверів і сторінку стану служби
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Коли призначення тричі поспіль зазнає збою або припиняє спроби, StudioCraft один раз перевіряє ім’я, маршрут і порт його сервера. Якщо цей параметр увімкнено, така перевірка також читає список серверів прийому та зведення стану служби й підключається до двох інших її серверів прийому, тож ці вузли бачать адресу цього комп’ютера. «Перевірити підключення» у вікні Streaming завжди звертається до них.
+	Check Stream Destination Connection	Перевірити підключення призначення трансляції
+	Change Connection Checks After a Failure	Змінити перевірки підключення після збою
+@msg	This computer has no network route	Цей комп’ютер не має мережевого маршруту
+@msg	The server name {host} does not exist; check the server address	Імені сервера {host} не існує; перевірте адресу сервера
+@msg	The DNS server did not answer for {host}	DNS-сервер не відповів для {host}
+@msg	The server name {host} could not be looked up: {detail}	Не вдалося визначити ім’я сервера {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Сервер відхилив трансляцію; перевірте ключ трансляції та адресу сервера
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Захищене з’єднання з {host} не прийнято ({reason}). Можливо, адреса сервера неправильна, сертифікат сервера несправний, годинник цього комп’ютера йде неправильно або щось у цій мережі перехоплює захищені з’єднання
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} повідомляє про проблему з {component}: {status}. Цей сервер теж може бути зачеплено
+@msg	{host} cannot be reached from this network, but {other} can	{host} недоступний із цієї мережі, а {other} доступний
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} відповідає на порту 443, але не на порту {port}. Можливо, ця мережа або сервер блокує порт {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} відхилив з’єднання на порту {port}; на цьому сервері ніщо не приймає з’єднань на цьому порту
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Жоден із випробуваних серверів {service} не відповідає з цієї мережі. Можливо, служба не працює або щось між цією мережею та службою її блокує
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} не відповідає на порту {port}. Можливо, сервер не працює або ця мережа його блокує
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Захищене з’єднання з {host} на порту {port} встановлюється; збій стався пізніше, під час налаштування або надсилання трансляції: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	З’єднання з {host} на порту {port} встановлюється; збій стався пізніше, під час налаштування або надсилання трансляції: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Захищене з’єднання з {host} на порту {port} встановлюється
+@msg	A connection to {host} on port {port} succeeds	З’єднання з {host} на порту {port} встановлюється
+@msg	The cause could not be determined	Не вдалося визначити причину
+@msg	the stream destination `{id}` has no server to check	призначення трансляції `{id}` не має сервера для перевірки
 @msg	The stream stopped: {error}	Трансляцію зупинено: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg за шляхом {path} не знайдено
 menu	Transform	Перетворення

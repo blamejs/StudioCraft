@@ -477,6 +477,54 @@
 @msg	The stream could not be finished	Não foi possível finalizar a transmissão
 @msg	The stream could not be finished: {error}	Não foi possível finalizar a transmissão: {error}
 @msg	The stream ended	A transmissão terminou
+	Check Connection	Verificar conexão
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Pergunta a este computador se ele tem uma rota até o servidor, resolve o nome do servidor e se conecta ao servidor na porta dele e na porta 443, com uma conexão segura onde o endereço usa uma. Para um serviço que as publica, a verificação também lê a lista de servidores de ingestão e o resumo de status do serviço e se conecta a dois de seus outros servidores de ingestão. Ela não envia nenhuma chave de transmissão nem nada do endereço depois do nome do servidor. Cada servidor contatado vê o endereço deste computador, e uma conexão segura envia o nome do servidor sem criptografia.
+	Set a server for this destination first	Defina primeiro um servidor para este destino
+	Checking the connection…	Verificando a conexão…
+	Checked by itself after the destination failed	Verificado automaticamente depois da falha do destino
+	What the check found	O que a verificação encontrou
+	Route to any address	Rota para qualquer endereço
+	Route to	Rota para
+	Proxy variable	Variável de proxy
+	Name lookup of	Resolução do nome de
+	Connection to	Conexão com
+	Secure connection to	Conexão segura com
+	Secure connection on port 443 to	Conexão segura na porta 443 com
+	The service's list of ingest servers	A lista de servidores de ingestão do serviço
+	Secure connection to the service's ingest server	Conexão segura com o servidor de ingestão do serviço
+	The service's status summary	O resumo de status do serviço
+	works	funciona
+	set	definida
+	reports a problem	informa um problema
+	this computer could not say	este computador não conseguiu determinar
+	not finished in time	não terminou a tempo
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Verificação de conexão
+	Also check the service's server list and status page after a failure	Depois de uma falha, verificar também a lista de servidores e a página de status do serviço
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Quando um destino falha três tentativas seguidas ou desiste, o StudioCraft verifica uma vez o nome, a rota e a porta do servidor dele. Com esta opção ativada, essa verificação também lê a lista de servidores de ingestão e o resumo de status do serviço e se conecta a dois de seus outros servidores de ingestão, então esses hosts veem o endereço deste computador. "Verificar conexão" na janela Streaming sempre entra em contato com eles.
+	Check Stream Destination Connection	Verificar a conexão do destino de transmissão
+	Change Connection Checks After a Failure	Alterar as verificações de conexão depois de uma falha
+@msg	This computer has no network route	Este computador não tem nenhuma rota de rede
+@msg	The server name {host} does not exist; check the server address	O nome de servidor {host} não existe; verifique o endereço do servidor
+@msg	The DNS server did not answer for {host}	O servidor DNS não respondeu para {host}
+@msg	The server name {host} could not be looked up: {detail}	Não foi possível resolver o nome de servidor {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	O servidor recusou a transmissão; verifique a chave de transmissão e o endereço do servidor
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	A conexão segura com {host} não foi aceita ({reason}). O endereço do servidor pode estar errado, o certificado do servidor pode estar com defeito, o relógio deste computador pode estar errado ou algo nesta rede pode estar interceptando conexões seguras
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} informa um problema com {component}: {status}. Este servidor também pode ser afetado
+@msg	{host} cannot be reached from this network, but {other} can	{host} não pode ser alcançado a partir desta rede, mas {other} pode
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} responde na porta 443, mas não na porta {port}. Esta rede ou o servidor pode estar bloqueando a porta {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} recusou a conexão na porta {port}; nada nesse servidor aceita conexões nessa porta
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Nenhum dos servidores de {service} testados responde a partir desta rede. O serviço pode estar fora do ar ou algo entre esta rede e o serviço pode estar bloqueando-o
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} não responde na porta {port}. O servidor pode estar fora do ar ou esta rede pode estar bloqueando-o
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Uma conexão segura com {host} na porta {port} funciona; a falha veio depois, enquanto a transmissão era preparada ou enviada: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Uma conexão com {host} na porta {port} funciona; a falha veio depois, enquanto a transmissão era preparada ou enviada: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Uma conexão segura com {host} na porta {port} funciona
+@msg	A connection to {host} on port {port} succeeds	Uma conexão com {host} na porta {port} funciona
+@msg	The cause could not be determined	Não foi possível determinar a causa
+@msg	the stream destination `{id}` has no server to check	o destino de transmissão `{id}` não tem nenhum servidor para verificar
 @msg	The stream stopped: {error}	A transmissão parou: {error}
 @msg	ffmpeg at {path} was not found	O ffmpeg não foi encontrado em {path}
 menu	Transform	Transformar

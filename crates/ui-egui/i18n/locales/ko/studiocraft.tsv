@@ -478,6 +478,54 @@
 @msg	The stream could not be finished	방송을 종료할 수 없습니다
 @msg	The stream could not be finished: {error}	방송을 종료할 수 없습니다: {error}
 @msg	The stream ended	방송이 끝났습니다
+	Check Connection	연결 확인
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	이 컴퓨터에 서버까지의 경로가 있는지 묻고, 서버 이름을 조회하고, 서버의 포트와 포트 443에서 서버에 연결합니다. 주소가 보안 연결을 쓰는 경우에는 보안 연결로 연결합니다. 인제스트 서버 목록과 상태 요약을 공개하는 서비스라면 이 확인은 그것들도 읽고, 그 서비스의 다른 인제스트 서버 두 곳에 연결합니다. 스트림 키와 주소 중 서버 이름 뒤의 부분은 보내지 않습니다. 연결하는 각 서버는 이 컴퓨터의 주소를 볼 수 있으며, 보안 연결은 서버 이름을 암호화하지 않고 보냅니다.
+	Set a server for this destination first	먼저 이 송출 대상의 서버를 설정하세요
+	Checking the connection…	연결을 확인하는 중…
+	Checked by itself after the destination failed	송출 대상이 실패한 뒤 자동으로 확인함
+	What the check found	확인 결과
+	Route to any address	임의의 주소까지의 경로
+	Route to	경로 대상
+	Proxy variable	프록시 변수
+	Name lookup of	이름 조회 대상
+	Connection to	연결 대상
+	Secure connection to	보안 연결 대상
+	Secure connection on port 443 to	포트 443 보안 연결 대상
+	The service's list of ingest servers	서비스의 인제스트 서버 목록
+	Secure connection to the service's ingest server	서비스의 인제스트 서버 보안 연결
+	The service's status summary	서비스 상태 요약
+	works	정상
+	set	설정됨
+	reports a problem	문제를 보고함
+	this computer could not say	이 컴퓨터가 판단하지 못함
+	not finished in time	시간 안에 끝나지 않음
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	연결 확인
+	Also check the service's server list and status page after a failure	실패 후 서비스의 서버 목록과 상태 페이지도 확인
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	송출 대상이 세 번 연속 실패하거나 재시도를 포기하면 StudioCraft는 그 서버의 이름, 경로, 포트를 한 번 확인합니다. 이 옵션을 켜면 그 확인은 서비스의 인제스트 서버 목록과 상태 요약도 읽고 그 서비스의 다른 인제스트 서버 두 곳에 연결하므로, 그 호스트들이 이 컴퓨터의 주소를 볼 수 있습니다. Streaming 창의 연결 확인은 항상 그 서버들에 연결합니다.
+	Check Stream Destination Connection	송출 대상 연결 확인
+	Change Connection Checks After a Failure	실패 후 연결 확인 변경
+@msg	This computer has no network route	이 컴퓨터에 네트워크 경로가 없습니다
+@msg	The server name {host} does not exist; check the server address	서버 이름 {host}이(가) 없습니다. 서버 주소를 확인하세요
+@msg	The DNS server did not answer for {host}	DNS 서버가 {host}에 대해 응답하지 않았습니다
+@msg	The server name {host} could not be looked up: {detail}	서버 이름 {host}을(를) 조회하지 못했습니다: {detail}
+@msg	The server refused the stream; check the stream key and the server address	서버가 방송을 거부했습니다. 스트림 키와 서버 주소를 확인하세요
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	{host}에 대한 보안 연결이 받아들여지지 않았습니다({reason}). 서버 주소가 잘못되었거나, 서버 인증서에 문제가 있거나, 이 컴퓨터의 시계가 틀렸거나, 이 네트워크의 무언가가 보안 연결을 가로채고 있을 수 있습니다
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service}에서 {component}의 문제를 보고했습니다: {status}. 이 서버도 영향을 받을 수 있습니다
+@msg	{host} cannot be reached from this network, but {other} can	이 네트워크에서 {host}에는 연결할 수 없지만 {other}에는 연결할 수 있습니다
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host}은(는) 포트 443에서는 응답하지만 포트 {port}에서는 응답하지 않습니다. 이 네트워크나 서버가 포트 {port}을(를) 차단하고 있을 수 있습니다
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host}이(가) 포트 {port}의 연결을 거부했습니다. 그 서버에는 그 포트로 연결을 받는 것이 없습니다
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	시도한 {service} 서버 중 어느 것도 이 네트워크에서 응답하지 않습니다. 서비스가 중단되었거나, 이 네트워크와 서비스 사이의 무언가가 차단하고 있을 수 있습니다
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host}이(가) 포트 {port}에서 응답하지 않습니다. 서버가 중단되었거나 이 네트워크가 차단하고 있을 수 있습니다
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	포트 {port}에서 {host}(으)로의 보안 연결은 성공합니다. 실패는 그 뒤에 방송을 준비하거나 보내는 중에 일어났습니다: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	포트 {port}에서 {host}(으)로의 연결은 성공합니다. 실패는 그 뒤에 방송을 준비하거나 보내는 중에 일어났습니다: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	포트 {port}에서 {host}(으)로의 보안 연결은 성공합니다
+@msg	A connection to {host} on port {port} succeeds	포트 {port}에서 {host}(으)로의 연결은 성공합니다
+@msg	The cause could not be determined	원인을 알아내지 못했습니다
+@msg	the stream destination `{id}` has no server to check	송출 대상 `{id}`에 확인할 서버가 없습니다
 @msg	The stream stopped: {error}	방송이 중지되었습니다: {error}
 @msg	ffmpeg at {path} was not found	{path}에서 ffmpeg를 찾을 수 없습니다
 menu	Transform	변형

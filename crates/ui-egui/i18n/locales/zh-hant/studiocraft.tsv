@@ -478,6 +478,54 @@
 @msg	The stream could not be finished	無法結束直播
 @msg	The stream could not be finished: {error}	無法結束直播：{error}
 @msg	The stream ended	直播已結束
+	Check Connection	檢查連線
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	詢問這部電腦是否有通往伺服器的路由，查詢伺服器的名稱，並在伺服器的連接埠和 443 連接埠上連線到伺服器；位址使用安全連線時，以安全連線進行連線。對於公布了接收伺服器清單和狀態摘要的服務，檢查也會讀取它們，並連線到該服務的另外兩部接收伺服器。檢查不會傳送串流金鑰，也不會傳送位址中伺服器名稱之後的任何部分。它聯絡的每部伺服器都能看到這部電腦的位址，安全連線會以未加密的形式傳送伺服器的名稱。
+	Set a server for this destination first	請先為此直播目標設定伺服器
+	Checking the connection…	正在檢查連線…
+	Checked by itself after the destination failed	直播目標失敗後自動檢查
+	What the check found	檢查結果
+	Route to any address	通往任意位址的路由
+	Route to	路由至
+	Proxy variable	Proxy 變數
+	Name lookup of	名稱查詢
+	Connection to	連線至
+	Secure connection to	安全連線至
+	Secure connection on port 443 to	透過 443 連接埠安全連線至
+	The service's list of ingest servers	服務的接收伺服器清單
+	Secure connection to the service's ingest server	安全連線至服務的接收伺服器
+	The service's status summary	服務的狀態摘要
+	works	正常
+	set	已設定
+	reports a problem	回報了問題
+	this computer could not say	這部電腦無法判斷
+	not finished in time	未能及時完成
+	{check}: {outcome}	{check}：{outcome}
+	{check}: {outcome} ({detail})	{check}：{outcome}（{detail}）
+	{check} {target}: {outcome}	{check} {target}：{outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}：{outcome}（{detail}）
+	Connection check	連線檢查
+	Also check the service's server list and status page after a failure	失敗後也檢查服務的伺服器清單和狀態頁面
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	當直播目標連續三次嘗試失敗或放棄時，StudioCraft 會檢查一次其伺服器的名稱、路由和連接埠。開啟此選項後，該檢查也會讀取服務的接收伺服器清單和狀態摘要，並連線到該服務的另外兩部接收伺服器，因此這些主機會看到這部電腦的位址。Streaming 視窗中的「檢查連線」一律會聯絡它們。
+	Check Stream Destination Connection	檢查直播目標的連線
+	Change Connection Checks After a Failure	變更失敗後的連線檢查
+@msg	This computer has no network route	這部電腦沒有網路路由
+@msg	The server name {host} does not exist; check the server address	伺服器名稱 {host} 不存在；請檢查伺服器位址
+@msg	The DNS server did not answer for {host}	DNS 伺服器沒有對 {host} 作出回應
+@msg	The server name {host} could not be looked up: {detail}	無法查詢伺服器名稱 {host}：{detail}
+@msg	The server refused the stream; check the stream key and the server address	伺服器拒絕了直播；請檢查串流金鑰和伺服器位址
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	與 {host} 的安全連線未被接受（{reason}）。伺服器位址可能有誤，伺服器的憑證可能有問題，這部電腦的時鐘可能不準，或此網路上的某個裝置可能正在攔截安全連線
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} 回報 {component} 有問題：{status}。此伺服器也可能受到影響
+@msg	{host} cannot be reached from this network, but {other} can	無法從此網路連到 {host}，但可以連到 {other}
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} 在 443 連接埠上有回應，但在連接埠 {port} 上沒有回應。此網路或伺服器可能正在封鎖連接埠 {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} 拒絕了連接埠 {port} 上的連線；該伺服器上沒有任何程式在該連接埠接受連線
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	嘗試過的 {service} 伺服器都沒有從此網路回應。該服務可能已停止運作，或此網路與該服務之間的某個裝置可能正在封鎖它
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} 在連接埠 {port} 上沒有回應。伺服器可能已停止運作，或此網路可能正在封鎖它
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	在連接埠 {port} 上與 {host} 的安全連線成功；失敗發生在此之後，也就是設定或傳送直播期間：{detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	在連接埠 {port} 上與 {host} 的連線成功；失敗發生在此之後，也就是設定或傳送直播期間：{detail}
+@msg	A secure connection to {host} on port {port} succeeds	在連接埠 {port} 上與 {host} 的安全連線成功
+@msg	A connection to {host} on port {port} succeeds	在連接埠 {port} 上與 {host} 的連線成功
+@msg	The cause could not be determined	無法確定原因
+@msg	the stream destination `{id}` has no server to check	直播目標 `{id}` 沒有可檢查的伺服器
 @msg	The stream stopped: {error}	直播已停止：{error}
 @msg	ffmpeg at {path} was not found	在 {path} 找不到 ffmpeg
 menu	Transform	變形

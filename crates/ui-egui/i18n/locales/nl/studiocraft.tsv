@@ -468,6 +468,54 @@
 @msg	The stream could not be finished	De stream kon niet worden afgerond
 @msg	The stream could not be finished: {error}	De stream kon niet worden afgerond: {error}
 @msg	The stream ended	De stream is beëindigd
+	Check Connection	Verbinding controleren
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Vraagt deze computer of hij een route naar de server heeft, zoekt de naam van de server op en maakt verbinding met de server op zijn poort en op poort 443, met een beveiligde verbinding waar het adres er een gebruikt. Bij een dienst die ze publiceert, leest de controle ook de lijst met ingestservers en het statusoverzicht van de dienst en maakt verbinding met twee van zijn andere ingestservers. De controle stuurt geen streamsleutel en niets van het adres na de naam van de server. Elke server waarmee verbinding wordt gemaakt, ziet het adres van deze computer, en een beveiligde verbinding stuurt de naam van de server onversleuteld.
+	Set a server for this destination first	Stel eerst een server in voor deze bestemming
+	Checking the connection…	Verbinding wordt gecontroleerd…
+	Checked by itself after the destination failed	Automatisch gecontroleerd nadat de bestemming mislukte
+	What the check found	Wat de controle vond
+	Route to any address	Route naar een willekeurig adres
+	Route to	Route naar
+	Proxy variable	Proxyvariabele
+	Name lookup of	Naam opzoeken van
+	Connection to	Verbinding met
+	Secure connection to	Beveiligde verbinding met
+	Secure connection on port 443 to	Beveiligde verbinding op poort 443 met
+	The service's list of ingest servers	De lijst met ingestservers van de dienst
+	Secure connection to the service's ingest server	Beveiligde verbinding met de ingestserver van de dienst
+	The service's status summary	Het statusoverzicht van de dienst
+	works	werkt
+	set	ingesteld
+	reports a problem	meldt een probleem
+	this computer could not say	deze computer kon het niet vaststellen
+	not finished in time	niet op tijd klaar
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Verbindingscontrole
+	Also check the service's server list and status page after a failure	Na een fout ook de serverlijst en statuspagina van de dienst controleren
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Als een bestemming drie pogingen achter elkaar mislukt of opgeeft, controleert StudioCraft eenmaal de naam, de route en de poort van haar server. Als dit aan staat, leest die controle ook de lijst met ingestservers en het statusoverzicht van de dienst en maakt verbinding met twee van zijn andere ingestservers, zodat die hosts het adres van deze computer zien. Verbinding controleren in het venster Streaming neemt altijd contact met ze op.
+	Check Stream Destination Connection	Verbinding van streambestemming controleren
+	Change Connection Checks After a Failure	Verbindingscontroles na een fout wijzigen
+@msg	This computer has no network route	Deze computer heeft geen netwerkroute
+@msg	The server name {host} does not exist; check the server address	De servernaam {host} bestaat niet; controleer het serveradres
+@msg	The DNS server did not answer for {host}	De DNS-server antwoordde niet voor {host}
+@msg	The server name {host} could not be looked up: {detail}	De servernaam {host} kon niet worden opgezocht: {detail}
+@msg	The server refused the stream; check the stream key and the server address	De server weigerde de stream; controleer de streamsleutel en het serveradres
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	De beveiligde verbinding met {host} werd niet geaccepteerd ({reason}). Misschien is het serveradres onjuist, is het certificaat van de server defect, staat de klok van deze computer verkeerd, of onderschept iets op dit netwerk beveiligde verbindingen
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} meldt een probleem met {component}: {status}. Deze server kan ook getroffen zijn
+@msg	{host} cannot be reached from this network, but {other} can	{host} is vanaf dit netwerk niet bereikbaar, maar {other} wel
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} antwoordt op poort 443 maar niet op poort {port}. Misschien blokkeert dit netwerk of de server poort {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} weigerde de verbinding op poort {port}; niets op die server accepteert verbindingen op die poort
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Geen van de geprobeerde servers van {service} antwoordt vanaf dit netwerk. Misschien is de dienst uitgevallen, of blokkeert iets tussen dit netwerk en de dienst hem
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} antwoordt niet op poort {port}. Misschien is de server uitgevallen, of blokkeert dit netwerk hem
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Een beveiligde verbinding met {host} op poort {port} lukt; de fout kwam daarna, terwijl de stream werd opgezet of verzonden: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Een verbinding met {host} op poort {port} lukt; de fout kwam daarna, terwijl de stream werd opgezet of verzonden: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Een beveiligde verbinding met {host} op poort {port} lukt
+@msg	A connection to {host} on port {port} succeeds	Een verbinding met {host} op poort {port} lukt
+@msg	The cause could not be determined	De oorzaak kon niet worden vastgesteld
+@msg	the stream destination `{id}` has no server to check	de streambestemming `{id}` heeft geen server om te controleren
 @msg	The stream stopped: {error}	De stream is gestopt: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg is niet gevonden op {path}
 menu	Transform	Transformeren

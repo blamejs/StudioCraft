@@ -479,6 +479,54 @@
 @msg	The stream could not be finished	Yayın bitirilemedi
 @msg	The stream could not be finished: {error}	Yayın bitirilemedi: {error}
 @msg	The stream ended	Yayın sona erdi
+	Check Connection	Bağlantıyı Denetle
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Bu bilgisayara sunucuya bir rotası olup olmadığını sorar, sunucunun adını çözümler ve sunucuya kendi bağlantı noktasında ve 443 numaralı bağlantı noktasında, adres güvenli bağlantı kullanıyorsa güvenli bağlantıyla bağlanır. Bunları yayımlayan bir hizmet için denetim, hizmetin alım sunucuları listesini ve durum özetini de okur ve hizmetin diğer iki alım sunucusuna bağlanır. Hiçbir yayın anahtarı ve adresin sunucu adından sonraki hiçbir kısmını göndermez. Bağlandığı her sunucu bu bilgisayarın adresini görür ve güvenli bağlantı sunucunun adını şifrelenmeden gönderir.
+	Set a server for this destination first	Önce bu hedef için bir sunucu ayarlayın
+	Checking the connection…	Bağlantı denetleniyor…
+	Checked by itself after the destination failed	Hedef başarısız olduktan sonra kendiliğinden denetlendi
+	What the check found	Denetimin bulguları
+	Route to any address	Herhangi bir adrese rota
+	Route to	Rota hedefi
+	Proxy variable	Proxy değişkeni
+	Name lookup of	Ad çözümleme
+	Connection to	Bağlantı hedefi
+	Secure connection to	Güvenli bağlantı hedefi
+	Secure connection on port 443 to	443 numaralı bağlantı noktasında güvenli bağlantı hedefi
+	The service's list of ingest servers	Hizmetin alım sunucuları listesi
+	Secure connection to the service's ingest server	Hizmetin alım sunucusuna güvenli bağlantı
+	The service's status summary	Hizmetin durum özeti
+	works	çalışıyor
+	set	ayarlı
+	reports a problem	bir sorun bildiriyor
+	this computer could not say	bu bilgisayar belirleyemedi
+	not finished in time	zamanında bitmedi
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Bağlantı denetimi
+	Also check the service's server list and status page after a failure	Bir hatadan sonra hizmetin sunucu listesini ve durum sayfasını da denetle
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Bir hedef art arda üç denemede başarısız olduğunda veya vazgeçtiğinde StudioCraft, sunucusunun adını, rotasını ve bağlantı noktasını bir kez denetler. Bu açıkken o denetim, hizmetin alım sunucuları listesini ve durum özetini de okur ve hizmetin diğer iki alım sunucusuna bağlanır; böylece bu ana bilgisayarlar bu bilgisayarın adresini görür. Streaming penceresindeki Bağlantıyı Denetle her zaman onlara bağlanır.
+	Check Stream Destination Connection	Yayın Hedefinin Bağlantısını Denetle
+	Change Connection Checks After a Failure	Hatadan Sonraki Bağlantı Denetimlerini Değiştir
+@msg	This computer has no network route	Bu bilgisayarın ağ rotası yok
+@msg	The server name {host} does not exist; check the server address	{host} sunucu adı yok; sunucu adresini denetleyin
+@msg	The DNS server did not answer for {host}	DNS sunucusu {host} için yanıt vermedi
+@msg	The server name {host} could not be looked up: {detail}	{host} sunucu adı çözümlenemedi: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Sunucu yayını reddetti; yayın anahtarını ve sunucu adresini denetleyin
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	{host} ile güvenli bağlantı kabul edilmedi ({reason}). Sunucu adresi yanlış olabilir, sunucunun sertifikası hatalı olabilir, bu bilgisayarın saati yanlış olabilir ya da bu ağdaki bir şey güvenli bağlantıların arasına giriyor olabilir
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service}, {component} ile ilgili bir sorun bildiriyor: {status}. Bu sunucu da etkilenmiş olabilir
+@msg	{host} cannot be reached from this network, but {other} can	{host} bu ağdan erişilemiyor, ancak {other} erişilebiliyor
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host}, 443 numaralı bağlantı noktasında yanıt veriyor, ancak {port} numaralı bağlantı noktasında vermiyor. Bu ağ veya sunucu {port} numaralı bağlantı noktasını engelliyor olabilir
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host}, {port} numaralı bağlantı noktasındaki bağlantıyı reddetti; o sunucuda o bağlantı noktasından bağlantı kabul eden hiçbir şey yok
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	{service} hizmetinin denenen sunucularının hiçbiri bu ağdan yanıt vermiyor. Hizmet çalışmıyor olabilir ya da bu ağ ile hizmet arasındaki bir şey onu engelliyor olabilir
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host}, {port} numaralı bağlantı noktasında yanıt vermiyor. Sunucu çalışmıyor olabilir ya da bu ağ onu engelliyor olabilir
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	{port} numaralı bağlantı noktasında {host} ile güvenli bağlantı kuruluyor; hata bundan sonra, yayın hazırlanırken veya gönderilirken oluştu: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	{port} numaralı bağlantı noktasında {host} ile bağlantı kuruluyor; hata bundan sonra, yayın hazırlanırken veya gönderilirken oluştu: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	{port} numaralı bağlantı noktasında {host} ile güvenli bağlantı kuruluyor
+@msg	A connection to {host} on port {port} succeeds	{port} numaralı bağlantı noktasında {host} ile bağlantı kuruluyor
+@msg	The cause could not be determined	Neden belirlenemedi
+@msg	the stream destination `{id}` has no server to check	`{id}` yayın hedefinin denetlenecek bir sunucusu yok
 @msg	The stream stopped: {error}	Yayın durdu: {error}
 @msg	ffmpeg at {path} was not found	{path} konumundaki ffmpeg bulunamadı
 menu	Transform	Dönüştür
