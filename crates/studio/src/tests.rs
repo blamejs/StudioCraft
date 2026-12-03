@@ -1342,6 +1342,77 @@ fn a_capture_waiting_its_turn_returns_when_its_time_runs_out() {
 }
 
 #[test]
+fn a_capture_with_time_left_waits_for_the_turn_and_then_asks() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // A finite wait that the test never lets run out.
+    let time_left = Duration::from_secs(24 * 60 * 60);
+    let (queued, answered, first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        // The first caller has taken the given-up answer and waits for it.
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        let second = scope.spawn(|| capture::ask(&shared, &given_up, View::Preview, time_left));
+        // The second caller waits for the turn, or has asked or returned without waiting.
+        while given_up.waiting() == 0 && shared.captures.len() < 2 && !second.is_finished() {
+            std::thread::yield_now();
+        }
+        let queued = shared.captures.len();
+        let mut answered = 0;
+        while !(first.is_finished() && second.is_finished()) {
+            if let Some(request) = shared.captures.pop() {
+                answered += 1;
+                request.reply.send(Ok(still(answered))).unwrap();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        (queued, answered, first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(queued, 1, "a caller waiting its turn adds no request");
+    assert_eq!(first, Ok(still(2)), "the first caller's picture comes from a request made after the given-up one");
+    assert_eq!(second, Ok(still(3)), "the second caller asks once the first caller's turn ends");
+    assert_eq!(answered, 3, "the given-up request and one request for each caller");
+    assert_eq!(given_up.len(), 0);
+    assert_eq!(given_up.waiting(), 0);
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
+fn a_capture_waiting_for_a_turn_that_does_not_end_returns_when_its_time_runs_out() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let time_left = Duration::from_millis(10);
+    let (waited, queued, kept, waiting, first) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        // Nothing answers the given-up request, so the first caller keeps the turn.
+        let waited = capture::ask(&shared, &given_up, View::Preview, time_left);
+        let (queued, kept, waiting) = (shared.captures.len(), given_up.len(), given_up.waiting());
+        // A frame thread that stops after taking requests drops them unanswered.
+        while !first.is_finished() {
+            match shared.captures.pop() {
+                Some(request) => drop(request),
+                None => std::thread::yield_now(),
+            }
+        }
+        (waited, queued, kept, waiting, first.join().unwrap())
+    });
+    assert_eq!(waited, Err(StudioError::CaptureTimeout(time_left)));
+    assert_eq!(queued, 1, "a caller whose time runs out while it waits for the turn adds no request");
+    assert_eq!(kept, 0, "it leaves no answer for a later caller to wait for");
+    assert_eq!(waiting, 0, "it no longer counts as waiting once it returns");
+    assert_eq!(first, Err(StudioError::Gpu("the compositor stopped".into())));
+    assert!(shared.captures.is_empty());
+}
+
+#[test]
 fn png_scales_down_keeping_the_aspect() {
     let shot = Capture { width: 1920, height: 1080, rgba: vec![200; 1920 * 1080 * 4] };
     let bytes = capture::png(&shot, 960).unwrap();
