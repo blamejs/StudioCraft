@@ -511,8 +511,8 @@ fn streams_over_rtmp_to_a_local_server() {
     phrases.push("second line".to_string());
     feed(out.as_ref(), 1.5);
     out.stop().unwrap();
-    // A destination shows Stopped once its thread has closed the connection, and the stop has
-    // joined that thread. The connection's end then ends ffmpeg's input, and ffmpeg exits.
+    // A destination shows Stopped only after its thread has closed the connection and ended. The
+    // connection's end then ends ffmpeg's input, and ffmpeg exits.
     let status = out.destinations().first().map(|d| d.status.clone());
     if status != Some(DestinationStatus::Stopped) {
         let _ = server.kill();
