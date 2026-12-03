@@ -479,6 +479,14 @@
 @msg	The stream could not be finished: {error}	Sändningen kunde inte avslutas: {error}
 @msg	The stream ended	Sändningen avslutades
 @msg	The stream stopped: {error}	Sändningen stoppades: {error}
+	Stream server handshake with	Handskakning med sändningsservern
+	answers, but not as a stream server	svarar, men inte som sändningsserver
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} tar emot en säker anslutning på port {port}, men svarar inte som sändningsserver: {detail}. Serverns adress eller port kan vara fel, sändningsservern bakom den kanske inte fungerar, eller så svarar något i det här nätverket i dess ställe
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} tar emot en anslutning på port {port}, men svarar inte som sändningsserver: {detail}. Serverns adress eller port kan vara fel, sändningsservern bakom den kanske inte fungerar, eller så svarar något i det här nätverket i dess ställe
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	serverns första byte är {byte}, där en RTMP-server skickar sin version, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	servern stängde anslutningen efter {received} av handskakningens {expected} byte
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	servern skickade {received} av handskakningens {expected} byte inom {seconds} s
+@msg	the handshake failed: {error}	handskakningen misslyckades: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg i {path} hittades inte
 menu	Transform	Transformera
 	Record as its own track	Spela in som eget spår

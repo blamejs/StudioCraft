@@ -480,6 +480,14 @@
 @msg	The stream could not be finished: {error}	Yayın bitirilemedi: {error}
 @msg	The stream ended	Yayın sona erdi
 @msg	The stream stopped: {error}	Yayın durdu: {error}
+	Stream server handshake with	Yayın sunucusuyla el sıkışma
+	answers, but not as a stream server	yanıt veriyor, ancak yayın sunucusu olarak değil
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host}, {port} bağlantı noktasında güvenli bağlantı kabul ediyor, ancak yayın sunucusu olarak yanıt vermiyor: {detail}. Sunucu adresi veya bağlantı noktası yanlış olabilir, arkasındaki yayın sunucusu çalışmıyor olabilir ya da bu ağdaki bir şey onun yerine yanıt veriyor olabilir
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host}, {port} bağlantı noktasında bağlantı kabul ediyor, ancak yayın sunucusu olarak yanıt vermiyor: {detail}. Sunucu adresi veya bağlantı noktası yanlış olabilir, arkasındaki yayın sunucusu çalışmıyor olabilir ya da bu ağdaki bir şey onun yerine yanıt veriyor olabilir
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	sunucunun ilk baytı {byte}; bir RTMP sunucusu bu baytta sürümünü, 0x03, gönderir
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	sunucu, el sıkışmasının {expected} baytından {received} tanesini gönderdikten sonra bağlantıyı kapattı
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	sunucu {seconds} sn içinde el sıkışmasının {expected} baytından {received} tanesini gönderdi
+@msg	the handshake failed: {error}	el sıkışma başarısız oldu: {error}
 @msg	ffmpeg at {path} was not found	{path} konumundaki ffmpeg bulunamadı
 menu	Transform	Dönüştür
 	Record as its own track	Ayrı bir parça olarak kaydet

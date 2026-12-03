@@ -488,6 +488,14 @@
 @msg	The stream could not be finished: {error}	Не удалось завершить трансляцию: {error}
 @msg	The stream ended	Трансляция завершена
 @msg	The stream stopped: {error}	Трансляция остановлена: {error}
+	Stream server handshake with	Рукопожатие с сервером трансляции
+	answers, but not as a stream server	отвечает, но не как сервер трансляции
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} принимает защищённое соединение на порту {port}, но не отвечает как сервер трансляции: {detail}. Возможно, адрес или порт сервера указан неверно, сервер трансляции за ним не работает или что-то в этой сети отвечает вместо него
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} принимает соединение на порту {port}, но не отвечает как сервер трансляции: {detail}. Возможно, адрес или порт сервера указан неверно, сервер трансляции за ним не работает или что-то в этой сети отвечает вместо него
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	первый байт сервера равен {byte}, а сервер RTMP на этом месте отправляет свою версию, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	сервер закрыл соединение после {received} из {expected} байт своего рукопожатия
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	сервер отправил {received} из {expected} байт своего рукопожатия за {seconds} с
+@msg	the handshake failed: {error}	рукопожатие не удалось: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg по пути {path} не найден
 menu	Transform	Преобразование
 	Record as its own track	Записывать отдельной дорожкой
