@@ -22,7 +22,8 @@ struct VideoFilter {
 }
 
 /// What a mixer input is made of. The mixer gets a new input list when anything but a filter's
-/// settings changes; a filter with new settings is replaced on its own.
+/// settings or whether the source is heard changes; a filter with new settings is replaced on its
+/// own, and a source heard or no longer heard fades in or out with its filters still running.
 #[derive(Clone, Debug, PartialEq)]
 struct MixKey {
     source: SourceId,
@@ -237,11 +238,12 @@ impl Wiring {
     }
 
     /// Mixer commands that bring it in line with the collection: a new set of inputs when the
-    /// sources, the list of their running filters or the program scene changed. Otherwise each
-    /// filter with new settings is built again with them and replaces its running instance, which
-    /// the mixer crossfades into, and volume, mute, sync offset, monitoring, mix track, balance and
-    /// mono changes follow. Settings a running filter refuses leave it running with its last ones,
-    /// with a notice.
+    /// sources or the list of their running filters changed. Otherwise each filter with new
+    /// settings is built again with them and replaces its running instance, which the mixer
+    /// crossfades into, and volume, mute, sync offset, monitoring, mix track, balance and mono
+    /// changes follow, and then each source that the program scene or the global audio now makes
+    /// heard or no longer heard. Settings a running filter refuses leave it running with its last
+    /// ones, with a notice.
     pub(crate) fn mixer_inputs(
         &mut self,
         c: &SceneCollection,
@@ -330,6 +332,15 @@ impl Wiring {
                 balance: *balance,
                 mono: *mono,
             }));
+            // The sources the program scene switch or the global audio made heard or not heard.
+            cmds.extend(
+                self.mix
+                    .iter()
+                    .flatten()
+                    .zip(&key)
+                    .filter(|(o, n)| o.active != n.active)
+                    .map(|(_, n)| MixerCmd::Active { source: n.source, active: n.active }),
+            );
             self.mix = Some(key);
             self.gains = gains;
             self.offsets = offsets;
@@ -400,8 +411,8 @@ impl Wiring {
 
     /// The filters whose settings changed since the mixer's inputs were last brought in line, as
     /// (input in `key`, filter in that input's key, place in the mixer's filter list), when
-    /// nothing else changed: the same sources on the same queues, heard as before, with the same
-    /// filters in the same order. `None` when the mixer needs a new input list, which includes a
+    /// nothing else changed: the same sources on the same queues, with the same filters in the
+    /// same order. Whether a source is heard may differ. `None` when the mixer needs a new input list, which includes a
     /// changed filter the mixer does not run because it refused its earlier settings.
     fn settings_changes(&self, key: &[MixKey]) -> Option<Vec<(usize, usize, usize)>> {
         let old = self.mix.as_ref()?;
@@ -410,7 +421,7 @@ impl Wiring {
         }
         let mut changed = Vec::new();
         for (input, (o, n)) in old.iter().zip(key).enumerate() {
-            if o.source != n.source || o.queue != n.queue || o.active != n.active || o.filters.len() != n.filters.len() {
+            if o.source != n.source || o.queue != n.queue || o.filters.len() != n.filters.len() {
                 return None;
             }
             for (filter, ((id, kind, before), (new_id, new_kind, after))) in o.filters.iter().zip(&n.filters).enumerate() {
@@ -559,6 +570,74 @@ mod tests {
             cmds.len()
         );
         assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing changed");
+    }
+
+    /// A program scene switch makes a source heard or no longer heard without a new input list,
+    /// so the mixer fades it in or out with its audio filters still running; the global audio and
+    /// hiding the item do the same, and new settings beside a switch still replace their filter.
+    #[test]
+    fn a_program_scene_switch_keeps_the_audio_filters_running() {
+        use studiocraft_model::{FilterConfig, ItemId, Scene, SceneItem};
+        let registry = builtin_registry(&Arc::new(RwLock::new(String::new())), &Arc::new(CaptionBoard::new())).unwrap();
+        let mut sources = SourceSet::new(MasterClock::new());
+        let (mut wiring, mut levels, mut notices) = (Wiring::default(), HashMap::new(), Vec::new());
+        let mut c = default_collection("Test");
+        let mic = c.global_audio.first().copied().unwrap_or_else(|| panic!("the default collection has global audio"));
+        c.global_audio.retain(|id| *id != mic);
+        c.source_mut(mic).unwrap().filters = vec![FilterConfig {
+            id: FilterId(901),
+            kind: "compressor".into(),
+            kind_version: 1,
+            name: "Compressor".into(),
+            enabled: true,
+            settings: Settings::new(),
+        }];
+        let quiet = c.program_scene;
+        let (live, item) = (SceneId(c.alloc_id()), ItemId(c.alloc_id()));
+        c.scenes.push(Scene {
+            id: live,
+            name: "Live".into(),
+            items: vec![SceneItem { id: item, source: mic, transform: Default::default(), visible: true, locked: false, fit: None }],
+        });
+        sources.sync(&c, &registry);
+        let Some(cmds) = wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices) else { panic!("no inputs") };
+        let [MixerCmd::Inputs(inputs)] = cmds.as_slice() else { panic!("{} commands", cmds.len()) };
+        assert_eq!(inputs.iter().find(|i| i.source == mic).map(|i| (i.active, i.filters.len())), Some((false, 1)));
+        let heard = |cmds: Option<Vec<MixerCmd>>| -> Vec<(SourceId, bool)> {
+            cmds.unwrap_or_default()
+                .into_iter()
+                .map(|cmd| match cmd {
+                    MixerCmd::Active { source, active } => (source, active),
+                    MixerCmd::Inputs(_) => panic!("a new input list, which starts every audio filter again"),
+                    _ => panic!("a command other than a heard change"),
+                })
+                .collect()
+        };
+        c.program_scene = live;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, true)]);
+        assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing changed");
+        c.program_scene = quiet;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, false)]);
+        // Global audio is heard in every scene.
+        c.global_audio.push(mic);
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, true)]);
+        // Leaving the global audio for a scene that shows it keeps it heard.
+        c.global_audio.retain(|id| *id != mic);
+        c.program_scene = live;
+        assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "still heard");
+        // A hidden item is not heard.
+        c.scene_mut(live).unwrap().items[0].visible = false;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, false)]);
+        // New settings beside a switch: the replacement, then the change of what is heard.
+        c.scene_mut(live).unwrap().items[0].visible = true;
+        c.source_mut(mic).unwrap().filters[0].settings = Settings::new().with("ratio", 4.0);
+        let cmds = wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).unwrap_or_default();
+        assert!(
+            matches!(cmds.as_slice(), [MixerCmd::ReplaceFilter { index: 0, .. }, MixerCmd::Active { source, active: true }] if *source == mic),
+            "{} commands",
+            cmds.len()
+        );
+        assert!(notices.is_empty(), "{} notices", notices.len());
     }
 
     /// The mixer's compressor and gate readings are found by source and filter while the mixer
