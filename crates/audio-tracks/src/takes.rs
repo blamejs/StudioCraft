@@ -277,9 +277,30 @@ fn read_take(take: &Path, dir: &Path) -> std::io::Result<TakeInfo> {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(info),
         Err(std::fs::TryLockError::Error(e)) => return Err(e),
     }
+    // The shared lock is taken off before the file closes, after an error too: a child process
+    // started on another thread shares the open file until it runs its program, and the lock would
+    // stay with it.
+    let read = read_locked(&mut file, dir, &mut info);
+    let _ = file.unlock();
+    drop(file);
+    let totals = read?;
+    info.sample_rate = totals.sample_rate.filter(|r| *r > 0).unwrap_or(studiocraft_media::audio::SAMPLE_RATE);
+    info.started_unix_ms = totals.started_unix_ms.or(changed_ms);
+    info.tracks = totals.tracks.len();
+    info.dropouts = totals.dropouts;
+    info.lost_frames = totals.lost_frames;
+    info.markers = totals.markers;
+    info.state = if totals.end.is_some() { TakeState::Finished } else { TakeState::NeedsRepair };
+    info.repaired = totals.repaired;
+    info.stopped = totals.stopped;
+    Ok(info)
+}
+
+/// Read the journal `file`, which holds its shared lock, and look at the files it names in `dir`:
+/// sets `info`'s size, frames and missing files, and returns the journal's totals.
+fn read_locked(file: &mut File, dir: &Path, info: &mut TakeInfo) -> std::io::Result<Totals> {
     // Read through the locked handle: on Windows another handle cannot read a locked file.
-    let totals = read_lines(&mut file)?;
-    let rate = totals.sample_rate.filter(|r| *r > 0).unwrap_or(studiocraft_media::audio::SAMPLE_RATE);
+    let totals = read_lines(file)?;
     let head = crate::wav::header_len()?;
     // On Windows a name with `~` can be another file's short name, which a listing of the folder
     // does not show, so such a name counts only when the folder lists it. When the folder cannot
@@ -326,19 +347,9 @@ fn read_take(take: &Path, dir: &Path) -> std::io::Result<TakeInfo> {
         info.bytes = info.bytes.saturating_add(meta.len());
         file_end = file_end.max(first.saturating_add(meta.len().saturating_sub(head) / crate::wav::FRAME_BYTES));
     }
-    drop(file);
     info.missing_files = missing;
-    info.sample_rate = rate;
-    info.started_unix_ms = totals.started_unix_ms.or(changed_ms);
     info.frames = totals.end.unwrap_or(file_end);
-    info.tracks = totals.tracks.len();
-    info.dropouts = totals.dropouts;
-    info.lost_frames = totals.lost_frames;
-    info.markers = totals.markers;
-    info.state = if totals.end.is_some() { TakeState::Finished } else { TakeState::NeedsRepair };
-    info.repaired = totals.repaired;
-    info.stopped = totals.stopped;
-    Ok(info)
+    Ok(totals)
 }
 
 /// The names in `files` that hold `~` and that a listing of `dir` shows, without letter case, or
@@ -633,6 +644,30 @@ mod tests {
         assert_eq!(got.takes[0].state, TakeState::Finished);
         assert_eq!(got.takes[0].tracks, 1);
         drop(j);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_take_whose_journal_closed_is_read_while_a_copy_of_its_file_is_open() {
+        // A copy of the handle stands in for a child process started while the journal was open,
+        // which shares the open file until it runs its program.
+        let folder = scratch("closed-copy");
+        let ended = [start(Some(2)), Line::Marker { at: 5, name: "Goal".into(), number: None }, Line::End { frames: 96_000 }];
+        let mut copies = Vec::new();
+        for (stem, lines) in [("Ended", &ended[..]), ("Stopped", &[start(Some(1))][..])] {
+            let dir = folder.join(format!("{stem} Audio")).join(FILES_FOLDER);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut j = Journal::create(&dir).unwrap();
+            for l in lines {
+                j.write(l).unwrap();
+            }
+            copies.push(j.file_copy().unwrap());
+        }
+        let got = list(&folder);
+        let read: Vec<(&str, TakeState, u64, u64)> = got.takes.iter().map(|t| (t.name.as_str(), t.state, t.markers, t.frames)).collect();
+        let want = [("Ended", TakeState::Finished, 1, 96_000), ("Stopped", TakeState::NeedsRepair, 0, 0)];
+        assert_eq!(read, want, "{:?}", got.unreadable);
+        drop(copies);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
