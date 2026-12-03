@@ -78,7 +78,7 @@ mod tests {
         .unwrap();
         let mut ran: Vec<(PaceTick, bool, bool)> = (0..5).map(|_| rx.recv().unwrap()).collect();
         drop(s);
-        // The thread has ended and dropped the sender, so this adds every other frame it ran.
+        // The thread has ended and dropped the sender, so this adds the rest of the frames it ran.
         ran.extend(rx.try_iter());
         assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
         let mut prev: Option<(PaceTick, bool)> = None;
