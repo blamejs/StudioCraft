@@ -2849,12 +2849,21 @@ mod pause_screen {
         s.run("pause.start", &json!({"countdown_s": 600})).unwrap();
         assert!(s.transition.is_none(), "a cut shows the pause screen at once");
         s.run("transition.set", &json!({"kind": "fade"})).unwrap();
-        let (status, _) = s.run("pause.start", &json!({"countdown_s": 30, "at_zero": "resume"})).unwrap();
+        // An hour's countdown, so that it has not run out when the minute is added.
+        let (status, _) = s.run("pause.start", &json!({"countdown_s": 3600, "at_zero": "resume"})).unwrap();
         assert!(s.transition.is_none(), "no new transition while paused");
-        assert_eq!(status["countdown"]["total_s"], json!(30));
+        assert_eq!(status["countdown"]["total_s"], json!(3600));
         assert_eq!(status["countdown"]["at_zero"], json!("resume"));
+        let set = s.pause.as_ref().and_then(|p| p.deadline_ms);
         let (status, _) = s.run("pause.extend", &json!({"seconds": 60})).unwrap();
-        assert_eq!(status["countdown"]["total_s"], json!(90));
+        // The countdown's end moves by the minute. The length the status reports is the time left
+        // then, so it depends on when the minute is added; `PauseState::extend`'s own test checks
+        // it with given times.
+        let (since, end) = s.pause.as_ref().map_or((0, None), |p| (p.since_ms, p.deadline_ms));
+        assert_eq!(end, set.map(|d| d + 60_000), "the minute is added to the time left");
+        let read_at = status["since_ms"].as_u64().map(|ms| since + ms);
+        let left = status["countdown"]["remaining_ms"].as_u64();
+        assert_eq!(read_at.zip(left).map(|(at, left)| at + left), end, "the status counts down to the new end: {status}");
     }
 
     #[test]
@@ -3182,8 +3191,10 @@ mod pause_screen {
         let (status, _) = s.run("pause.start", &json!({"media": media, "countdown_s": 60})).unwrap();
         assert_eq!((status["paused"].clone(), status["countdown"]["total_s"].clone()), (json!(true), json!(60)), "{status}");
         assert_eq!(program_sources(&mut s).first(), Some(&BACKGROUND), "the background is up");
-        let now = s.now_ms();
-        assert_eq!(s.pause.as_ref().and_then(|p| p.text(now)).as_deref(), Some("Back in 1:00"), "the countdown is up");
+        // The text at the moment the pause started, so the time that has passed since does not
+        // change it.
+        let text = s.pause.as_ref().and_then(|p| p.text(p.since_ms));
+        assert_eq!(text.as_deref(), Some("Back in 1:00"), "the countdown is up");
         let error = match s.pause_json()["media_error"].as_str() {
             // The error was already stored.
             Some(e) => e.to_owned(),
