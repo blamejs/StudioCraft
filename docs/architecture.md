@@ -283,13 +283,14 @@ when the value changed. The camera source hashes its list of cameras, which does
 Each read of the lists also takes the value, just before it reads them. A source that returns
 `None` is not asked again.
 
-**Other device lists.** The audio input and output capture sources hash their device lists, the
-display capture and staged windows sources hash the display list, and the window capture source
-hashes the program and title of each window in any order, so bringing another window to the front
-does not change the value. When a device, display or window appears, goes away or changes its
-entry in the list while the Properties window is open, the window reads the lists again at the next
-look. On Linux, where the system picker chooses the display or window, the display
-and window capture sources return `None`.
+**Other device lists.** The audio input and output capture sources hash their device lists, and
+the display capture source hashes the display list. The window capture source hashes the program
+and title of each window in any order, so bringing another window to the front does not change the
+value. The staged windows source hashes both the window list, in the same way, and the display
+list. When a device, display or window appears, goes away or changes its entry in the list while
+the Properties window is open, the Properties window reads the lists again at the next look. On
+Linux, where the system picker chooses the display or window, the display and window capture
+sources return `None`.
 
 ### Mixer thread
 

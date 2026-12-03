@@ -13,11 +13,11 @@ use studiocraft_media::video::VideoFrame;
 use studiocraft_model::staged::{self, PRESENTED, SLOT_KEYS, SLOTS};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_platform::PlatformError;
-use studiocraft_platform::display::{self, DisplayCapture};
-use studiocraft_platform::window::{self, WindowCapture as Window, WindowInfo};
+use studiocraft_platform::display::{DisplayCapture, DisplayInfo};
+use studiocraft_platform::window::{WindowCapture as Window, WindowInfo};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
-use crate::capture::{Grab, Grabbed, REOPEN, display_label, displays_stamp, period, rate_field};
+use crate::capture::{Grab, Grabbed, REOPEN, display_label, displays, displays_stamp, period, rate_field, windows, windows_stamp};
 
 /// How often a staged window or display that is not presented is captured.
 const WARM: Duration = Duration::from_secs(1);
@@ -399,8 +399,8 @@ impl Plugin for StagedWindows {
     /// open or connected now, so its slot keeps it. A display key whose id is not a number is not
     /// offered, so it is an error to supply one.
     fn schema_for(&self, settings: &Settings) -> SettingsSchema {
-        let listed = window::windows();
-        let screens = display::displays();
+        let listed = windows();
+        let screens = displays();
         let mut fields: Vec<Field> = SLOT_KEYS
             .iter()
             .zip(SLOT_LABELS)
@@ -425,10 +425,19 @@ impl Plugin for StagedWindows {
         fields.push(rate_field());
         SettingsSchema::new(fields)
     }
-    /// Changes when a display is connected or disconnected.
+    /// Changes when a window opens, closes or changes its title, or a display is connected or
+    /// disconnected.
     fn lists_stamp(&self) -> Option<u64> {
-        Some(displays_stamp(&display::displays()))
+        Some(stamp(&windows(), &displays()))
     }
+}
+
+/// A value for the windows and displays the slots list, that changes when either list does.
+fn stamp(listed: &[WindowInfo], screens: &[DisplayInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (windows_stamp(listed), displays_stamp(screens)).hash(&mut h);
+    h.finish()
 }
 
 impl Source for StagedWindows {

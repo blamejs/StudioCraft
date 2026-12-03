@@ -7,10 +7,11 @@ use studiocraft_media::video::{PixelFormat, VideoFrame};
 use studiocraft_model::staged::display_key;
 use studiocraft_model::{FieldKind, Settings};
 use studiocraft_platform::display::DisplayInfo;
+use studiocraft_platform::window::WindowInfo;
 use studiocraft_plugin::{Plugin, PluginError, SourceIo, VideoContent};
 
 use super::{Staged, StagedWindows, Target, WARM};
-use crate::capture::{Grab, Grabbed, displays_stamp};
+use crate::capture::{Grab, Grabbed, SYSTEM, displays_stamp};
 
 thread_local! {
     /// The windows that exist: each one's picture value, `None` once it closed.
@@ -443,7 +444,46 @@ fn the_lists_stamp_changes_when_a_display_is_connected_or_disconnected() {
     assert_ne!(both, displays_stamp(&[display("1")]), "one disconnected");
     assert_ne!(displays_stamp(&[]), displays_stamp(&[display("1")]), "the first connected");
     assert_ne!(both, displays_stamp(&[display("1"), display("3")]), "another display of the same name");
-    assert!(StagedWindows.lists_stamp().is_some(), "an open Properties window looks for displays");
+    listing(&[display("1"), display("2")], &[]);
+    let seen = StagedWindows.lists_stamp();
+    listing(&[display("1")], &[]);
+    assert_ne!(StagedWindows.lists_stamp(), seen, "an open Properties window looks for displays");
+}
+
+/// Lists `screens` and `listed` in place of the system's displays and windows.
+fn listing(screens: &[DisplayInfo], listed: &[WindowInfo]) {
+    SYSTEM.set(Some((false, screens.to_vec(), listed.to_vec())));
+}
+
+/// The values the first slot offers.
+fn first_slot() -> Vec<String> {
+    let schema = StagedWindows.schema();
+    let Some(FieldKind::Choice { options }) = schema.fields.first().map(|f| &f.kind) else { panic!("a slot is a choice") };
+    options.iter().map(|o| o.value.as_str().unwrap_or_default().to_string()).collect()
+}
+
+#[test]
+fn a_window_opened_or_closed_while_the_properties_window_is_open_changes_the_slot_lists() {
+    let win = |app: &str, title: &str| WindowInfo { app: app.into(), title: title.into() };
+    let mut listed = vec![win("editor", "notes.txt")];
+    listing(&[], &listed);
+    let seen = StagedWindows.lists_stamp();
+    listed.push(win("browser", "News"));
+    listing(&[], &listed);
+    assert_ne!(StagedWindows.lists_stamp(), seen, "opened: the Properties window reads the lists again");
+    assert_eq!(first_slot(), ["".to_string(), win("editor", "notes.txt").key(), win("browser", "News").key()]);
+    let opened = StagedWindows.lists_stamp();
+    listed.retain(|w| w.app != "editor");
+    listing(&[], &listed);
+    assert_ne!(StagedWindows.lists_stamp(), opened, "closed: the Properties window reads the lists again");
+    assert_eq!(first_slot(), ["".to_string(), win("browser", "News").key()]);
+    let closed = StagedWindows.lists_stamp();
+    listing(&[], &listed);
+    assert_eq!(StagedWindows.lists_stamp(), closed, "the same windows listed again");
+    listing(&[], &[win("browser", "News"), win("editor", "notes.txt")]);
+    let both = StagedWindows.lists_stamp();
+    listing(&[], &[win("editor", "notes.txt"), win("browser", "News")]);
+    assert_eq!(StagedWindows.lists_stamp(), both, "another window brought to the front");
 }
 
 #[test]
