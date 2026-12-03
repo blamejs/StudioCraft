@@ -1548,18 +1548,41 @@ mod tests {
         path.display().to_string()
     }
 
-    /// A new private folder for the sockets of one test, removed when it is dropped. A socket's path
-    /// is shorter than 108 bytes, so the folder is made in the temporary folder when that path is at
-    /// most [`SHORT_BASE`] bytes long, and in `/tmp` otherwise.
+    /// A new private folder for the sockets of one test, made by [`socket_dir_in`] for the temporary
+    /// folder.
     fn socket_dir() -> tempfile::TempDir {
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= SHORT_BASE { temp } else { PathBuf::from("/tmp") };
-        tempfile::Builder::new().prefix("studiocraft-app-audio-").tempdir_in(base).unwrap()
+        socket_dir_in(std::env::temp_dir())
     }
 
-    /// The longest temporary folder path that [`socket_dir`] makes its folder in. The folder's name
+    /// A new private folder for the sockets of one test, removed when it is dropped. A socket's path
+    /// must be shorter than 108 bytes, so the folder is made in `temp` when that path is at most
+    /// [`SHORT_BASE`] bytes long, and in `/tmp` otherwise.
+    fn socket_dir_in(temp: PathBuf) -> tempfile::TempDir {
+        let base = if temp.as_os_str().len() <= SHORT_BASE { temp } else { PathBuf::from("/tmp") };
+        tempfile::Builder::new()
+            .prefix("studiocraft-app-audio-")
+            .tempdir_in(&base)
+            .unwrap_or_else(|e| panic!("cannot make a folder for the test's sockets in {}: {e}", base.display()))
+    }
+
+    /// The longest temporary folder path that [`socket_dir_in`] makes its folder in. The folder's name
     /// and a socket name of up to 16 bytes take at most 46 more.
     const SHORT_BASE: usize = 60;
+
+    #[test]
+    fn a_socket_binds_when_the_temporary_folder_has_a_long_path() {
+        let outer = tempfile::tempdir_in("/tmp").unwrap();
+        for len in [SHORT_BASE, 200] {
+            let temp = outer.path().join("a".repeat(len - outer.path().as_os_str().len() - 1));
+            std::fs::create_dir(&temp).unwrap();
+            assert_eq!(temp.as_os_str().len(), len);
+            let dir = socket_dir_in(temp);
+            let socket = dir.path().join("pipewire-0-test0");
+            assert_eq!(socket.file_name().map(|n| n.len()), Some(16));
+            let bound = std::os::unix::net::UnixListener::bind(&socket);
+            assert!(bound.is_ok(), "a socket at {} ({} bytes) binds: {bound:?}", socket.display(), socket.as_os_str().len());
+        }
+    }
 
     #[test]
     fn the_socket_comes_from_the_environment() {
