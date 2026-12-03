@@ -309,9 +309,6 @@ mod scene_thumbnails {
         }
     }
 
-    /// A video filter whose pass changes after work it did off the interface thread reaches the
-    /// compositor at the next tick, without another change to the collection. Work that failed is
-    /// reported, and the filter takes its settings again at the next sync.
     /// A studio that has the [`Later`] filter, with its outcome, its count of settings taken and
     /// its busy flag.
     fn later_studio() -> (Studio, Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) {
@@ -325,6 +322,9 @@ mod scene_thumbnails {
         (s, outcome, updates, busy)
     }
 
+    /// A video filter whose pass changes after work it did off the interface thread reaches the
+    /// compositor at the next tick, without another change to the collection. Work that failed is
+    /// reported, and the filter takes its settings again at the next sync.
     #[test]
     fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
         let (mut s, outcome, updates, _) = later_studio();

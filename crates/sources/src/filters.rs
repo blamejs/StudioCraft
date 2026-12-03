@@ -983,8 +983,8 @@ impl FilterInstance for MaskInstance {
 /// interface. Only the newest request waits: a request replaces one the thread has not started,
 /// and a result replaces one that was not taken, so the loader holds at most one waiting file
 /// name and one finished picture besides the one being read. The thread starts with a request
-/// and ends when none is waiting. Once the loader is dropped, the thread ends as soon as the read
-/// it runs returns, and drops its result.
+/// and ends when none is waiting. Once the loader is dropped, the thread starts no other read and
+/// ends when the read it runs returns.
 struct MaskLoader {
     shared: Arc<LoaderShared>,
 }
@@ -1057,9 +1057,6 @@ impl LoaderShared {
                     return;
                 }
                 let result = (self.read)(&file);
-                if self.closed.load(Ordering::SeqCst) {
-                    return;
-                }
                 self.results.force_push((id, result));
                 #[cfg(test)]
                 {
@@ -2146,6 +2143,30 @@ mod tests {
         drop(go);
         assert!(gone.recv().is_err());
         assert!(started.try_recv().is_err(), "b is not read");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read that finished before the filter chose another file, and that no poll took yet, is
+    /// not used for the new file: the filter keeps waiting for the new file's picture.
+    #[test]
+    fn image_mask_does_not_use_a_finished_read_for_the_file_chosen_after_it() {
+        let dir = scratch("image-mask-stale");
+        let (a, b) = (png(&dir, "a.png", 1, 1, &[[255; 4]]), png(&dir, "b.png", 2, 1, &[[255; 4]; 2]));
+        let (read, started, go, _gone) = gated();
+        let mut f = MaskInstance::new(&mask_file(&a), read).unwrap();
+        assert_eq!(started.recv().unwrap(), a);
+        go.send(()).unwrap();
+        f.wait_for(f.requests);
+        // The picture of a waits for a poll when b is chosen.
+        f.update(&mask_file(&b)).unwrap();
+        assert_eq!(started.recv().unwrap(), b);
+        assert!(matches!(f.poll(), Ok(false)), "the finished read of a is used for b");
+        assert!(f.video_effect().is_none(), "nothing is drawn until b is read");
+        assert!(f.busy(), "b is still read");
+        go.send(()).unwrap();
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.file, b);
+        assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
