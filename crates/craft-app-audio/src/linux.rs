@@ -1548,6 +1548,19 @@ mod tests {
         path.display().to_string()
     }
 
+    /// A new private folder for the sockets of one test, removed when it is dropped. A socket's path
+    /// is shorter than 108 bytes, so the folder is made in the temporary folder when that path is at
+    /// most [`SHORT_BASE`] bytes long, and in `/tmp` otherwise.
+    fn socket_dir() -> tempfile::TempDir {
+        let temp = std::env::temp_dir();
+        let base = if temp.as_os_str().len() <= SHORT_BASE { temp } else { PathBuf::from("/tmp") };
+        tempfile::Builder::new().prefix("studiocraft-app-audio-").tempdir_in(base).unwrap()
+    }
+
+    /// The longest temporary folder path that [`socket_dir`] makes its folder in. The folder's name
+    /// and a socket name of up to 16 bytes take at most 46 more.
+    const SHORT_BASE: usize = 60;
+
     #[test]
     fn the_socket_comes_from_the_environment() {
         let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned());
@@ -1587,8 +1600,8 @@ mod tests {
 
     #[test]
     fn only_a_socket_file_is_connected_to() {
-        let dir = std::env::temp_dir().join(format!("studiocraft-app-audio-{}-runtime", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let runtime = socket_dir();
+        let dir = runtime.path();
         assert!(!can_connect(None), "no folder to look in");
         assert!(!can_connect(Some(&dir.join("pipewire-0"))), "an empty runtime folder");
         assert!(!can_connect(Some(Path::new(NO_SERVER))), "a missing folder");
@@ -1598,9 +1611,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         assert!(can_connect(Some(&socket)));
         drop(listener);
-        let _ = std::fs::remove_file(socket);
         let _ = std::fs::remove_file(file);
-        let _ = std::fs::remove_dir(dir);
     }
 
     #[test]
@@ -2075,8 +2086,8 @@ mod tests {
     #[test]
     fn the_client_end_of_a_connection_to_a_socket_file_is_found() {
         let me = std::process::id();
-        let path = std::env::temp_dir().join(format!("studiocraft-app-audio-{me}-connected"));
-        let _ = std::fs::remove_file(&path);
+        let dir = socket_dir();
+        let path = dir.path().join("connected");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         assert_eq!(connections_to(std::slice::from_ref(&path)), Some(BTreeSet::new()), "no connections yet");
         let client = std::os::unix::net::UnixStream::connect(&path).unwrap();
@@ -2087,7 +2098,6 @@ mod tests {
         assert_eq!(holds_at(Path::new("/proc"), me, &peers), Some(true));
         assert_eq!(connections_to(&[path.with_extension("other")]), None, "no socket at the path");
         drop((client, accepted, listener));
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -2133,8 +2143,8 @@ mod tests {
     #[test]
     fn the_process_that_listens_at_a_socket_holds_it() {
         let me = std::process::id();
-        let path = std::env::temp_dir().join(format!("studiocraft-app-audio-{me}-listen"));
-        let _ = std::fs::remove_file(&path);
+        let dir = socket_dir();
+        let path = dir.path().join("listen");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let inodes = bound_listeners(std::slice::from_ref(&path));
         assert_eq!(inodes, [socket_inode(&listener)]);
@@ -2143,14 +2153,12 @@ mod tests {
         assert!(!holds_any(u32::MAX, &inodes));
         assert!(!holds_any(me, &[]));
         drop(listener);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn only_the_socket_the_path_leads_to_now_is_the_servers() {
-        let me = std::process::id();
-        let path = std::env::temp_dir().join(format!("studiocraft-app-audio-{me}-rebound"));
-        let _ = std::fs::remove_file(&path);
+        let dir = socket_dir();
+        let path = dir.path().join("rebound");
         let first = std::os::unix::net::UnixListener::bind(&path).unwrap();
         // The file is removed and another socket is bound at the same path; the first socket still
         // listens and the system's socket table names it by the same path.
@@ -2159,7 +2167,6 @@ mod tests {
         let second = std::os::unix::net::UnixListener::bind(&path).unwrap();
         assert_eq!(bound_listeners(std::slice::from_ref(&path)), [socket_inode(&second)]);
         drop((first, second));
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
