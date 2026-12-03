@@ -467,6 +467,14 @@
 @msg	The stream could not be finished: {error}	تعذّر إنهاء البث: {error}
 @msg	The stream ended	انتهى البث
 @msg	The stream stopped: {error}	توقف البث: {error}
+	Stream server handshake with	المصافحة مع خادم البث
+	answers, but not as a stream server	يستجيب، لكن ليس كخادم بث
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	يقبل {host} اتصالًا آمنًا على المنفذ {port}، لكنه لا يستجيب كخادم بث: {detail}. ربما يكون عنوان الخادم أو المنفذ خاطئًا، أو لا يعمل خادم البث الذي خلفه، أو يستجيب شيء على هذه الشبكة بدلًا منه
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	يقبل {host} اتصالًا على المنفذ {port}، لكنه لا يستجيب كخادم بث: {detail}. ربما يكون عنوان الخادم أو المنفذ خاطئًا، أو لا يعمل خادم البث الذي خلفه، أو يستجيب شيء على هذه الشبكة بدلًا منه
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	أول بايت من الخادم هو {byte}، بينما يرسل خادم RTMP في هذا الموضع إصداره، 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	أغلق الخادم الاتصال بعد {received} من {expected} بايت من مصافحته
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	أرسل الخادم {received} من {expected} بايت من مصافحته خلال {seconds} ثانية
+@msg	the handshake failed: {error}	فشلت المصافحة: {error}
 @msg	ffmpeg at {path} was not found	لم يُعثر على ffmpeg في {path}
 menu	Transform	التحويل
 	Record as its own track	التسجيل كمسار مستقل

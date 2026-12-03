@@ -460,6 +460,14 @@
 @msg	The stream could not be finished: {error}	לא ניתן לסיים את השידור: {error}
 @msg	The stream ended	השידור הסתיים
 @msg	The stream stopped: {error}	השידור נעצר: {error}
+	Stream server handshake with	לחיצת יד עם שרת השידור
+	answers, but not as a stream server	עונה, אך לא כשרת שידור
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} מקבל חיבור מאובטח ביציאה {port}, אך אינו עונה כשרת שידור: {detail}. ייתכן שכתובת השרת או היציאה שגויות, ששרת השידור שמאחוריו אינו פועל, או שמשהו ברשת הזו עונה במקומו
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} מקבל חיבור ביציאה {port}, אך אינו עונה כשרת שידור: {detail}. ייתכן שכתובת השרת או היציאה שגויות, ששרת השידור שמאחוריו אינו פועל, או שמשהו ברשת הזו עונה במקומו
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	הבייט הראשון של השרת הוא {byte}, ובמקום הזה שרת RTMP שולח את הגרסה שלו, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	השרת סגר את החיבור אחרי {received} מתוך {expected} הבייטים של לחיצת היד שלו
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	השרת שלח {received} מתוך {expected} הבייטים של לחיצת היד שלו תוך {seconds} שניות
+@msg	the handshake failed: {error}	לחיצת היד נכשלה: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg לא נמצא ב־{path}
 menu	Transform	שינוי צורה
 	Record as its own track	הקלטה כרצועה נפרדת

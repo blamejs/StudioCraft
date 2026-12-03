@@ -482,6 +482,14 @@
 @msg	The stream could not be finished: {error}	No se pudo terminar la transmisión: {error}
 @msg	The stream ended	La transmisión terminó
 @msg	The stream stopped: {error}	La transmisión se detuvo: {error}
+	Stream server handshake with	Negociación con el servidor de transmisión
+	answers, but not as a stream server	responde, pero no como servidor de transmisión
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} acepta una conexión segura en el puerto {port}, pero no responde como servidor de transmisión: {detail}. Puede que la dirección o el puerto del servidor sean incorrectos, que el servidor de transmisión que hay detrás no funcione o que algo en esta red esté respondiendo en su lugar
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} acepta una conexión en el puerto {port}, pero no responde como servidor de transmisión: {detail}. Puede que la dirección o el puerto del servidor sean incorrectos, que el servidor de transmisión que hay detrás no funcione o que algo en esta red esté respondiendo en su lugar
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	el primer byte del servidor es {byte}, donde un servidor RTMP envía su versión, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	el servidor cerró la conexión tras {received} de los {expected} bytes de su negociación
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	el servidor envió {received} de los {expected} bytes de su negociación en {seconds} s
+@msg	the handshake failed: {error}	la negociación falló: {error}
 @msg	ffmpeg at {path} was not found	No se encontró ffmpeg en {path}
 menu	Transform	Transformar
 	Record as its own track	Grabar como pista propia

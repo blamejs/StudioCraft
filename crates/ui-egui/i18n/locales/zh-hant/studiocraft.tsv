@@ -479,6 +479,14 @@
 @msg	The stream could not be finished: {error}	無法結束直播：{error}
 @msg	The stream ended	直播已結束
 @msg	The stream stopped: {error}	直播已停止：{error}
+	Stream server handshake with	與直播伺服器交握
+	answers, but not as a stream server	有回應，但不是以直播伺服器的身分回應
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} 在連接埠 {port} 上接受安全連線，但沒有以直播伺服器的身分回應：{detail}。伺服器位址或連接埠可能有誤，其後的直播伺服器可能沒有運作，或此網路上的某個裝置可能正在代替它回應
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} 在連接埠 {port} 上接受連線，但沒有以直播伺服器的身分回應：{detail}。伺服器位址或連接埠可能有誤，其後的直播伺服器可能沒有運作，或此網路上的某個裝置可能正在代替它回應
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	伺服器的第一個位元組是 {byte}，而 RTMP 伺服器在此處會傳送其版本 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	伺服器傳送了交握的 {expected} 個位元組中的 {received} 個後關閉了連線
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	伺服器在 {seconds} 秒內傳送了交握的 {expected} 個位元組中的 {received} 個
+@msg	the handshake failed: {error}	交握失敗：{error}
 @msg	ffmpeg at {path} was not found	在 {path} 找不到 ffmpeg
 menu	Transform	變形
 	Record as its own track	錄製為獨立音軌
