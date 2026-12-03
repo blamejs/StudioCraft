@@ -478,6 +478,54 @@
 @msg	The stream could not be finished	配信を終了できませんでした
 @msg	The stream could not be finished: {error}	配信を終了できませんでした: {error}
 @msg	The stream ended	配信が終了しました
+	Check Connection	接続を確認
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	このコンピューターにサーバーへの経路があるかを問い合わせ、サーバーの名前を解決し、サーバーのポートとポート 443 でサーバーに接続します。アドレスがセキュアな接続を使う場合はセキュアな接続で接続します。サービスがインジェストサーバー一覧と状態の概要を公開している場合は、それらも読み込み、そのサービスの別のインジェストサーバー 2 台に接続します。ストリームキーや、アドレスのうちサーバー名より後の部分は送信しません。接続先の各サーバーにはこのコンピューターのアドレスが見え、セキュアな接続ではサーバー名が暗号化されずに送信されます。
+	Set a server for this destination first	先にこの配信先のサーバーを設定してください
+	Checking the connection…	接続を確認しています…
+	Checked by itself after the destination failed	配信先の失敗後に自動で確認しました
+	What the check found	確認の結果
+	Route to any address	任意のアドレスへの経路
+	Route to	経路の宛先
+	Proxy variable	プロキシ変数
+	Name lookup of	名前解決の対象
+	Connection to	接続先
+	Secure connection to	セキュアな接続の接続先
+	Secure connection on port 443 to	ポート 443 でのセキュアな接続の接続先
+	The service's list of ingest servers	サービスのインジェストサーバー一覧
+	Secure connection to the service's ingest server	サービスのインジェストサーバーへのセキュアな接続
+	The service's status summary	サービスの状態の概要
+	works	正常
+	set	設定済み
+	reports a problem	問題を報告しています
+	this computer could not say	このコンピューターでは判断できませんでした
+	not finished in time	時間内に終わりませんでした
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	接続の確認
+	Also check the service's server list and status page after a failure	失敗後にサービスのサーバー一覧と状態ページも確認
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	配信先が 3 回続けて失敗するか再試行をあきらめると、StudioCraft はそのサーバーの名前、経路、ポートを 1 回確認します。これをオンにすると、その確認ではサービスのインジェストサーバー一覧と状態の概要も読み込み、そのサービスの別のインジェストサーバー 2 台に接続するため、それらのホストにこのコンピューターのアドレスが見えます。Streaming ウィンドウの「接続を確認」は常にそれらに接続します。
+	Check Stream Destination Connection	配信先の接続を確認
+	Change Connection Checks After a Failure	失敗後の接続の確認を変更
+@msg	This computer has no network route	このコンピューターにはネットワークの経路がありません
+@msg	The server name {host} does not exist; check the server address	サーバー名 {host} は存在しません。サーバーのアドレスを確認してください
+@msg	The DNS server did not answer for {host}	DNS サーバーが {host} について応答しませんでした
+@msg	The server name {host} could not be looked up: {detail}	サーバー名 {host} を解決できませんでした: {detail}
+@msg	The server refused the stream; check the stream key and the server address	サーバーが配信を拒否しました。ストリームキーとサーバーのアドレスを確認してください
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	{host} へのセキュアな接続は受け付けられませんでした ({reason})。サーバーのアドレスが間違っているか、サーバーの証明書に問題があるか、このコンピューターの時計がずれているか、このネットワーク上の何かがセキュアな接続を傍受している可能性があります
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} が {component} の問題を報告しています: {status}。このサーバーも影響を受けている可能性があります
+@msg	{host} cannot be reached from this network, but {other} can	このネットワークから {host} には到達できませんが、{other} には到達できます
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} はポート 443 では応答しますが、ポート {port} では応答しません。このネットワークかサーバーがポート {port} をブロックしている可能性があります
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} がポート {port} での接続を拒否しました。そのサーバーではそのポートで接続を受け付けるものがありません
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	試した {service} のサーバーはどれもこのネットワークから応答しません。サービスが停止しているか、このネットワークとサービスの間の何かがブロックしている可能性があります
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} はポート {port} で応答しません。サーバーが停止しているか、このネットワークがブロックしている可能性があります
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ポート {port} での {host} へのセキュアな接続は成功します。失敗はその後、配信の準備中か送信中に起きました: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ポート {port} での {host} への接続は成功します。失敗はその後、配信の準備中か送信中に起きました: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	ポート {port} での {host} へのセキュアな接続は成功します
+@msg	A connection to {host} on port {port} succeeds	ポート {port} での {host} への接続は成功します
+@msg	The cause could not be determined	原因を特定できませんでした
+@msg	the stream destination `{id}` has no server to check	配信先 `{id}` には確認するサーバーがありません
 @msg	The stream stopped: {error}	配信が停止しました: {error}
 @msg	ffmpeg at {path} was not found	{path} の ffmpeg が見つかりませんでした
 menu	Transform	変形

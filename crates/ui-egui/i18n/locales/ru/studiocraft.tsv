@@ -487,6 +487,54 @@
 @msg	The stream could not be finished	Не удалось завершить трансляцию
 @msg	The stream could not be finished: {error}	Не удалось завершить трансляцию: {error}
 @msg	The stream ended	Трансляция завершена
+	Check Connection	Проверить подключение
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Спрашивает этот компьютер, есть ли у него маршрут к серверу, определяет имя сервера и подключается к серверу на его порту и на порту 443, через защищённое соединение, если адрес его использует. Для службы, которая их публикует, проверка также читает список серверов приёма и сводку состояния службы и подключается к двум другим её серверам приёма. Она не отправляет ключ трансляции и ничего из адреса после имени сервера. Каждый сервер, к которому она обращается, видит адрес этого компьютера, а защищённое соединение отправляет имя сервера в незашифрованном виде.
+	Set a server for this destination first	Сначала укажите сервер для этого назначения
+	Checking the connection…	Проверка подключения…
+	Checked by itself after the destination failed	Проверено автоматически после сбоя назначения
+	What the check found	Что обнаружила проверка
+	Route to any address	Маршрут к любому адресу
+	Route to	Маршрут к
+	Proxy variable	Переменная прокси
+	Name lookup of	Поиск имени
+	Connection to	Соединение с
+	Secure connection to	Защищённое соединение с
+	Secure connection on port 443 to	Защищённое соединение на порту 443 с
+	The service's list of ingest servers	Список серверов приёма службы
+	Secure connection to the service's ingest server	Защищённое соединение с сервером приёма службы
+	The service's status summary	Сводка состояния службы
+	works	работает
+	set	задана
+	reports a problem	сообщает о проблеме
+	this computer could not say	этот компьютер не смог определить
+	not finished in time	не завершено вовремя
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Проверка подключения
+	Also check the service's server list and status page after a failure	После сбоя также проверять список серверов и страницу состояния службы
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Когда назначение три раза подряд не срабатывает или прекращает попытки, StudioCraft один раз проверяет имя, маршрут и порт его сервера. Если этот параметр включён, такая проверка также читает список серверов приёма и сводку состояния службы и подключается к двум другим её серверам приёма, поэтому эти узлы видят адрес этого компьютера. «Проверить подключение» в окне Streaming всегда обращается к ним.
+	Check Stream Destination Connection	Проверить подключение назначения трансляции
+	Change Connection Checks After a Failure	Изменить проверки подключения после сбоя
+@msg	This computer has no network route	У этого компьютера нет сетевого маршрута
+@msg	The server name {host} does not exist; check the server address	Имени сервера {host} не существует; проверьте адрес сервера
+@msg	The DNS server did not answer for {host}	DNS-сервер не ответил для {host}
+@msg	The server name {host} could not be looked up: {detail}	Не удалось определить имя сервера {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Сервер отклонил трансляцию; проверьте ключ трансляции и адрес сервера
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Защищённое соединение с {host} не было принято ({reason}). Возможно, адрес сервера указан неверно, сертификат сервера неисправен, часы этого компьютера идут неправильно или что-то в этой сети перехватывает защищённые соединения
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} сообщает о проблеме с {component}: {status}. Этот сервер тоже может быть затронут
+@msg	{host} cannot be reached from this network, but {other} can	{host} недоступен из этой сети, а {other} доступен
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} отвечает на порту 443, но не на порту {port}. Возможно, эта сеть или сервер блокирует порт {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} отклонил соединение на порту {port}; на этом сервере ничто не принимает соединения на этом порту
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Ни один из опробованных серверов {service} не отвечает из этой сети. Возможно, служба не работает или что-то между этой сетью и службой её блокирует
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} не отвечает на порту {port}. Возможно, сервер не работает или эта сеть его блокирует
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Защищённое соединение с {host} на порту {port} устанавливается; сбой произошёл позже, во время настройки или отправки трансляции: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Соединение с {host} на порту {port} устанавливается; сбой произошёл позже, во время настройки или отправки трансляции: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Защищённое соединение с {host} на порту {port} устанавливается
+@msg	A connection to {host} on port {port} succeeds	Соединение с {host} на порту {port} устанавливается
+@msg	The cause could not be determined	Не удалось определить причину
+@msg	the stream destination `{id}` has no server to check	у назначения трансляции `{id}` нет сервера для проверки
 @msg	The stream stopped: {error}	Трансляция остановлена: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg по пути {path} не найден
 menu	Transform	Преобразование

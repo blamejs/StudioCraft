@@ -466,6 +466,54 @@
 @msg	The stream could not be finished	تعذّر إنهاء البث
 @msg	The stream could not be finished: {error}	تعذّر إنهاء البث: {error}
 @msg	The stream ended	انتهى البث
+	Check Connection	التحقق من الاتصال
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	يسأل هذا الحاسوب هل لديه مسار إلى الخادم، ويبحث عن اسم الخادم، ويتصل بالخادم على منفذه وعلى المنفذ 443، باتصال آمن حيث يستخدمه العنوان. وفي الخدمة التي تنشرها، يقرأ التحقق أيضًا قائمة خوادم الاستقبال في الخدمة وملخص حالتها، ويتصل باثنين من خوادم الاستقبال الأخرى لديها. ولا يرسل أي مفتاح بث ولا أي جزء من العنوان بعد اسم الخادم. ويرى كل خادم يتصل به عنوانَ هذا الحاسوب، ويرسل الاتصال الآمن اسم الخادم دون تشفير.
+	Set a server for this destination first	عيّن خادمًا لهذه الوجهة أولًا
+	Checking the connection…	جارٍ التحقق من الاتصال…
+	Checked by itself after the destination failed	جرى التحقق تلقائيًا بعد فشل الوجهة
+	What the check found	ما وجده التحقق
+	Route to any address	مسار إلى أي عنوان
+	Route to	مسار إلى
+	Proxy variable	متغير الوكيل
+	Name lookup of	البحث عن اسم
+	Connection to	الاتصال مع
+	Secure connection to	الاتصال الآمن مع
+	Secure connection on port 443 to	الاتصال الآمن على المنفذ 443 مع
+	The service's list of ingest servers	قائمة خوادم الاستقبال في الخدمة
+	Secure connection to the service's ingest server	الاتصال الآمن مع خادم الاستقبال في الخدمة
+	The service's status summary	ملخص حالة الخدمة
+	works	يعمل
+	set	معيَّن
+	reports a problem	يُبلغ عن مشكلة
+	this computer could not say	لم يتمكن هذا الحاسوب من التحديد
+	not finished in time	لم يكتمل في الوقت المحدد
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	التحقق من الاتصال
+	Also check the service's server list and status page after a failure	التحقق أيضًا من قائمة خوادم الخدمة وصفحة حالتها بعد الفشل
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	عندما تفشل وجهة في ثلاث محاولات متتالية أو تتوقف عن المحاولة، يتحقق StudioCraft مرة واحدة من اسم خادمها ومساره ومنفذه. وعند تشغيل هذا الخيار، يقرأ ذلك التحقق أيضًا قائمة خوادم الاستقبال في الخدمة وملخص حالتها، ويتصل باثنين من خوادم الاستقبال الأخرى لديها، فترى تلك الخوادم عنوان هذا الحاسوب. ويتصل «التحقق من الاتصال» في نافذة Streaming بها دائمًا.
+	Check Stream Destination Connection	التحقق من اتصال وجهة البث
+	Change Connection Checks After a Failure	تغيير عمليات التحقق من الاتصال بعد الفشل
+@msg	This computer has no network route	ليس لدى هذا الحاسوب مسار شبكة
+@msg	The server name {host} does not exist; check the server address	اسم الخادم {host} غير موجود؛ تحقق من عنوان الخادم
+@msg	The DNS server did not answer for {host}	لم يستجب خادم DNS بشأن {host}
+@msg	The server name {host} could not be looked up: {detail}	تعذّر البحث عن اسم الخادم {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	رفض الخادم البث؛ تحقق من مفتاح البث وعنوان الخادم
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	لم يُقبل الاتصال الآمن مع {host} ({reason}). ربما يكون عنوان الخادم خاطئًا، أو شهادة الخادم معيبة، أو ساعة هذا الحاسوب غير صحيحة، أو يعترض شيء على هذه الشبكة الاتصالات الآمنة
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	يُبلغ {service} عن مشكلة في {component}: {status}. ربما يتأثر هذا الخادم أيضًا
+@msg	{host} cannot be reached from this network, but {other} can	لا يمكن الوصول إلى {host} من هذه الشبكة، لكن يمكن الوصول إلى {other}
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	يستجيب {host} على المنفذ 443 لكن ليس على المنفذ {port}. ربما تحظر هذه الشبكة أو الخادم المنفذ {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	رفض {host} الاتصال على المنفذ {port}؛ لا شيء على ذلك الخادم يقبل الاتصالات على ذلك المنفذ
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	لا يستجيب أي من خوادم {service} التي جُرّبت من هذه الشبكة. ربما تكون الخدمة متوقفة، أو يحظرها شيء بين هذه الشبكة والخدمة
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	لا يستجيب {host} على المنفذ {port}. ربما يكون الخادم متوقفًا، أو تحظره هذه الشبكة
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ينجح الاتصال الآمن مع {host} على المنفذ {port}؛ وقع الفشل بعد ذلك، أثناء إعداد البث أو إرساله: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ينجح الاتصال مع {host} على المنفذ {port}؛ وقع الفشل بعد ذلك، أثناء إعداد البث أو إرساله: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	ينجح الاتصال الآمن مع {host} على المنفذ {port}
+@msg	A connection to {host} on port {port} succeeds	ينجح الاتصال مع {host} على المنفذ {port}
+@msg	The cause could not be determined	تعذّر تحديد السبب
+@msg	the stream destination `{id}` has no server to check	ليس لوجهة البث `{id}` خادم للتحقق منه
 @msg	The stream stopped: {error}	توقف البث: {error}
 @msg	ffmpeg at {path} was not found	لم يُعثر على ffmpeg في {path}
 menu	Transform	التحويل
