@@ -412,8 +412,9 @@ impl Wiring {
     /// The filters whose settings changed since the mixer's inputs were last brought in line, as
     /// (input in `key`, filter in that input's key, place in the mixer's filter list), when
     /// nothing else changed: the same sources on the same queues, with the same filters in the
-    /// same order. Whether a source is heard may differ. `None` when the mixer needs a new input list, which includes a
-    /// changed filter the mixer does not run because it refused its earlier settings.
+    /// same order. Whether a source is heard may differ. `None` when the mixer needs a new input
+    /// list, which includes a changed filter the mixer does not run because it refused its earlier
+    /// settings.
     fn settings_changes(&self, key: &[MixKey]) -> Option<Vec<(usize, usize, usize)>> {
         let old = self.mix.as_ref()?;
         if old.len() != key.len() {

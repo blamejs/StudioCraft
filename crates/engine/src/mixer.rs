@@ -31,6 +31,10 @@
 //! old one's audio to the new one's. The source's other filters keep running with their state,
 //! and the old instance goes back to the sending thread to be freed.
 //!
+//! Whether an input is heard in the program also changes on its own ([`MixerCmd::Active`]): the
+//! input fades in or out over the scene-change fade, and its filters keep running with the audio
+//! they hold.
+//!
 //! The clipped mix also feeds a loudness meter (ITU-R BS.1770-4, EBU R 128), whose readings are
 //! published after every block in [`Loudness`].
 //!
@@ -390,9 +394,9 @@ pub struct Mixer {
     /// so no queue can drop it. Only the sending thread uses the list itself.
     channels: Mutex<Vec<(SourceId, Arc<AtomicU64>)>>,
     /// Input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
-    /// replacements: the commands an input list also carries. A full queue drops the oldest, and the sender follows
-    /// a drop ([`Mixer::control_dropped`]) with a whole input list. None is dropped for a burst of
-    /// fader moves or balance changes.
+    /// replacements: the commands an input list also carries. A full queue drops the oldest, and
+    /// the sender follows a drop ([`Mixer::control_dropped`]) with a whole input list. None is
+    /// dropped for a burst of fader moves or balance changes.
     control: Arc<CmdQueue>,
     /// Outputs added and removed, and where the monitoring mix goes. These are few, and a burst
     /// of input commands, fader moves or balance changes cannot drop one.
@@ -517,8 +521,8 @@ impl Mixer {
     }
 
     /// How many input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
-    /// replacements a full queue has dropped since the mixer started. A dropped command never reaches the mixer;
-    /// a whole input list carries what it carried.
+    /// replacements a full queue has dropped since the mixer started. A dropped command never
+    /// reaches the mixer; a whole input list carries what it carried.
     pub fn control_dropped(&self) -> u64 {
         self.control.dropped()
     }
