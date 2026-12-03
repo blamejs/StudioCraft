@@ -282,8 +282,18 @@ runs a little fast or slow. Each of these sources keeps about 53 ms of audio wai
 (2.5 blocks of 1024 samples at 48 kHz). To hold that amount, it makes up to 0.1% more or fewer
 samples from the device's audio, and changes that amount by at most 20 parts per million per
 second. When the mixer starts reading the source, the source adds silence or drops its oldest
-audio to start at that amount. While the mixer does not read the source, the source keeps the
+audio to start at that amount. It does the same when the device sends audio again after more
+than a second without any. While the mixer does not read the source, the source keeps the
 rate it had.
+
+When the device runs more than 0.1% fast or slow, the rate alone cannot hold that amount. Once the
+rate is at its limit and the amount waiting is more than half a block away from 2.5 blocks, the
+source drops or inserts 96 samples (2 ms) at the quietest point of the next block, at most once
+a block. An inserted run is a straight line between the samples on either side of it. The
+source's Properties window and the tooltip of its row in the Sources dock then note that the
+device runs more than 0.1% fast and short quiet moments of its audio are dropped, or that it
+runs more than 0.1% slow and they are lengthened. The log records how many runs the source has
+dropped and inserted, at most once a minute. A device opened again starts both counts at zero.
 
 The mixer also makes six mix tracks, numbered 1 to 6. Each source with audio is assigned to any
 of them, and a new source goes to all six. A track holds the sources assigned to it at their
