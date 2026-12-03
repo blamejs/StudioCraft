@@ -233,6 +233,15 @@ mod tests {
         std::fs::read_dir(settings.join(DIR_NAME)).map_or(0, |d| d.count())
     }
 
+    /// A crash: the process ends and the lock goes, but the marker stays. A process that another
+    /// test is starting holds a copy of the marker's handle until it runs its program, and the
+    /// lock lasts until every copy is closed, so the lock is released before the handle is
+    /// dropped.
+    fn crash(marker: SessionMarker) {
+        marker.file.unlock().unwrap();
+        drop(marker);
+    }
+
     #[test]
     fn a_first_start_is_clean_and_a_clean_exit_removes_the_marker() {
         let dir = tempfile::tempdir().unwrap();
@@ -250,13 +259,25 @@ mod tests {
     fn a_session_that_ends_without_finishing_is_found_at_the_next_start() {
         let dir = tempfile::tempdir().unwrap();
         let (marker, _) = begin(dir.path());
-        // A crash: the process ends and the lock goes, but the marker stays.
-        drop(marker);
+        crash(marker);
         let (next, previous) = begin(dir.path());
         assert_eq!(previous, Previous::Unclean);
         assert_eq!(markers(dir.path()), 1, "the marker left behind is removed");
         next.finish().unwrap();
         assert_eq!(begin(dir.path()).1, Previous::Clean);
+    }
+
+    #[test]
+    fn a_crash_is_found_while_another_handle_shares_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (marker, _) = begin(dir.path());
+        // The copy a process being started holds of the marker's handle.
+        let shared = marker.file.try_clone().unwrap();
+        crash(marker);
+        let (next, previous) = begin(dir.path());
+        assert_eq!(previous, Previous::Unclean, "the shared handle does not keep the lock");
+        drop(shared);
+        next.finish().unwrap();
     }
 
     #[test]
@@ -268,7 +289,7 @@ mod tests {
         assert!(first.path().exists() && second.path().exists());
         // The first closes properly and the second crashes: the next start finds the second's.
         first.finish().unwrap();
-        drop(second);
+        crash(second);
         let (third, previous) = begin(dir.path());
         assert_eq!(previous, Previous::Unclean);
         third.finish().unwrap();
