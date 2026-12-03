@@ -2904,10 +2904,22 @@ mod pause_screen {
     #[test]
     fn the_status_reports_every_setting_the_running_pause_uses() {
         let mut s = headless();
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("break.png").to_string_lossy().into_owned();
         let given = json!({
-            "media": "", "countdown_s": 300, "text": "Back in {time}", "zero_text": "Any moment now", "at_zero": "resume",
+            "media": media, "countdown_s": 240, "text": "Starting again in {time}", "zero_text": "Any moment now", "at_zero": "resume",
             "anchor": "bottom_right", "size_pct": 9, "fit": "stretch", "background": "#10203040", "mute_scene": false
         });
+        let profile = s.profile().pause.clone();
+        let defaults = json!({
+            "media": profile.media, "countdown_s": profile.countdown_s, "text": profile.text, "zero_text": profile.zero_text,
+            "at_zero": profile.at_zero.id(), "anchor": profile.anchor.id(), "size_pct": profile.size_pct, "fit": profile.fit,
+            "background": profile.background, "mute_scene": profile.mute_scene
+        });
+        // Each value differs from the profile's, so a status that reports the profile fails.
+        for key in START_KEYS {
+            assert_ne!(given[key], defaults[key], "{key}");
+        }
         s.run("pause.start", &given).unwrap();
         let (status, _) = s.run("pause.status", &json!({})).unwrap();
         for key in START_KEYS {
@@ -2931,15 +2943,9 @@ mod pause_screen {
         s.run("pause.stop", &json!({})).unwrap();
 
         // A pause that gives no values reports the profile's settings.
-        let profile = s.profile().pause.clone();
         let (status, _) = s.run("pause.start", &json!({})).unwrap();
-        let expected = json!({
-            "media": profile.media, "countdown_s": profile.countdown_s, "text": profile.text, "zero_text": profile.zero_text,
-            "at_zero": profile.at_zero.id(), "anchor": profile.anchor.id(), "size_pct": profile.size_pct, "fit": profile.fit,
-            "background": profile.background, "mute_scene": profile.mute_scene
-        });
         for key in START_KEYS {
-            assert_eq!(status[key], expected[key], "{key}: {status}");
+            assert_eq!(status[key], defaults[key], "{key}: {status}");
         }
         s.run("pause.stop", &json!({})).unwrap();
         assert_eq!(s.run("pause.status", &json!({})).unwrap().0, json!({"paused": false}), "a resumed program reports no settings");
