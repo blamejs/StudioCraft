@@ -1106,12 +1106,24 @@ fn connect(hub: &Hub, d: &Arc<Dest>) -> Result<Publisher, Missed> {
     c.stall_timeout = hub.timing.stall;
     let addrs = lookup(hub, d, c.endpoint.host(), c.endpoint.port())?;
     lock(&d.addrs).clone_from(&addrs);
-    d.fixed.store(c.endpoint.host().parse::<std::net::IpAddr>().is_ok(), Ordering::SeqCst);
+    d.fixed.store(ip_literal(c.endpoint.host(), c.endpoint.port()).is_some(), Ordering::SeqCst);
     // A stop that came as the lookup answered does not wait for a TCP connect.
     if d.stopping() || hub.control.is_ended() {
         return Err(Missed::Stopped);
     }
     Publisher::connect_to(&c, &addrs).map_err(Missed::Rtmp)
+}
+
+/// `host` and `port` as a socket address when `host` is an IP address: IPv4, IPv6, or IPv6 with
+/// a numeric scope (`fe80::1%3`), which keeps its scope. `None` for a name.
+fn ip_literal(host: &str, port: u16) -> Option<std::net::SocketAddr> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Some(std::net::SocketAddr::new(ip, port));
+    }
+    let (ip, scope) = host.split_once('%')?;
+    let ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+    let scope = scope.parse::<u32>().ok()?;
+    Some(std::net::SocketAddrV6::new(ip, port, 0, scope).into())
 }
 
 /// Looks `host` up on a thread of its own and waits for the answer until the lookup time runs
@@ -1120,8 +1132,8 @@ fn connect(hub: &Hub, d: &Arc<Dest>) -> Result<Publisher, Missed> {
 /// used as it is, with no lookup, so the lookup limits do not apply to it.
 fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Missed> {
     use std::sync::mpsc::{TryRecvError, sync_channel};
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    if let Some(addr) = ip_literal(host, port) {
+        return Ok(vec![addr]);
     }
     // Only this destination's thread adds lookups, so the count cannot pass the limit between the
     // check and the add.
