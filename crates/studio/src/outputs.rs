@@ -590,18 +590,25 @@ impl Outputs {
 
     /// Finished stops and failed outputs.
     pub(crate) fn poll(&mut self) -> Events {
-        self.poll_waiting(false)
+        self.poll_waiting(false, |_| false)
     }
 
     /// [`Outputs::poll`], once every stop thread and replay save has finished.
     #[cfg(test)]
     pub(crate) fn poll_finished(&mut self) -> Events {
-        self.poll_waiting(true)
+        self.poll_waiting(true, |_| true)
     }
 
-    /// [`Outputs::poll`]. With `wait`, it waits for each stop thread and replay save to finish
-    /// instead of leaving the ones still running for the next poll.
-    fn poll_waiting(&mut self, wait: bool) -> Events {
+    /// [`Outputs::poll`], once the replay save to `path` has finished.
+    #[cfg(test)]
+    pub(crate) fn poll_saved(&mut self, path: &Path) -> Events {
+        self.poll_waiting(false, |p| p == path)
+    }
+
+    /// [`Outputs::poll`]. With `wait`, it waits for each stop thread to finish instead of leaving
+    /// the ones still running for the next poll, and it does the same for each replay save whose
+    /// path `wait_for_save` accepts.
+    fn poll_waiting(&mut self, wait: bool, wait_for_save: impl Fn(&Path) -> bool) -> Events {
         let mut ev = Events::default();
         // The tick has written the timelines of the copies that ended in the last poll, so only
         // the last ones are kept.
@@ -664,7 +671,7 @@ impl Outputs {
             self.copy_failure = Some(e.clone());
             ev.notices.push(Notice::new("The stream's copy stopped; the stream goes on: {error}", vec![("error", e)], true));
         }
-        let (saved, writing): (Vec<_>, Vec<_>) = self.saving.drain(..).partition(|s| wait || s.handle.is_finished());
+        let (saved, writing): (Vec<_>, Vec<_>) = self.saving.drain(..).partition(|s| wait_for_save(&s.path) || s.handle.is_finished());
         self.saving = writing;
         for s in saved {
             ev.notices.push(save_notice(&s.path, s.handle.join()));
@@ -3040,13 +3047,13 @@ pub(crate) mod tests {
     #[test]
     fn replays_being_written_are_limited() {
         let mut o = Outputs::default();
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        let wait = Arc::new(Mutex::new(wait));
+        let mut gates = Vec::new();
         for n in 0..MAX_SAVES {
             assert!(o.check_save_room().is_ok(), "save {n}");
-            let wait = Arc::clone(&wait);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            gates.push(go);
             let handle = std::thread::spawn(move || {
-                let _ = wait.lock().map(|w| w.recv());
+                let _ = wait.recv();
                 Ok(())
             });
             o.saving.push(Saving { path: PathBuf::from(format!("{n}.mkv")), handle });
@@ -3054,13 +3061,13 @@ pub(crate) mod tests {
         let Err(StudioError::Output(m)) = o.check_save_room() else { panic!("a ninth replay was written at once") };
         assert_eq!(m, "8 replays are already being saved; try again when one is done");
         // One write finishes, and its place is free again once the studio has reported it.
-        go.send(()).unwrap();
-        while o.saving() == MAX_SAVES {
-            let _ = o.poll();
-            std::thread::yield_now();
-        }
+        gates[0].send(()).unwrap();
+        let notices = o.poll_saved(Path::new("0.mkv")).notices;
+        let texts: Vec<String> = notices.iter().map(Notice::text).collect();
+        assert_eq!(texts, ["Replay saved to 0.mkv"]);
+        assert_eq!(o.saving(), MAX_SAVES - 1);
         assert!(o.check_save_room().is_ok());
-        for _ in 1..MAX_SAVES {
+        for go in &gates[1..] {
             go.send(()).unwrap();
         }
         o.stop_all_blocking();
