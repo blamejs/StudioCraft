@@ -77,8 +77,13 @@ const SPIN: Duration = Duration::from_micros(1500);
 impl Pacer {
     /// A pacer whose first tick is the next period boundary after now.
     pub fn new(clock: MasterClock, rate: FrameRate) -> Self {
+        Self::starting_at(clock, rate, clock.now())
+    }
+
+    /// A pacer whose first tick is the next period boundary after `now`.
+    fn starting_at(clock: MasterClock, rate: FrameRate, now: Tick) -> Self {
         let rate = rate.sane();
-        let next = rate.frame_at(clock.now()).saturating_add(1);
+        let next = rate.frame_at(now).saturating_add(1);
         Self { clock, rate, next }
     }
 
@@ -94,7 +99,12 @@ impl Pacer {
     /// Advance to the next tick without waiting; when the clock is already past it, ticks that
     /// can no longer be met are skipped and counted.
     pub fn advance(&mut self) -> PaceTick {
-        let now_frame = self.rate.frame_at(self.clock.now());
+        self.advance_at(self.clock.now())
+    }
+
+    /// [`Pacer::advance`] with the clock reading `now`.
+    fn advance_at(&mut self, now: Tick) -> PaceTick {
+        let now_frame = self.rate.frame_at(now);
         let mut skipped = 0;
         if now_frame > self.next {
             skipped = u64::try_from(now_frame - self.next).unwrap_or(0);
@@ -136,29 +146,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pacer_starts_at_the_next_period_boundary() {
+        let rate = FrameRate::new(100, 1);
+        assert_eq!(Pacer::starting_at(MasterClock::new(), rate, Tick(0)).peek().index, 1);
+        assert_eq!(Pacer::starting_at(MasterClock::new(), rate, rate.tick_of(3)).peek().index, 4);
+        assert_eq!(Pacer::starting_at(MasterClock::new(), rate, Tick(rate.tick_of(3).0 + 1)).peek().index, 4);
+    }
+
+    #[test]
     fn pacer_ticks_at_the_rate() {
-        let clock = MasterClock::new();
-        let mut p = Pacer::new(clock, FrameRate::new(100, 1));
-        let start = Instant::now();
-        let first = p.wait();
-        let mut last = first;
-        for _ in 0..10 {
-            last = p.wait();
+        let rate = FrameRate::new(100, 1);
+        let mut p = Pacer::starting_at(MasterClock::new(), rate, Tick(0));
+        for index in 1..=10 {
+            let due = rate.tick_of(index);
+            // A wake-up on time, or late by less than one period, skips nothing.
+            let now = if index % 2 == 0 { Tick(due.0 + rate.frame_duration().0 - 1) } else { due };
+            assert_eq!(p.advance_at(now), PaceTick { index, pts: due, skipped: 0 });
         }
-        assert_eq!(last.index - first.index, 10 + i64::try_from(last.skipped).unwrap_or(0));
-        // 10 periods of 10 ms, allowing for a slow test machine.
-        let took = start.elapsed();
-        assert!(took >= Duration::from_millis(90), "{took:?}");
     }
 
     #[test]
     fn a_late_pacer_skips_and_counts() {
+        let rate = FrameRate::new(1000, 1);
+        let mut p = Pacer::starting_at(MasterClock::new(), rate, Tick(0));
+        // Woken 20 ms in, when tick 1 was due at 1 ms: ticks 1 to 19 are skipped.
+        let t = p.advance_at(rate.tick_of(20));
+        assert_eq!(t, PaceTick { index: 20, pts: rate.tick_of(20), skipped: 19 });
+        // A clock reading before the next tick skips nothing.
+        let next = p.advance_at(rate.tick_of(20));
+        assert_eq!(next, PaceTick { index: 21, pts: rate.tick_of(21), skipped: 0 });
+    }
+
+    #[test]
+    fn wait_returns_once_its_tick_is_due_and_counts_missed_ticks() {
         let clock = MasterClock::new();
         let mut p = Pacer::new(clock, FrameRate::new(1000, 1));
-        std::thread::sleep(Duration::from_millis(20));
-        let t = p.advance();
-        assert!(t.skipped >= 10, "{t:?}");
-        let next = p.advance();
-        assert_eq!(next.index, t.index + 1);
+        let mut prev = p.wait();
+        assert!(Instant::now() >= clock.instant_of(prev.pts), "{prev:?}");
+        for _ in 0..5 {
+            let t = p.wait();
+            assert!(Instant::now() >= clock.instant_of(t.pts), "{t:?}");
+            assert_eq!(t.index, prev.index + 1 + i64::try_from(t.skipped).unwrap_or(i64::MAX), "{prev:?} then {t:?}");
+            prev = t;
+        }
     }
 }
