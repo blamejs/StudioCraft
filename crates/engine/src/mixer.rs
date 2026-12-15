@@ -421,6 +421,11 @@ pub struct Mixer {
 impl Mixer {
     /// Start the mixer thread on `clock`.
     pub fn spawn(clock: MasterClock) -> std::io::Result<Mixer> {
+        Mixer::start(clock, |_| {})
+    }
+
+    /// Start the mixer thread on `clock`, after `setup` has changed the thread's state.
+    fn start(clock: MasterClock, setup: impl FnOnce(&mut MixState)) -> std::io::Result<Mixer> {
         let m = Mixer::detached();
         m.stop.store(false, Ordering::Relaxed);
         let mut state = MixState::new(Arc::clone(&m.master));
@@ -429,6 +434,7 @@ impl Mixer {
         state.retired_filters = Arc::clone(&m.retired_filters);
         state.taps_applied = Arc::clone(&m.taps_applied);
         state.loudness = Arc::clone(&m.loudness);
+        setup(&mut state);
         let queues = m.queues().map(Arc::clone);
         let settings = Arc::clone(&m.settings);
         let s = Arc::clone(&m.stop);
@@ -683,6 +689,12 @@ pub struct MixState {
     taps: Option<Arc<TapSet>>,
     retired_taps: Arc<RetiredTaps>,
     taps_applied: Arc<AtomicU64>,
+    /// For tests: a queue that gets the time of each block sent while an output is added and the
+    /// time [`MixState::tick`] started on it, before any output is sent the block, and how many
+    /// more blocks to send. Once the count reaches 0, no output is sent another block, so the
+    /// outputs and the queue hold the same blocks.
+    #[cfg(test)]
+    published: Option<(Arc<Fifo<(studiocraft_media::Tick, std::time::Instant)>>, usize)>,
 }
 
 impl MixState {
@@ -711,6 +723,8 @@ impl MixState {
             settings_read: 0,
             hold: 1.0,
             inputs_sent: 0,
+            #[cfg(test)]
+            published: None,
         };
         s.set_fade_ms(SCENE_FADE_MS);
         s
@@ -861,6 +875,16 @@ impl MixState {
 
     /// Mix one block stamped `pts`.
     pub fn tick(&mut self, pts: studiocraft_media::Tick) {
+        #[cfg(test)]
+        if let Some((log, left)) = &mut self.published
+            && !self.outputs.is_empty()
+        {
+            if *left == 0 {
+                return;
+            }
+            *left -= 1;
+            log.push((pts, std::time::Instant::now()));
+        }
         self.mix.iter_mut().for_each(|s| *s = 0.0);
         let monitoring = self.monitor_out.is_some();
         if monitoring {
@@ -2600,7 +2624,12 @@ mod tests {
     fn the_thread_runs_and_stops() {
         let clock = MasterClock::new();
         let rate = block_rate();
-        let mut mixer = Mixer::spawn(clock).unwrap();
+        // The mixer records the time it starts on each of three blocks, before it sends the block,
+        // and sends no more after them, so the check below does not depend on when this thread
+        // gets to read the blocks, and neither queue drops one.
+        let published = Arc::new(Fifo::new(3));
+        let log = Arc::clone(&published);
+        let mut mixer = Mixer::start(clock, move |s| s.published = Some((log, 3))).unwrap();
         let out = Arc::new(Fifo::new(64));
         mixer.send(MixerCmd::AddOutput { id: 7, queue: Arc::clone(&out) });
         // Each block is sent once its period is due, on a period boundary, after the block before
@@ -2613,7 +2642,10 @@ mod tests {
                     None => std::thread::yield_now(),
                 }
             };
-            assert!(std::time::Instant::now() >= clock.instant_of(b.pts), "{:?} came before it was due", b.pts);
+            // The record of a block is added before the block is sent.
+            let Some((pts, started)) = published.pop() else { panic!("{:?} was sent without a record", b.pts) };
+            assert_eq!(pts, b.pts, "the record does not match the block sent");
+            assert!(started >= clock.instant_of(b.pts), "{:?} came before it was due", b.pts);
             assert_eq!(rate.tick_of(rate.frame_at(b.pts)), b.pts, "{:?} is not on a period boundary", b.pts);
             if let Some(p) = prev {
                 assert!(b.pts > p, "{p:?} then {:?}", b.pts);
