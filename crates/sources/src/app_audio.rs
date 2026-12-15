@@ -13,12 +13,16 @@
 //!
 //! The application list comes from the shared [`Discovery`], which the source keeps running while
 //! it exists. The schema reads the newest list and never lists the applications itself or waits
-//! for them; a schema request, and each check of the list's stamp by an open form, keeps the
-//! discovery running for a minute, so a form opened before any source exists is filled too and
-//! stays current while it is open.
+//! for them; a schema request keeps the discovery running for a minute, so a form opened before
+//! any source exists is filled too. An open form reads the list's generation every frame, without
+//! a lock, and at most once a second that read keeps the discovery running for another minute, so
+//! the form stays current while it is open. The generation changes only when an application
+//! starts or quits, or its name or path changes, so a form does not read the schema again when an
+//! application only starts or stops playing. While the discovery does not run or is stuck, the form
+//! checks the list's stamp on another thread instead, which starts or replaces the discovery.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use craft_app_audio::{AppAudioError, AppCapture, AppKey, AppList, Backoff, CaptureState, Discovery, DiscoveryUse, SAMPLE_RATE, Target, now_ms};
@@ -532,28 +536,41 @@ impl SourceInstance for Instance {
 /// What one application plays.
 pub struct AppAudioSource {
     discovery: Discovery,
+    /// When an open form's next read of the generation extends the lease, on the lease's clock
+    /// ([`Discovery::now`]).
+    renew_at: AtomicU64,
 }
 
 impl AppAudioSource {
     /// The source, listing applications through `discovery`.
     pub fn new(discovery: Discovery) -> Self {
-        Self { discovery }
+        Self { discovery, renew_at: AtomicU64::new(0) }
     }
 
     /// The newest list for a settings form, without waiting. The request keeps the list current
     /// for [`SCHEMA_LEASE`], so a form opened before any source exists is filled too: the first
-    /// scan publishes a new list, the stamp changes, and the form reads the schema again.
+    /// scan publishes a new list, the form's generation changes, and the form reads the schema
+    /// again.
     fn list(&self) -> Arc<AppList> {
+        self.keep_current();
+        self.discovery.snapshot()
+    }
+
+    /// Keep the list current for [`SCHEMA_LEASE`], starting the discovery thread, and replace a
+    /// discovery thread stuck in a system call. Asks the system and takes the discovery's lock.
+    fn keep_current(&self) {
         if self.discovery.support().supported {
             self.discovery.lease(SCHEMA_LEASE);
             self.discovery.recover();
         }
-        self.discovery.snapshot()
     }
 }
 
-/// How long a schema request, or a check of the list's stamp, keeps the application list current.
+/// How long a schema request, a check of the list's stamp, or a renewal by an open form keeps the
+/// application list current.
 const SCHEMA_LEASE: Duration = Duration::from_secs(60);
+/// How often an open form's reads of the list's generation extend the lease.
+const RENEW: Duration = Duration::from_secs(1);
 
 impl Plugin for AppAudioSource {
     fn id(&self) -> &'static str {
@@ -569,14 +586,28 @@ impl Plugin for AppAudioSource {
         schema(&self.list(), Some(settings))
     }
     fn lists_stamp(&self) -> Option<u64> {
-        // An open form checks the stamp every few seconds; each check keeps the list current, so
-        // a form left open longer than one lease still sees applications start and quit, and a
-        // discovery thread stuck in a system call is replaced.
-        if self.discovery.support().supported {
-            self.discovery.lease(SCHEMA_LEASE);
-            self.discovery.recover();
+        self.keep_current();
+        Some(self.discovery.choices_generation())
+    }
+    /// The discovery's [`Discovery::choices_generation`], which changes when an application
+    /// starts or quits, so the form's list changes. An open form reads it every frame, and the
+    /// read takes no lock and allocates nothing. The first read after each [`RENEW`] extends the
+    /// lease by [`SCHEMA_LEASE`], so a form left open longer than one lease still sees
+    /// applications start and quit; once the form closes, nothing extends it, and the discovery
+    /// stops when it ends unless a source holds it. `None` while the discovery thread does not run
+    /// or is stuck in a system call: the form then reads [`Plugin::lists_stamp`] on another
+    /// thread, which starts or replaces the thread.
+    fn lists_generation(&self) -> Option<u64> {
+        if !self.discovery.running() || self.discovery.stalled() {
+            return None;
         }
-        Some(self.discovery.generation())
+        let now = self.discovery.now();
+        let due = self.renew_at.load(Ordering::Acquire);
+        let next = now.saturating_add(u64::try_from(RENEW.as_millis()).unwrap_or(u64::MAX));
+        if now >= due && self.renew_at.compare_exchange(due, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            self.discovery.extend_lease(SCHEMA_LEASE);
+        }
+        Some(self.discovery.choices_generation())
     }
 }
 
