@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_platform::PlatformError;
 use studiocraft_platform::display::{self, DisplayCapture as Display, DisplayInfo, SharedGrab};
-use studiocraft_platform::window::{self, WindowCapture as Window};
+use studiocraft_platform::window::{self, WindowCapture as Window, WindowInfo};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
 use crate::uint;
@@ -15,6 +15,40 @@ pub(crate) const REOPEN: Duration = Duration::from_secs(2);
 
 /// Whether the desktop's own picker chooses the display or window (Linux).
 const PICKER: bool = cfg!(target_os = "linux");
+
+#[cfg(test)]
+thread_local! {
+    /// The system a test lists in place of this one: whether its picker chooses the display or
+    /// window, its displays and its windows.
+    pub(crate) static SYSTEM: std::cell::RefCell<Option<(bool, Vec<DisplayInfo>, Vec<WindowInfo>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the system picker chooses the display or window.
+fn picker() -> bool {
+    #[cfg(test)]
+    if let Some(picker) = SYSTEM.with_borrow(|s| s.as_ref().map(|s| s.0)) {
+        return picker;
+    }
+    PICKER
+}
+
+/// The connected displays.
+pub(crate) fn displays() -> Vec<DisplayInfo> {
+    #[cfg(test)]
+    if let Some(list) = SYSTEM.with_borrow(|s| s.as_ref().map(|s| s.1.clone())) {
+        return list;
+    }
+    display::displays()
+}
+
+/// The open windows.
+pub(crate) fn windows() -> Vec<WindowInfo> {
+    #[cfg(test)]
+    if let Some(list) = SYSTEM.with_borrow(|s| s.as_ref().map(|s| s.2.clone())) {
+        return list;
+    }
+    window::windows()
+}
 
 const CHOOSE_IN_PICKER: &str = "Choose in the system picker";
 
@@ -194,13 +228,39 @@ impl Plugin for DisplayCapture {
         "Display capture"
     }
     fn schema(&self) -> SettingsSchema {
-        let mut options = vec![ChoiceOption::new("", if PICKER { CHOOSE_IN_PICKER } else { "Primary display" })];
         // Where the picker chooses the display, the listed displays are not offered.
-        if !PICKER {
-            options.extend(display::displays().iter().map(|d| ChoiceOption::new(d.id.clone(), display_label(d))));
-        }
-        SettingsSchema::new(vec![Field::new("display", "Display", FieldKind::Choice { options }, ""), rate_field()])
+        let list = (!picker()).then(displays);
+        display_schema(list.as_deref())
     }
+    /// Changes when a display is connected or disconnected. Where the picker chooses the
+    /// display, the list does not change.
+    fn lists_stamp(&self) -> Option<u64> {
+        listed_stamp(picker(), displays, displays_stamp)
+    }
+}
+
+/// `stamp` of the targets `list` gives, or `None` where the system `picker` chooses the target
+/// and the list is not read.
+fn listed_stamp<T>(picker: bool, list: impl FnOnce() -> Vec<T>, stamp: fn(&[T]) -> u64) -> Option<u64> {
+    (!picker).then(|| stamp(&list()))
+}
+
+/// The settings with `list` as the displays, or with the system picker's choice where `list` is
+/// `None`.
+fn display_schema(list: Option<&[DisplayInfo]>) -> SettingsSchema {
+    let mut options = vec![ChoiceOption::new("", if list.is_none() { CHOOSE_IN_PICKER } else { "Primary display" })];
+    options.extend(list.unwrap_or_default().iter().map(|d| ChoiceOption::new(d.id.clone(), display_label(d))));
+    SettingsSchema::new(vec![Field::new("display", "Display", FieldKind::Choice { options }, ""), rate_field()])
+}
+
+/// A value for a list of displays that changes when the list does.
+pub(crate) fn displays_stamp(list: &[DisplayInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for d in list {
+        (&d.id, &d.name, d.width, d.height).hash(&mut h);
+    }
+    h.finish()
 }
 
 impl Source for DisplayCapture {
@@ -222,13 +282,36 @@ impl Plugin for WindowCapture {
         "Window capture"
     }
     fn schema(&self) -> SettingsSchema {
-        let mut options: Vec<ChoiceOption> = Vec::new();
-        if PICKER {
-            options.push(ChoiceOption::new("", CHOOSE_IN_PICKER));
-        }
-        options.extend(window::windows().into_iter().map(|w| ChoiceOption::new(w.key(), w.label())));
-        SettingsSchema::new(vec![Field::new("window", "Window", FieldKind::Choice { options }, ""), rate_field()])
+        window_schema(windows())
     }
+    /// Changes when a window opens, closes or changes its title. Where the picker chooses the
+    /// window, the list does not change.
+    fn lists_stamp(&self) -> Option<u64> {
+        listed_stamp(picker(), windows, windows_stamp)
+    }
+}
+
+/// The settings with `list` as the windows.
+fn window_schema(list: Vec<WindowInfo>) -> SettingsSchema {
+    let mut options: Vec<ChoiceOption> = Vec::new();
+    if picker() {
+        options.push(ChoiceOption::new("", CHOOSE_IN_PICKER));
+    }
+    options.extend(list.into_iter().map(|w| ChoiceOption::new(w.key(), w.label())));
+    SettingsSchema::new(vec![Field::new("window", "Window", FieldKind::Choice { options }, ""), rate_field()])
+}
+
+/// A value for a list of windows that changes when a window the Window list [`window_schema`]
+/// gives for it opens, closes or changes its title. The system lists windows front to back, so
+/// the value does not depend on their order, and bringing another window to the front does not
+/// read the lists again.
+pub(crate) fn windows_stamp(list: &[WindowInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut windows: Vec<(&str, &str)> = list.iter().map(|w| (w.app.as_str(), w.title.as_str())).collect();
+    windows.sort_unstable();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    windows.hash(&mut h);
+    h.finish()
 }
 
 impl Source for WindowCapture {
@@ -413,5 +496,98 @@ mod tests {
         let s = Settings::new().with("window", "no-such-app.exe\u{1f}No such window 8d1f");
         let mut i = WindowCapture.create(&s, &io).unwrap();
         assert!(i.produce(&io).is_err());
+    }
+
+    fn screen(id: &str, width: u32) -> DisplayInfo {
+        DisplayInfo { id: id.into(), name: format!("Screen {id}"), width, height: 1080, primary: false }
+    }
+
+    fn win(app: &str, title: &str) -> WindowInfo {
+        WindowInfo { app: app.into(), title: title.into() }
+    }
+
+    /// The values the first field of `schema` offers.
+    fn offered(schema: &SettingsSchema) -> Vec<String> {
+        let FieldKind::Choice { options } = &schema.fields[0].kind else { panic!("the target is a choice") };
+        options.iter().map(|o| o.value.as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    /// Lists `displays` and `windows` in place of the system's, on a system whose picker chooses
+    /// the display or window when `picker` is set.
+    fn system(picker: bool, displays: &[DisplayInfo], windows: &[WindowInfo]) {
+        SYSTEM.set(Some((picker, displays.to_vec(), windows.to_vec())));
+    }
+
+    #[test]
+    fn the_capture_sources_are_watched_where_they_list_their_targets() {
+        let (screens, windows) = ([screen("1", 1920), screen("2", 1280)], [win("editor", "notes.txt")]);
+        system(false, &screens, &windows);
+        let listed = [Some(displays_stamp(&screens)), Some(windows_stamp(&windows))];
+        assert_eq!([DisplayCapture.lists_stamp(), WindowCapture.lists_stamp()], listed, "displays and windows");
+        system(true, &screens, &windows);
+        assert_eq!([DisplayCapture.lists_stamp(), WindowCapture.lists_stamp()], [None, None], "the picker chooses");
+        assert_eq!(offered(&DisplayCapture.schema()), [""], "the picker's choice only");
+        let unread = || -> Vec<WindowInfo> { panic!("the picker's windows are not listed") };
+        assert_eq!(listed_stamp(true, unread, windows_stamp), None);
+    }
+
+    #[test]
+    fn a_display_connected_or_disconnected_while_the_window_is_open_changes_the_list() {
+        let mut list = vec![screen("1", 1920)];
+        system(false, &list, &[]);
+        let seen = DisplayCapture.lists_stamp();
+        list.push(screen("2", 1920));
+        system(false, &list, &[]);
+        assert_ne!(DisplayCapture.lists_stamp(), seen, "connected: the Properties window reads the lists again");
+        assert_eq!(offered(&DisplayCapture.schema()), ["", "1", "2"]);
+        let connected = DisplayCapture.lists_stamp();
+        list.retain(|d| d.id != "1");
+        system(false, &list, &[]);
+        assert_ne!(DisplayCapture.lists_stamp(), connected, "disconnected: the Properties window reads the lists again");
+        assert_eq!(offered(&DisplayCapture.schema()), ["", "2"]);
+    }
+
+    #[test]
+    fn the_same_displays_listed_again_do_not_read_the_lists_again() {
+        system(false, &[screen("1", 1920), screen("2", 1920)], &[]);
+        let seen = DisplayCapture.lists_stamp();
+        system(false, &[screen("1", 1920), screen("2", 1920)], &[]);
+        assert_eq!(DisplayCapture.lists_stamp(), seen);
+        system(false, &[screen("1", 2560), screen("2", 1920)], &[]);
+        assert_ne!(DisplayCapture.lists_stamp(), seen, "a size the list shows changed");
+    }
+
+    #[test]
+    fn a_window_opened_or_closed_while_the_window_is_open_changes_the_list() {
+        let mut list = vec![win("editor", "notes.txt")];
+        system(false, &[], &list);
+        let seen = WindowCapture.lists_stamp();
+        list.push(win("browser", "News"));
+        system(false, &[], &list);
+        assert_ne!(WindowCapture.lists_stamp(), seen, "opened: the Properties window reads the lists again");
+        assert_eq!(offered(&WindowCapture.schema()), [win("editor", "notes.txt").key(), win("browser", "News").key()]);
+        let opened = WindowCapture.lists_stamp();
+        list.retain(|w| w.app != "editor");
+        system(false, &[], &list);
+        assert_ne!(WindowCapture.lists_stamp(), opened, "closed: the Properties window reads the lists again");
+        assert_eq!(offered(&WindowCapture.schema()), [win("browser", "News").key()]);
+    }
+
+    #[test]
+    fn the_same_windows_listed_again_do_not_read_the_lists_again() {
+        let seen = windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]);
+        assert_eq!(windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]), seen);
+        assert_ne!(windows_stamp(&[win("editor", "draft.txt"), win("browser", "News")]), seen, "a title the list shows changed");
+    }
+
+    #[test]
+    fn another_window_brought_to_the_front_does_not_read_the_lists_again() {
+        system(false, &[], &[win("editor", "notes.txt"), win("browser", "News")]);
+        let seen = WindowCapture.lists_stamp();
+        system(false, &[], &[win("browser", "News"), win("editor", "notes.txt")]);
+        assert_eq!(WindowCapture.lists_stamp(), seen);
+        let seen = windows_stamp(&[win("editor", "notes.txt"), win("browser", "News")]);
+        let twice = [win("editor", "notes.txt"), win("browser", "News"), win("browser", "News")];
+        assert_ne!(windows_stamp(&twice), seen, "a second window with the same title opened");
     }
 }
