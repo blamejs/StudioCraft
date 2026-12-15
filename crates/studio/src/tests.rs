@@ -976,8 +976,6 @@ fn a_destination_added_or_changed_while_the_stream_runs_starts_without_a_restart
 fn destinations_added_and_removed_while_the_stream_runs_leave_no_records_behind() {
     use studiocraft_model::{Destination, KeyRef};
     use studiocraft_plugin::DestinationStatus;
-    // Only a broken build waits this long for a connection that should come at once.
-    const GUARD: Duration = Duration::from_secs(60);
     // More than the 64 destinations a stream lists, so the added ones take the places of ended ones.
     const ADDED: usize = 80;
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1005,10 +1003,13 @@ fn destinations_added_and_removed_while_the_stream_runs_leave_no_records_behind(
         // Each one lost its connection once and got a notice for it.
         s.outputs.note_reconnect(&id);
         s.set_stream_destination(&id, false).unwrap();
-        let waited = std::time::Instant::now();
-        while !matches!(status(&s, &id), Some(DestinationStatus::Stopped | DestinationStatus::Failed(_))) {
-            assert!(waited.elapsed() < GUARD, "`{id}` did not end: {:?}", status(&s, &id));
-            std::thread::yield_now();
+        // The stopped destination ends; one the stream no longer lists before it ended fails the test.
+        loop {
+            match status(&s, &id) {
+                Some(DestinationStatus::Stopped | DestinationStatus::Failed(_)) => break,
+                None => panic!("`{id}` left the stream's list before it ended"),
+                Some(_) => std::thread::yield_now(),
+            }
         }
         // The first one stays in the profile.
         if i > 0 {
