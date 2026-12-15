@@ -22,10 +22,22 @@ pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
 /// answers, which arrive once the frame thread has read the pictures back, and drops them. Only
 /// then does it ask again, so a caller that tries again after a timeout gets a picture drawn
 /// after its new request instead of [`StudioError::CaptureBusy`]. Answers that have not arrived
-/// when `timeout` ends stay in `given_up`.
+/// when `timeout` ends stay in `given_up`. When a positive `timeout` has run out by the time those
+/// answers are dropped, the call returns [`StudioError::CaptureTimeout`] without asking again.
 pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
-    let deadline = Instant::now().checked_add(timeout);
+    ask_by(shared, given_up, view, timeout, Instant::now().checked_add(timeout))
+}
+
+/// [`ask`] with its end given as `deadline` (`None` for no end); `timeout` is the wait reported in
+/// [`StudioError::CaptureTimeout`].
+pub(crate) fn ask_by(
+    shared: &RenderShared,
+    given_up: &Mutex<Vec<Answer>>,
+    view: View,
+    timeout: Duration,
+    deadline: Option<Instant>,
+) -> Result<Capture, StudioError> {
     let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
     // The lock is not held while waiting, so another caller is not kept waiting for this one.
     let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
@@ -36,6 +48,12 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: Vi
         }
         // Answered, or dropped unanswered because the frame thread stopped after taking it.
         earlier.remove(0);
+    }
+    // An answer that was already waiting is taken even when no time is left, so check again: a
+    // request made now could not be waited for and would only hold a place in the queue. A zero
+    // `timeout` still asks, so that a later call can collect the answer.
+    if !timeout.is_zero() && left().is_zero() {
+        return Err(StudioError::CaptureTimeout(timeout));
     }
     let (reply, answer) = sync_channel(1);
     if shared.captures.push(CaptureRequest { view, reply }).is_err() {

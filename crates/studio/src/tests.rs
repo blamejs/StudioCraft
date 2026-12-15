@@ -1265,6 +1265,20 @@ fn a_request_given_up_and_dropped_unanswered_frees_its_place() {
 }
 
 #[test]
+fn a_capture_whose_time_ran_out_while_taking_an_earlier_answer_does_not_ask_again() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    shared.captures.pop().unwrap().reply.send(Ok(still(1))).unwrap();
+    // The answer is already waiting, but the call's end has passed before it looks.
+    let timeout = Duration::from_secs(1);
+    let got = capture::ask_by(&shared, &given_up, View::Program, timeout, Some(Instant::now()));
+    assert_eq!(got, Err(StudioError::CaptureTimeout(timeout)));
+    assert!(shared.captures.is_empty(), "no request is left that nobody waits for");
+    assert!(given_up.lock().unwrap().is_empty(), "the earlier answer is dropped and no new one is waited for");
+}
+
+#[test]
 fn png_scales_down_keeping_the_aspect() {
     let shot = Capture { width: 1920, height: 1080, rgba: vec![200; 1920 * 1080 * 4] };
     let bytes = capture::png(&shot, 960).unwrap();
