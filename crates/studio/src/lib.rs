@@ -1490,13 +1490,18 @@ impl Studio {
     /// Whether a picture of `view` would show the scene as it now stands: for the program, no
     /// transition is running, and every visible item of the scene `view` shows whose source draws
     /// has published its first content or has failed, and has no enabled video filter still
-    /// reading a file. The preview outside studio mode is always settled.
+    /// reading a file. While the pause screen is drawn, the program is settled once each of the
+    /// pause screen's layers has published its first content or has failed. The preview outside
+    /// studio mode is always settled.
     pub fn view_settled(&self, view: View) -> bool {
         let c = self.engine.collection();
         let scene = match view {
             View::Program => {
                 if self.transition.is_some() {
                     return false;
+                }
+                if let (Some(_), Some(layers)) = (&self.pause, &self.pause_layers) {
+                    return layers.settled();
                 }
                 c.program_scene
             }

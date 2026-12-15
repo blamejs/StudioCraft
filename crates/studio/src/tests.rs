@@ -396,6 +396,35 @@ mod scene_thumbnails {
         s.tick();
         assert!(s.view_settled(View::Program), "the tick took the picture");
     }
+
+    /// The pause screen is drawn in place of the program scene, so a filter of the scene under it
+    /// that still reads its file does not hold a picture of the program.
+    #[test]
+    fn a_paused_program_does_not_wait_for_a_filter_under_the_pause_screen() {
+        let (mut s, _, _, busy) = later_studio();
+        s.run("transition.set", &json!({"kind": "cut"})).unwrap();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        s.tick();
+        let (tx, shown) = std::sync::mpsc::sync_channel(1);
+        assert!(s.notify_source_shown(card, tx), "the card runs");
+        shown.recv().unwrap();
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+
+        s.run("pause.start", &json!({"countdown_s": 0})).unwrap();
+        s.tick();
+        let (tx, shown) = std::sync::mpsc::sync_channel(1);
+        assert!(s.pause_layers.as_ref().is_some_and(|l| l.notify_background_shown(tx)), "the pause screen runs");
+        shown.recv().unwrap();
+        assert!(s.view_settled(View::Program), "the pause screen is drawn, not the scene under it");
+
+        s.run("pause.stop", &json!({})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the scene is drawn again and its filter still reads");
+    }
 }
 
 #[test]
