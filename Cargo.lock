@@ -6560,6 +6560,7 @@ dependencies = [
  "image",
  "log",
  "serde_json",
+ "socket2",
  "studiocraft-engine",
  "studiocraft-model",
  "studiocraft-render",

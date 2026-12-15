@@ -733,7 +733,7 @@ impl Studio {
         Ok(())
     }
 
-    /// Housekeeping once per interface frame: finished transitions, pictures the video filters
+    /// Housekeeping once per interface frame: finished transitions, files the video filters
     /// finished reading, output status, new canvas textures, errors from the compositor.
     pub fn tick(&mut self) {
         self.watch_gpu();
@@ -744,7 +744,7 @@ impl Studio {
             self.sync_mixer();
         }
         if self.wiring.poll_video_filters(self.engine.collection(), &mut self.notices) {
-            // A video filter finished reading a picture.
+            // A video filter finished reading a file.
             self.publish();
         }
         self.place_fit_later();
@@ -1292,7 +1292,7 @@ impl Studio {
         self.wiring.filter_latency(source)
     }
 
-    /// Whether the program is paused, since when, and the countdown.
+    /// Whether the program is paused, since when, the countdown, and the settings the running pause uses.
     pub fn pause_json(&self) -> Value {
         let layers = self.pause_layers.as_ref();
         let (media_error, text_error) = (layers.and_then(pause::Layers::media_error), layers.and_then(pause::Layers::text_error));
@@ -1500,13 +1500,18 @@ impl Studio {
     /// Whether a picture of `view` would show the scene as it now stands: for the program, no
     /// transition is running, and every visible item of the scene `view` shows whose source draws
     /// has published its first content or has failed, and has no enabled video filter still
-    /// reading a picture. The preview outside studio mode is always settled.
+    /// reading a file. While the pause screen is drawn, the program is settled once each of the
+    /// pause screen's layers has published its first content or has failed. The preview outside
+    /// studio mode is always settled.
     pub fn view_settled(&self, view: View) -> bool {
         let c = self.engine.collection();
         let scene = match view {
             View::Program => {
                 if self.transition.is_some() {
                     return false;
+                }
+                if let (Some(_), Some(layers)) = (&self.pause, &self.pause_layers) {
+                    return layers.settled();
                 }
                 c.program_scene
             }
