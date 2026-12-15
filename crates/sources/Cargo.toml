@@ -36,7 +36,7 @@ image.workspace = true
 jpeg-encoder.workspace = true
 studiocraft-render.workspace = true
 criterion = { workspace = true }
-stats_alloc = { workspace = true }
+alloc_count = { workspace = true }
 
 [[bench]]
 name = "audio_feed"

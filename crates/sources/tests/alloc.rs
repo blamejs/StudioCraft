@@ -1,17 +1,18 @@
 //! An audio feed neither allocates nor frees memory per packet once its block pool has warmed up.
-//! This file holds one test, so no other test in the same process allocates while it counts.
+//! The counter counts only this test's thread, so the test harness's own allocations on its main
+//! thread are not counted.
 
 use std::alloc::System;
 use std::sync::Arc;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use alloc_count::{AllocCounter, AllocSnapshot};
 use studiocraft_media::audio::SAMPLE_RATE;
 use studiocraft_media::clock::MasterClock;
 use studiocraft_plugin::AudioOut;
 use studiocraft_sources::AudioFeed;
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 #[test]
 fn a_warm_feed_pushes_packets_without_allocating() {
@@ -30,16 +31,16 @@ fn a_warm_feed_pushes_packets_without_allocating() {
         feed.push(&packet);
         drain(&audio);
     }
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     let mut blocks = 0;
     // Ten seconds of 10 ms packets.
     for _ in 0..1000 {
         feed.push(&packet);
         blocks += drain(&audio);
     }
-    let stats = region.change();
+    let stats = snapshot.elapsed();
     assert!(blocks > 400, "the packets made blocks ({blocks})");
-    assert_eq!(stats.allocations, 0, "{stats:?}");
-    assert_eq!(stats.deallocations, 0, "{stats:?}");
-    assert_eq!(stats.reallocations, 0, "{stats:?}");
+    assert_eq!(stats.alloc_calls, 0, "{stats:?}");
+    assert_eq!(stats.dealloc_calls, 0, "{stats:?}");
+    assert_eq!(stats.realloc_calls, 0, "{stats:?}");
 }
