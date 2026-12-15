@@ -653,6 +653,9 @@ fn a_source_captures_its_application_into_the_mixer() {
     let fake = FakeBackend::new();
     fake.set_apps(vec![app("player.exe", 40, true)]);
     fake.set_behavior(40, Behavior::Deliver { frames: 480, value: 0.25 });
+    // Three packets fill one block. The capture waits after them, so the queue cannot fill and
+    // drop the silent blocks that start it, however late this thread reads it.
+    fake.pause_packets_after(3);
     let discovery = Discovery::new(Arc::new(fake.clone()));
     let usage = discovery.acquire();
     discovery.wait_newer(0, Duration::from_secs(10));
@@ -680,6 +683,7 @@ fn a_source_captures_its_application_into_the_mixer() {
         std::thread::yield_now();
     }
     assert_eq!(firsts, [0.0, 0.0, 0.25]);
+    fake.resume_packets();
     instance.produce(&io).unwrap();
     assert_eq!(discovery.capture_count(), 1);
     // Another choice while blocks of the old one wait in the queue: 5 more 480-frame packets fill
