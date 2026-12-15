@@ -205,6 +205,11 @@ impl AudioOut {
         self.held.store(on, Ordering::Release);
     }
 
+    /// Whether the queue is held ([`AudioOut::hold`]).
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
     /// Throw away every queued block, held or not (source side).
     pub fn clear(&self) {
         while self.queue.pop().is_some() {}
@@ -259,7 +264,9 @@ mod tests {
     fn a_held_audio_queue_gives_the_mixer_nothing() {
         let a = AudioOut::default();
         a.push(a.block());
+        assert!(!a.is_held());
         a.hold(true);
+        assert!(a.is_held());
         a.push(a.block());
         assert_eq!(a.queued(), 0);
         assert!(a.pop().is_none(), "the mixer reads nothing while the queue is held");

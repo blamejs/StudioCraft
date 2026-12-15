@@ -790,6 +790,9 @@ fn a_source_captures_its_application_into_the_mixer() {
     let fake = FakeBackend::new();
     fake.set_apps(vec![app("player.exe", 40, true)]);
     fake.set_behavior(40, Behavior::Deliver { frames: 480, value: 0.25 });
+    // Three packets fill one block. The capture waits after them, so the queue cannot fill and
+    // drop the silent blocks that start it, however late this thread reads it.
+    fake.pause_packets_after(3);
     let discovery = Discovery::new(Arc::new(fake.clone()));
     let usage = discovery.acquire();
     discovery.wait_newer(0, Duration::from_secs(10));
@@ -806,15 +809,23 @@ fn a_source_captures_its_application_into_the_mixer() {
         std::thread::yield_now();
     }
     assert_eq!(fake.opened(), [Target { pid: 40 }]);
-    // 480 frames do not fill a 1024-frame block; wait for later packets.
-    let block = loop {
+    // 480 frames do not fill a 1024-frame block; wait for later packets. The feed keeps in step
+    // with the mixer, so two silent blocks start the queue at the depth it keeps.
+    let mut firsts = Vec::new();
+    while firsts.last() != Some(&0.25) {
         if let Some(b) = audio.pop() {
-            break b;
+            firsts.push(b.samples[0]);
         }
         assert!(Instant::now() < deadline, "a block reached the mixer");
         std::thread::yield_now();
-    };
-    assert_eq!(block.samples[0], 0.25);
+    }
+    // This test runs on the wall clock. A capture thread that sends nothing for more than a second
+    // starts the queue at that depth again, adding or taking silent blocks, so only silence may
+    // come first here. `application_audio_starts_two_silent_blocks_ahead_of_its_first_block` checks
+    // the exact count with explicit times.
+    let (block, silent) = firsts.split_last().unwrap();
+    assert!(*block == 0.25 && !silent.is_empty() && silent.iter().all(|&s| s == 0.0), "{firsts:?}");
+    fake.resume_packets();
     instance.produce(&io).unwrap();
     assert_eq!(discovery.capture_count(), 1);
     // Another choice while blocks of the old one wait in the queue: 5 more 480-frame packets fill
