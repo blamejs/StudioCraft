@@ -1814,6 +1814,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-platform-verifier",
+ "socket2",
  "stats_alloc",
 ]
 
@@ -6688,6 +6689,7 @@ dependencies = [
  "craft-media",
  "craft-speech",
  "criterion",
+ "crossbeam-queue",
  "image",
  "jpeg-encoder",
  "libc",

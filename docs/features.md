@@ -211,7 +211,7 @@ noise gate, compressor, limiter and a three-band equalizer.
 | Chroma key | Makes the pixels near a key color transparent by their chroma distance from it, with key color spill reduction. |
 | Color key | Makes the pixels near a key color transparent by their RGB distance from it, with Similarity and Smoothness, and adjusts the rest by gamma, contrast, brightness and opacity. |
 | Crop and pad | Takes pixels off each edge of a source (a positive value), adds transparent pixels (a negative value), or shows one area of it. The source takes the new size in every scene. |
-| Image mask | Uses a picture file as an alpha mask (from its brightness or its alpha) or blends it with the source (multiply, add or subtract). The picture is stretched over the source or centered at its own size, and the filter then applies a color and an opacity. |
+| Image mask | Uses a picture file as an alpha mask (from its brightness or its alpha) or blends it with the source (multiply, add or subtract). The picture is stretched over the source or centered at its own size, and the filter then applies a color and an opacity. The picture is read on a thread of its own, so the window keeps responding while a large file is read. Until a new file is read, the filter keeps drawing the picture it has; of the files chosen while one is read, only the last is read next. A file that cannot be read is reported, the filter keeps its picture, and the file is tried again the next time the studio applies the filters' settings, which it does each time it sends the compositor a new plan: when the scene collection changes or another one is opened, when Safe Mode ends, when another filter finishes reading a picture, when a transition ends, when the program is paused, its pause settings change or it resumes, when the pause screen's text or picture changes size, when the scenes or rate asked for with `scene.thumbnails` change, and when the video starts again after a change to the video settings or the graphics device. A read that stops on an internal error is reported the same way, and a later file is still read. |
 | Scroll | Moves a source's picture at a horizontal and a vertical speed in pixels per second. The picture repeats (Loop) or moves out once, in an area whose width and height can be limited. |
 | Sharpen | Makes edges crisper by a Sharpness from 0 to 1. |
 | Gain, noise gate, compressor, limiter and equalizer | Change the level and tone of a source's audio. The noise gate, compressor and limiter report how far they turn the audio down through [`filter.meter`](control-protocol.md#filtermeter). The limiter delays the audio by 248 samples (5.2 ms) at 48 kHz; the other four do not delay it. |
@@ -220,7 +220,9 @@ A change to an audio filter's settings replaces that filter alone. For one block
 21.3 ms at 48 kHz) the old and the new settings both process the audio, and the output crossfades
 from the old settings to the new ones. The source's other audio filters keep running, so the
 audio they still hold (a limiter's look-ahead, for example) plays on. When a running audio filter
-refuses new settings, it keeps its last settings and the error is shown.
+refuses new settings, it keeps its last settings and the error is shown. Switching the program
+scene does not start audio filters again either: a source that the new scene adds or removes
+fades in or out with its filters still running, so a compressor or limiter keeps its state.
 
 [MECHANICS.md](../MECHANICS.md#video) lists each filter's default values and limits.
 
