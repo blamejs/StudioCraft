@@ -383,6 +383,13 @@ pub struct Native {
     finished: Option<OutputStatus>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The name of a thread [`Native::start_counted`] on this thread does not start in a test, as
+    /// when the system has no thread to give.
+    pub(crate) static NO_THREAD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether the threads of a [`Native`] are still running; see [`Native::workers`].
 pub(crate) struct Workers(Weak<()>);
 
@@ -433,6 +440,19 @@ impl Native {
         packets: PacketQueue,
         disk_wait: Duration,
     ) -> Result<Native, PluginError> {
+        Self::start_counted(job, open, packets, disk_wait, &mut None)
+    }
+
+    /// [`Native::start_with`]. When a thread cannot start after another has, `left` gets the
+    /// [`Workers`] of the threads that started: they are told to end, and each holds its encoder
+    /// until it returns.
+    pub(crate) fn start_counted(
+        job: &OutputJob,
+        open: impl FnOnce(Vec<TrackSpec>) -> Result<Box<dyn Sink>, PluginError>,
+        packets: PacketQueue,
+        disk_wait: Duration,
+        left: &mut Option<Workers>,
+    ) -> Result<Native, PluginError> {
         let v = job.video;
         if job.sample_rate != SAMPLE_RATE {
             return Err(PluginError::Failed(format!("the built-in encoders take audio at {SAMPLE_RATE} Hz, not {} Hz", job.sample_rate)));
@@ -455,6 +475,10 @@ impl Native {
         // Each thread holds a strong reference until it returns; Native keeps only a weak one.
         let alive = Arc::new(());
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            #[cfg(test)]
+            if NO_THREAD.with(std::cell::Cell::get) == Some(name) {
+                return Err(PluginError::Failed(format!("no thread for the {name}")));
+            }
             let held = Arc::clone(&alive);
             std::thread::Builder::new()
                 .name(name.into())
@@ -482,6 +506,7 @@ impl Native {
             Err(e) => {
                 shared.abandon.store(true, Ordering::SeqCst);
                 shared.stop.store(true, Ordering::SeqCst);
+                *left = Some(Workers(Arc::downgrade(&alive)));
                 return Err(e);
             }
         }
@@ -549,26 +574,43 @@ impl Native {
 
     /// End the inputs and wait until `deadline` for the file to be finished. A file that is not
     /// finished by then is left as it is, and its file thread gets until `grace` to leave it.
-    /// Encoders that stop together share one deadline and one grace.
     pub(crate) fn end_by(&mut self, deadline: Instant, grace: Instant) -> Result<(), PluginError> {
-        if let Some(s) = &self.finished {
-            return match s {
-                OutputStatus::Failed(e) => Err(PluginError::Failed(e.clone())),
-                _ => Ok(()),
-            };
+        let mut one = [self];
+        end_together(&mut one, deadline, grace, &SystemEnd).pop().unwrap_or(Ok(()))
+    }
+
+    /// End the inputs and wait until `deadline`, read from `clock`, for the file to be finished.
+    /// When it is not, the threads are told to leave the file as it is, and this says `false`.
+    fn finish_by(&mut self, deadline: Instant, clock: &dyn EndClock) -> bool {
+        if self.finished.is_some() {
+            return true;
         }
         self.ask_end();
         let running = |threads: &[JoinHandle<()>]| threads.iter().any(|t| !t.is_finished());
-        while running(&self.threads) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
+        while running(&self.threads) && clock.now() < deadline {
+            clock.pause();
         }
         let in_time = !running(&self.threads);
         if !in_time {
             // The file thread leaves the file as it is once it sees this; an encoder busy with a
             // frame ends when the frame is done.
             self.shared.abandon.store(true, Ordering::SeqCst);
-            while self.threads.last().is_some_and(|t| !t.is_finished()) && Instant::now() < grace {
-                std::thread::sleep(Duration::from_millis(20));
+        }
+        in_time
+    }
+
+    /// After [`Native::finish_by`] said `in_time`: when the file was not finished in time, waits
+    /// until `grace`, read from `clock`, for the file thread to leave it. Then gives how it ended.
+    fn settle(&mut self, in_time: bool, grace: Instant, clock: &dyn EndClock) -> Result<(), PluginError> {
+        if let Some(s) = &self.finished {
+            return match s {
+                OutputStatus::Failed(e) => Err(PluginError::Failed(e.clone())),
+                _ => Ok(()),
+            };
+        }
+        if !in_time {
+            while self.threads.last().is_some_and(|t| !t.is_finished()) && clock.now() < grace {
+                clock.pause();
             }
         }
         for t in std::mem::take(&mut self.threads) {
@@ -590,6 +632,36 @@ impl Native {
         });
         result
     }
+}
+
+/// The time an end of encoders reads, and the pause between its looks at their threads.
+pub(crate) trait EndClock {
+    fn now(&self) -> Instant;
+    fn pause(&self);
+}
+
+/// The system's clock, with a pause of 20 ms.
+pub(crate) struct SystemEnd;
+
+impl EndClock for SystemEnd {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn pause(&self) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ends `natives` together, reading the time from `clock`: each one's inputs end, all of them get
+/// until `deadline` to finish their files, every one that has not is then told to leave its file as
+/// it is, and they all get until `grace` for that. Gives each one's result, in order. One whose
+/// wait runs to `deadline` does not take the others' time after it.
+pub(crate) fn end_together(natives: &mut [&mut Native], deadline: Instant, grace: Instant, clock: &dyn EndClock) -> Vec<Result<(), PluginError>> {
+    for n in natives.iter() {
+        n.ask_end();
+    }
+    let in_time: Vec<bool> = natives.iter_mut().map(|n| n.finish_by(deadline, clock)).collect();
+    natives.iter_mut().zip(in_time).map(|(n, in_time)| n.settle(in_time, grace, clock)).collect()
 }
 
 impl Drop for Native {

@@ -101,7 +101,9 @@ use studiocraft_plugin::{
 };
 
 use crate::encoders::HARDWARE;
-use crate::native::{DISK_WAIT, END_GRACE, FailureWatch, Item, Native, PacketQueue, QUEUE_BYTES, QUEUE_SPAN_NS, Sink, Track, Workers};
+use crate::native::{
+    DISK_WAIT, END_GRACE, FailureWatch, Item, Native, PacketQueue, QUEUE_BYTES, QUEUE_SPAN_NS, Sink, SystemEnd, Track, Workers, end_together,
+};
 use crate::writer::FINISH_TIMEOUT;
 use copy::StreamCopy;
 use split::{Input, Split};
@@ -1743,7 +1745,7 @@ fn run(hub: &Arc<Hub>, d: &Arc<Dest>) {
         // given from here on closes this connection. A start gives the encoder before it sets
         // `renew`, so the encoder read here is the one this connection's headers come from.
         d.renew.store(false, Ordering::SeqCst);
-        let setup = d.setup();
+        let mut setup = d.setup();
         let feed = d.feed();
         let connected = connect(hub, d, &setup);
         // Started again while it waited or connected: this try's answer is that of a first try, and
@@ -1751,6 +1753,12 @@ fn run(hub: &Arc<Hub>, d: &Arc<Dest>) {
         if d.restarted.swap(false, Ordering::SeqCst) {
             (after_loss, refusals, failures) = (false, 0, 0);
             d.uncheck();
+            // A start that kept the server and key let this try go on, so a check of its failure
+            // uses the service that start gave.
+            let now = d.setup();
+            if now.server == setup.server && now.key == setup.key {
+                setup = now;
+            }
         }
         // The encoder this try sends from ended while it connected: a refusal or a lost connection
         // is not why it cannot send. It fails for the encoder, unless it was started again with
@@ -2068,6 +2076,9 @@ pub struct Streaming {
     /// The job the stream was started with, for the encoders destinations start while it runs.
     job: OutputJob,
     stopped: bool,
+    /// Told right before [`Streaming::finish_ending`] waits for each ending thread.
+    #[cfg(test)]
+    waiting: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 /// The job of the encoder `own` names, beside the stream's `job`: the same frames, size, rate,
@@ -2145,13 +2156,15 @@ fn is_main_encoder(job: &OutputJob, own: &OwnEncoder) -> bool {
 /// Open the encoders of `job` and the fan-out that shares what they make with the destinations,
 /// as the encoder `own` names (`None` for the stream's encoder). With `copy`, a subscriber for
 /// the copy is made before the encoders start, so it gets the first keyframe. The stream's
-/// encoder is given `taps`, the caption feeds it copies each phrase into.
+/// encoder is given `taps`, the caption feeds it copies each phrase into. When some of its threads
+/// started before one could not, `left` gets them, as [`Native::start_counted`] says.
 fn open_encoder(
     job: &OutputJob,
     own: Option<OwnEncoder>,
     refused: &Arc<AtomicU64>,
     copy: bool,
     taps: Option<Arc<CaptionTaps>>,
+    left: &mut Option<Workers>,
 ) -> Result<(Native, Arc<EncoderFeed>, Option<CopyFeed>), PluginError> {
     let (kbps, _) = check_stream_encoder(job)?;
     let v = job.video;
@@ -2184,7 +2197,7 @@ fn open_encoder(
         }
         Ok(Box::new(Publish { fanout, pool, refused: sink_refused, video_gap: false, captions }))
     };
-    let native = Native::start_with(job, open, PacketQueue::new(QUEUE_BYTES, QUEUE_SPAN_NS), DISK_WAIT)?;
+    let native = Native::start_counted(job, open, PacketQueue::new(QUEUE_BYTES, QUEUE_SPAN_NS), DISK_WAIT, left)?;
     let Some(headers) = headers else {
         return Err(PluginError::Failed("the stream's encoders gave no configuration".into()));
     };
@@ -2275,7 +2288,7 @@ impl Streaming {
         let refused = Arc::new(AtomicU64::new(0));
         // The copy holds what the stream's encoder makes.
         let taps: Arc<CaptionTaps> = Arc::default();
-        let (native, main, copy_feed) = open_encoder(job, None, &refused, wants_copy, Some(Arc::clone(&taps)))?;
+        let (native, main, copy_feed) = open_encoder(job, None, &refused, wants_copy, Some(Arc::clone(&taps)), &mut None)?;
         let control = main.control.clone();
         // Only a stream with a destination that runs an encoder other than the stream's splits its
         // input.
@@ -2325,6 +2338,8 @@ impl Streaming {
             taps,
             job: job.clone(),
             stopped: false,
+            #[cfg(test)]
+            waiting: Mutex::new(None),
         };
         for d in dests.iter().filter(|d| d.target.enabled) {
             // An encoder of its own that cannot start fails that destination alone.
@@ -2372,8 +2387,25 @@ impl Streaming {
             return Err(PluginError::Failed(format!("a stream can run at most {MAX_SUBSCRIBERS} encoders for its destinations")));
         }
         let start = split.newest().unwrap_or(job.start);
-        let (native, feed, _) = open_encoder(&encoder_job(job, Some(own), start)?, Some(own.clone()), &self.refused, false, None)?;
-        split.add(&Input { video: native.video(), audio: native.audio() })?;
+        let mut left = None;
+        let opened = encoder_job(job, Some(own), start).and_then(|j| open_encoder(&j, Some(own.clone()), &self.refused, false, None, &mut left));
+        let (native, feed, _) = match opened {
+            Ok(opened) => opened,
+            Err(e) => {
+                // Threads that started before one could not hold their encoder until they
+                // return, so they count toward the limit until then.
+                if let Some(workers) = left {
+                    lock(&self.ending).push((None, workers));
+                }
+                return Err(e);
+            }
+        };
+        if let Err(e) = split.add(&Input { video: native.video(), audio: native.audio() }) {
+            let workers = native.workers();
+            drop(native);
+            lock(&self.ending).push((None, workers));
+            return Err(e);
+        }
         groups.push((Arc::clone(&feed), native));
         self.set_taps(&groups);
         Ok(feed)
@@ -2478,6 +2510,10 @@ impl Streaming {
             // Each ending thread returns by its encoder's stop deadline.
             for (t, _) in ending.iter_mut() {
                 if let Some(t) = t.take() {
+                    #[cfg(test)]
+                    if let Some(tell) = lock(&self.waiting).as_ref() {
+                        let _ = tell.send(());
+                    }
                     let _ = t.join();
                 }
             }
@@ -2650,19 +2686,14 @@ impl OutputInstance for Streaming {
             split.stop();
         }
         // The encoders finish, and the last packets go to the rings; then the fan-outs end. They
-        // all end together and share one deadline. An encoder a destination runs for itself does
-        // not fail the stream.
+        // all end together and share one deadline, and the ones not finished by then share one
+        // grace. An encoder a destination runs for itself does not fail the stream.
         let mut own = lock(&self.own);
-        self.native.ask_end();
-        for (_, native) in own.iter() {
-            native.ask_end();
-        }
         let deadline = Instant::now() + FINISH_TIMEOUT;
         let grace = deadline + END_GRACE;
-        let r = self.native.end_by(deadline, grace);
-        for (_, native) in own.iter_mut() {
-            let _ = native.end_by(deadline, grace);
-        }
+        let mut all: Vec<&mut Native> = std::iter::once(&mut self.native).chain(own.iter_mut().map(|(_, native)| native)).collect();
+        let r = end_together(&mut all, deadline, grace, &SystemEnd).into_iter().next().unwrap_or(Ok(()));
+        drop(all);
         drop(own);
         // Encoders no destination used were asked to end already; the stop waits for them too.
         for (t, _) in lock(&self.ending).drain(..) {

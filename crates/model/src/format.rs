@@ -383,15 +383,16 @@ fn profile_v14_to_v15(data: &mut Value) -> Result<(), String> {
 
 /// Profile version 15 to 16: each stream destination can send with a video encoder and bitrate of
 /// its own (`video_encoder`, `video_bitrate_kbps`); an older file's destinations send with the
-/// stream's (empty and 0).
+/// stream's (empty and 0). A version 15 reader ignored those fields, so values an older file holds
+/// for them are replaced.
 fn profile_v15_to_v16(data: &mut Value) -> Result<(), String> {
     let data = data.as_object_mut().ok_or("the profile is not an object")?;
     if let Some(Value::Object(s)) = data.get_mut("stream")
         && let Some(Value::Array(destinations)) = s.get_mut("destinations")
     {
         for d in destinations.iter_mut().filter_map(Value::as_object_mut) {
-            d.entry("video_encoder").or_insert_with(|| json!(""));
-            d.entry("video_bitrate_kbps").or_insert_with(|| json!(0));
+            d.insert("video_encoder".into(), json!(""));
+            d.insert("video_bitrate_kbps".into(), json!(0));
         }
     }
     Ok(())
@@ -1037,6 +1038,18 @@ mod tests {
             let text = v16.replacen(from, to, 1);
             assert_ne!(text, v16);
             assert!(read_profile(&text).is_err(), "{to} refuses the file");
+        }
+    }
+
+    #[test]
+    fn a_v15_profile_drops_encoder_fields_its_reader_ignored() {
+        let (_, v15) = PROFILE_FIXTURES[14];
+        for (field, value) in [("video_bitrate_kbps", "\"auto\""), ("video_bitrate_kbps", "2500"), ("video_encoder", "\"h264\"")] {
+            let text = v15.replacen("\"service\": \"twitch\"", &format!("\"service\": \"twitch\", \"{field}\": {value}"), 1);
+            assert_ne!(text, v15);
+            let p = read_profile(&text).unwrap_or_else(|e| panic!("{field} {value}: {e}"));
+            let main = &p.stream.destinations[0];
+            assert_eq!((main.id.as_str(), main.video_encoder.as_str(), main.video_bitrate_kbps), ("main", "", 0), "{field} {value}");
         }
     }
 

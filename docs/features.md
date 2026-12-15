@@ -745,7 +745,9 @@ The stream's encoder runs for as long as the stream does, and the copy of the st
 makes. An encoder of a destination's own starts when the first destination that uses it starts, and
 runs until the stream stops or no destination uses it any more. One that cannot start, or that stops while the stream runs, fails its
 destinations with the encoder's error, and the stream and the other destinations go on. Starting
-such a destination again starts its encoder again. A destination started while the stream runs
+such a destination again starts its encoder again. A destination the running stream does not have
+yet is not added to it when its encoder cannot start: its Start fails with the encoder's error, and
+the destination stays "Not in this stream yet". A destination started while the stream runs
 shares the stream's encoder only when it names the encoder and bitrate the stream started with,
 also when Settings › Stream changed the stream's since. A destination with an encoder of its own can be
 added to a running stream only when the stream started with at least one destination that has an

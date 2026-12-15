@@ -1183,6 +1183,27 @@ fn a_stop_that_lands_while_a_destination_connects_is_honored() {
 }
 
 #[test]
+fn a_refusal_after_a_start_that_kept_the_server_and_key_is_checked_with_the_new_service() {
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let (checks, _fake, auto) = auto_checks(false);
+    let (a, accepted, go, seen) = held_server_as(Plan::Refuse);
+    let mut out = Streaming::start_full(&job, vec![target("a", &a, "k")], quick(), Seams::default(), Some((Arc::clone(&checks), auto))).unwrap();
+    accepted.recv_timeout(GUARD).unwrap();
+    assert_eq!(out.hub.find("a").unwrap().setup().service.map(|s| s.id), Some("twitch"));
+    out.stop_destination("a").unwrap();
+    // Started again while it connects, with the same server and key and no service: the try goes
+    // on, and its refusal is that of the setup the start gave.
+    assert!(out.start_destination_as(&setup("a", &a, "k")).unwrap());
+    go.send(true).unwrap();
+    assert_eq!(next(&seen), Seen::Publish("k".into()));
+    let DestinationStatus::Failed(f) = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
+    assert_eq!(f.cause, Cause::RejectedPublish);
+    let report = diagnose::tests::done_in(&checks, "Show", "a");
+    assert_eq!(report.service, None, "the check used the service the try started with: {report:?}");
+    assert!(out.stop().is_err());
+}
+
+#[test]
 fn a_refused_destination_reports_refused() {
     let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
     // The wait before the next try outlasts the test, and the stop ends it.
@@ -3184,6 +3205,17 @@ fn a_destination_whose_encoder_cannot_start_fails_alone() {
     until_closed(&seen);
 }
 
+/// Stops the first encoder a destination of `out` runs for itself as the stream does when it drops
+/// one: the split stops handing it input first, so it drains its queues and finishes in time.
+fn stop_own_encoder(out: &Streaming) {
+    let mut own = lock(&out.own);
+    let Some((_, native)) = own.first_mut() else { panic!("no encoder of a destination's own runs") };
+    if let Some(split) = &out.split {
+        split.retire(&native.video());
+    }
+    native.stop().unwrap_or_else(|e| panic!("the encoder did not finish: {e}"));
+}
+
 /// Ends a test that reached a state its `until` excluded.
 fn unreachable_state() -> ! {
     panic!("the destination is in a state its wait excluded")
@@ -3200,8 +3232,8 @@ fn a_destination_fails_when_its_own_encoder_stops_and_the_stream_goes_on() {
         let _ = next(seen);
         media(seen, 10);
     }
-    // Its encoder ends while the stream runs; how the encoder ends does not matter here.
-    let _ = lock(&out.own)[0].1.stop();
+    // Its encoder ends while the stream runs.
+    stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
     assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
     until_closed(&seen_b);
@@ -3309,14 +3341,35 @@ fn encoders_still_ending_count_toward_the_limit() {
     drop(gone);
     // With room left, a start does not wait for it.
     assert_eq!(out.finish_ending(0), 1);
-    // When it and the running encoders fill every place, a start waits for it to end.
+    // When it and the running encoders fill every place, a start waits for it to end. It is let
+    // go only once the start waits.
+    let (tell, waiting) = mpsc::channel();
+    *lock(&out.waiting) = Some(tell);
     std::thread::scope(|s| {
         let waits = s.spawn(|| out.finish_ending(MAX_SUBSCRIBERS - 1));
+        let waited = waiting.recv_timeout(GUARD);
         finish.send(()).unwrap();
         assert_eq!(waits.join().unwrap(), 0);
+        waited.unwrap_or_else(|e| panic!("the start did not wait for the ending encoder: {e}"));
     });
     assert!(lock(&out.ending).is_empty());
     // b has no server to reach, so the stream may have failed by now.
+    let _ = out.stop();
+}
+
+#[test]
+fn an_encoder_whose_threads_did_not_all_start_counts_toward_the_limit() {
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let mut out = Streaming::start_timed(&job, vec![with_own("b", &closed_url(), "kb", own(1200, "quality"))], quick()).unwrap();
+    let before = lock(&out.ending).len();
+    // The file thread of a new encoder does not start after its video and sound threads have.
+    crate::native::NO_THREAD.with(|c| c.set(Some("encoder file")));
+    let started = out.feed_for(Some(&own(700, "quality")));
+    crate::native::NO_THREAD.with(|c| c.set(None));
+    let Err(e) = started else { panic!("the encoder started without its file thread") };
+    assert_eq!(e.to_string(), "no thread for the encoder file");
+    // Its threads that started count toward the limit until they end.
+    assert_eq!(lock(&out.ending).len(), before + 1);
     let _ = out.stop();
 }
 
@@ -3409,7 +3462,7 @@ fn an_encoder_that_ended_is_dropped_without_another_start() {
         media(seen, 10);
     }
     let queue = Arc::downgrade(&lock(&out.own)[0].1.video());
-    let _ = lock(&out.own)[0].1.stop();
+    stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
     until_closed(&seen_b);
     let _ = out.status();
@@ -3439,7 +3492,7 @@ fn a_destination_whose_own_encoder_stops_while_it_connects_fails_for_the_encoder
     let feed = Feed::new(&out);
     // The server has the publish command and has not answered it yet.
     assert_eq!(next(&seen_b), Seen::Publish("kb".into()));
-    let _ = lock(&out.own)[0].1.stop();
+    stop_own_encoder(&out);
     let stopped = Instant::now();
     while !feed_of(&out, "b").control.is_ended() {
         assert!(stopped.elapsed() < GUARD, "the encoder did not end");
@@ -3484,7 +3537,7 @@ fn a_destination_waiting_to_try_again_fails_when_its_own_encoder_stops() {
     let feed = Feed::new(&out);
     assert_eq!(next(&seen), Seen::Publish("k".into()));
     until(&out, "b", |d| matches!(d.status, DestinationStatus::Retrying { .. }));
-    let _ = lock(&out.own)[0].1.stop();
+    stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
     assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
     assert_eq!(f.cause, Cause::Encoder);
@@ -3506,10 +3559,19 @@ fn a_destination_whose_own_encoder_ends_as_the_stream_stops_does_not_connect_aga
     }
     // The stream is stopping and the stream's encoder still drains when b's encoder ends.
     out.hub.ending.store(true, Ordering::SeqCst);
-    let _ = lock(&out.own)[0].1.stop();
+    stop_own_encoder(&out);
     assert_eq!(until(&out, "b", |d| d.status == DestinationStatus::Stopped).status, DestinationStatus::Stopped);
+    until_ended(&out, "b");
     until_closed(&seen_b);
-    assert!(seen_b.recv_timeout(Duration::from_millis(200)).is_err(), "b connected again");
+    // b's server takes one more connection. b's thread has ended, so the next one to reach it is
+    // this one, unless b connected again before it ended.
+    let p = match Publisher::connect_to(&target("probe", &b, "probe").config().unwrap(), &[addr(&b)]) {
+        Ok(p) => p,
+        Err(e) => panic!("b connected again: {e}"),
+    };
+    assert_eq!(next(&seen_b), Seen::Publish("probe".into()), "b connected again");
+    let _ = p.close();
+    until_closed(&seen_b);
     drop(feed);
     let _ = out.stop();
     until_closed(&seen_a);
@@ -3544,7 +3606,7 @@ fn a_destination_waiting_for_the_network_fails_when_its_own_encoder_stops() {
     let feed = Feed::new(&out);
     until(&out, "b", |d| waiting(d).is_some());
     // Its encoder ends while it waits, and no route returns.
-    let _ = lock(&out.own)[0].1.stop();
+    stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
     assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
     assert_eq!(f.cause, Cause::Encoder);

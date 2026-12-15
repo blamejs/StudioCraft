@@ -32,7 +32,8 @@ pub struct EncodeTarget {
     /// One queue per running recording or stream.
     pub sinks: Vec<Arc<Fifo<Arc<PooledFrame>>>>,
     /// Frames the sinks' readers can hold beyond the queues and the frame each has taken, such as
-    /// those a stream hands on to the encoders of its destinations.
+    /// those a stream hands on to the encoders of its destinations. The converter keeps at most
+    /// 65,536 handles in all.
     pub held: usize,
 }
 
@@ -93,10 +94,14 @@ fn in_flight(sinks: &[Arc<Fifo<Arc<PooledFrame>>>]) -> usize {
     sinks.iter().map(|s| s.capacity() + 1).sum()
 }
 
+/// The most shared handles the converter keeps, about four times the 15,730 frames a stream with
+/// 65 encoders can hold (65 * 242). The limit bounds the pool size even for larger reported counts.
+const MAX_KEEP: usize = 1 << 16;
+
 /// How many shared handles to keep for `sinks` and the `held` frames their readers can hold
-/// beyond them: as many as they can hold at once, plus one.
+/// beyond them: as many as they can hold at once, plus one, up to [`MAX_KEEP`].
 fn keep_for(sinks: &[Arc<Fifo<Arc<PooledFrame>>>], held: usize) -> usize {
-    in_flight(sinks).saturating_add(held).saturating_add(1)
+    in_flight(sinks).saturating_add(held).saturating_add(1).min(MAX_KEEP)
 }
 
 /// `frame` in a shared handle from `kept` that no sink holds any more, or in a new one while
@@ -427,6 +432,14 @@ mod tests {
         drop(reading);
         assert_eq!(new_handles, 0, "every handle came from the kept ones");
         assert!(pool.made() <= keep + 1, "{} frames made", pool.made());
+    }
+
+    #[test]
+    fn the_kept_handles_count_every_frame_held_up_to_a_limit() {
+        let sinks = vec![Arc::new(Fifo::new(4))];
+        assert_eq!(keep_for(&sinks, 40), 4 + 1 + 40 + 1);
+        assert_eq!(keep_for(&sinks, 65 * 242), 4 + 1 + 65 * 242 + 1);
+        assert_eq!(keep_for(&sinks, usize::MAX), MAX_KEEP);
     }
 
     #[test]

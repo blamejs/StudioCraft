@@ -834,7 +834,9 @@ encoder the stream resolved to. `stream.destination_add` and `stream.destination
 other encoder, and `hardware` while the stream's encoder is another, and change nothing. When the
 stream's encoder is changed later, a destination left on `hardware` fails alone as the stream
 starts, and the other destinations start. An encoder of a destination's own that cannot start fails
-that destination alone, and one that stops while the stream runs fails its destinations with
+that destination alone. For a destination the running stream does not have yet, the start returns
+the encoder's error instead, and the destination is not added to the stream: its `status` stays
+`not_in_stream`. One that stops while the stream runs fails its destinations with
 `cause` `encoder`. The other destinations go on. When every destination of the stream has then
 stopped or failed, the stream itself fails and ends, as it does when its last sending destination
 fails for another reason, and a destination can no longer be started in it. A destination with an

@@ -322,38 +322,185 @@ fn a_stuck_recording_reports_its_threads_running_after_it_is_dropped() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A clock the test controls: each read moves it on by one step of 10 ms, and a pause only yields.
+/// With `watch`, it notes the step at which that recording was first seen told to leave its file.
+struct Steps {
+    zero: Instant,
+    reads: AtomicU64,
+    watch: Option<Arc<Shared>>,
+    told: AtomicU64,
+}
+
+impl Steps {
+    fn new() -> Steps {
+        Steps { zero: Instant::now(), reads: AtomicU64::new(0), watch: None, told: AtomicU64::new(u64::MAX) }
+    }
+
+    /// The time `steps` steps after the clock's start.
+    fn at(&self, steps: u64) -> Instant {
+        self.zero + Duration::from_millis(10 * steps)
+    }
+
+    /// How many times the clock was read.
+    fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl EndClock for Steps {
+    fn now(&self) -> Instant {
+        let step = self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.watch.as_ref().is_some_and(|s| s.abandon.load(Ordering::SeqCst)) {
+            let _ = self.told.compare_exchange(u64::MAX, step, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        self.at(step)
+    }
+    fn pause(&self) {
+        std::thread::yield_now();
+    }
+}
+
+/// A recording to its own file whose video encoder waits in `encode` until the sender in `held`
+/// is dropped.
+fn stuck_recording(name: &str, held: &mut Vec<mpsc::Sender<()>>) -> (Native, PathBuf) {
+    let path = temp_file(name);
+    let (tx, rx) = mpsc::channel();
+    held.push(tx);
+    let mut j = job(RateControl::Quality(20));
+    j.video_encoder = Arc::new(Stuck(Mutex::new(Some(rx))));
+    let n = Native::start(&j, &path).unwrap();
+    feed(&n.video(), &n.audio(), 0.2);
+    (n, path)
+}
+
 #[test]
 fn recordings_that_end_together_share_one_deadline() {
-    let (path_a, path_b) = (temp_file("stuck-a"), temp_file("stuck-b"));
     let mut held = Vec::new();
-    let mut stuck: Vec<Native> = [&path_a, &path_b]
-        .into_iter()
-        .map(|path| {
-            let (tx, rx) = mpsc::channel();
-            held.push(tx);
-            let mut j = job(RateControl::Quality(20));
-            j.video_encoder = Arc::new(Stuck(Mutex::new(Some(rx))));
-            let n = Native::start(&j, path).unwrap();
-            feed(&n.video(), &n.audio(), 0.2);
-            n
-        })
-        .collect();
-    let wait = Duration::from_secs(1);
-    let started = Instant::now();
-    for n in &stuck {
-        n.ask_end();
-    }
-    let (deadline, grace) = (started + wait, started + wait + wait / 2);
-    for n in &mut stuck {
-        let Err(e) = n.end_by(deadline, grace) else { panic!("a stuck recording finished") };
+    let (mut a, path_a) = stuck_recording("stuck-a", &mut held);
+    let (mut b, path_b) = stuck_recording("stuck-b", &mut held);
+    let clock = Steps::new();
+    let (deadline, grace) = (clock.at(10), clock.at(15));
+    for r in end_together(&mut [&mut a, &mut b], deadline, grace, &clock) {
+        let Err(e) = r else { panic!("a stuck recording finished") };
         assert!(e.to_string().contains("not finished in time"), "{e}");
     }
-    // One after the other, each would wait the whole time to its own deadline.
-    assert!(started.elapsed() < wait * 2, "{:?}", started.elapsed());
+    // The first waits until the deadline, the second finds it passed, and the grace is waited for
+    // once: one after the other, each would wait ten steps to its own deadline.
+    assert!(clock.reads() < 20, "{} reads", clock.reads());
     drop(held);
     for path in [path_a, path_b] {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+}
+
+/// A file sink that waits in `poll`, also after it was told to leave the file, until the sender
+/// for `go` is dropped. It says on `entered` when it first waits.
+struct HeldSink {
+    entered: mpsc::Sender<()>,
+    go: mpsc::Receiver<()>,
+}
+
+impl Sink for HeldSink {
+    fn write(&mut self, _: Item) -> Result<(), String> {
+        Ok(())
+    }
+    fn poll(&mut self) {
+        let _ = self.entered.send(());
+        let _ = self.go.recv();
+    }
+    fn finish(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn recordings_that_end_together_are_all_told_to_leave_their_files_before_the_grace() {
+    // The first recording's file thread does not leave its file within the grace.
+    let (entered, entering) = mpsc::channel();
+    let (release, go) = mpsc::channel::<()>();
+    let open = move |_| -> Result<Box<dyn Sink>, PluginError> { Ok(Box::new(HeldSink { entered, go })) };
+    let mut a = Native::start_with(&job(RateControl::Quality(20)), open, PacketQueue::new(QUEUE_BYTES, QUEUE_SPAN_NS), DISK_WAIT).unwrap();
+    entering.recv().unwrap();
+    let mut held = Vec::new();
+    let (mut b, path_b) = stuck_recording("stuck-told", &mut held);
+    // The clock notes the step at which the second recording was first seen told to leave.
+    let clock = Steps { watch: Some(Arc::clone(&b.shared)), ..Steps::new() };
+    let (deadline, grace) = (clock.at(10), clock.at(20));
+    let results = end_together(&mut [&mut a, &mut b], deadline, grace, &clock);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert!(b.shared.abandon.load(Ordering::SeqCst));
+    // Told only after the first recording's grace, the second would have no time left to leave
+    // its file.
+    let told = clock.told.load(Ordering::SeqCst);
+    assert!(told < 20, "the second recording was told to leave its file at step {told}");
+    drop(release);
+    drop(held);
+    let _ = std::fs::remove_dir_all(path_b.parent().unwrap());
+}
+
+/// A video encoder whose sessions hold their thread when they are dropped, until the test lets
+/// them go, as a hardware session that is slow to close does.
+struct SlowToClose(Mutex<Option<mpsc::Receiver<()>>>);
+
+impl Plugin for SlowToClose {
+    fn id(&self) -> &'static str {
+        "slow_to_close"
+    }
+    fn name(&self) -> &'static str {
+        "Slow To Close"
+    }
+    fn schema(&self) -> SettingsSchema {
+        SettingsSchema::default()
+    }
+}
+
+struct SlowSession(mpsc::Receiver<()>);
+
+impl VideoSession for SlowSession {
+    fn codec_private(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn encode(&mut self, _: &[u8], _: i64, _: &mut Vec<Packet>) -> Result<(), PluginError> {
+        Ok(())
+    }
+    fn flush(&mut self, _: &mut Vec<Packet>) -> Result<(), PluginError> {
+        Ok(())
+    }
+}
+
+impl Drop for SlowSession {
+    fn drop(&mut self) {
+        let _ = self.0.recv();
+    }
+}
+
+impl Encoder for SlowToClose {
+    fn codec(&self) -> Codec {
+        Codec::H264
+    }
+    fn open(&self, _: &Settings, _: &VideoParams) -> Result<Box<dyn VideoSession>, PluginError> {
+        let rx = self.0.lock().unwrap().take().unwrap();
+        Ok(Box::new(SlowSession(rx)))
+    }
+}
+
+#[test]
+fn encoders_that_started_before_a_thread_could_not_are_reported_running() {
+    let (release, rx) = mpsc::channel::<()>();
+    let mut j = job(RateControl::Quality(20));
+    j.video_encoder = Arc::new(SlowToClose(Mutex::new(Some(rx))));
+    let open = |_| -> Result<Box<dyn Sink>, PluginError> { Ok(Box::new(HeldSink { entered: mpsc::channel().0, go: mpsc::channel().1 })) };
+    let mut left = None;
+    NO_THREAD.with(|c| c.set(Some("encoder file")));
+    let started = Native::start_counted(&j, open, PacketQueue::new(QUEUE_BYTES, QUEUE_SPAN_NS), DISK_WAIT, &mut left);
+    NO_THREAD.with(|c| c.set(None));
+    let Err(e) = started else { panic!("the recording started without its file thread") };
+    assert_eq!(e.to_string(), "no thread for the encoder file");
+    // The video thread started and holds its session until the test lets it close.
+    let Some(workers) = left else { panic!("the threads that started were not reported") };
+    assert!(workers.running(), "the video thread holding its session was not counted");
+    drop(release);
 }
 
 /// A video encoder that loses its last frames when it is flushed.
