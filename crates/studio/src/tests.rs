@@ -1413,6 +1413,43 @@ fn a_capture_waiting_for_a_turn_that_does_not_end_returns_when_its_time_runs_out
 }
 
 #[test]
+fn a_capture_whose_time_ran_out_while_it_waited_does_not_ask_when_the_turn_then_ends() {
+    let shared = RenderShared::default();
+    let given_up = capture::GivenUp::default();
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // A finite wait that runs out only when the test moves the deadline clock on.
+    let time_left = Duration::from_secs(24 * 60 * 60);
+    let (ended, waited, queued, kept, first) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        while given_up.len() != 0 {
+            std::thread::yield_now();
+        }
+        let second = scope.spawn(|| capture::ask(&shared, &given_up, View::Preview, time_left));
+        // The second caller's time runs out while it waits, and the turn ends before it looks again.
+        // A second caller that asks without waiting for the turn is not waited for.
+        let ended = given_up.end_turn_after(time_left, || second.is_finished() || shared.captures.len() > 1);
+        while ended && !second.is_finished() {
+            std::thread::yield_now();
+        }
+        let (queued, kept) = (shared.captures.len(), given_up.len());
+        // A frame thread that stops after taking requests drops them unanswered.
+        while !(first.is_finished() && second.is_finished()) {
+            match shared.captures.pop() {
+                Some(request) => drop(request),
+                None => std::thread::yield_now(),
+            }
+        }
+        (ended, second.join().unwrap(), queued, kept, first.join().unwrap())
+    });
+    assert!(ended, "the second caller waited for the turn");
+    assert_eq!(waited, Err(StudioError::CaptureTimeout(time_left)));
+    assert_eq!(queued, 1, "only the given-up request waits; the late caller adds none");
+    assert_eq!(kept, 0, "it leaves no answer for a later caller to wait for");
+    assert_eq!(first, Err(StudioError::Gpu("the compositor stopped".into())));
+    assert_eq!(given_up.waiting(), 0);
+}
+
+#[test]
 fn a_try_takes_the_late_answer_to_an_earlier_try_of_its_series() {
     // No frame thread runs: the test takes the request and answers it itself, after two tries
     // have timed out, as when one frame round trip takes longer than a try's wait.

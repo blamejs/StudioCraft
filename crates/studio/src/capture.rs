@@ -53,6 +53,9 @@ pub(crate) struct GivenUp {
     state: Mutex<Turns>,
     /// Signaled when a caller's turn ends.
     turn_ended: Condvar,
+    /// How far tests have moved this clock past [`Instant::now`], in nanoseconds.
+    #[cfg(test)]
+    ahead: AtomicU64,
 }
 
 #[derive(Default)]
@@ -70,6 +73,14 @@ impl GivenUp {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The time capture deadlines are measured against.
+    fn now(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = now.checked_add(Duration::from_nanos(self.ahead.load(Ordering::Acquire))).unwrap_or(now);
+        now
+    }
+
     /// How many given-up answers are kept while no caller has taken them.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -80,6 +91,31 @@ impl GivenUp {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.lock().waiting
+    }
+
+    /// Once a caller waits for the turn, and while it cannot look at the turn again, move the
+    /// deadline clock on by `time_left` and end the turn, so a caller that asked with at most
+    /// `time_left` finds the turn free after its time ran out. Returns `false` without ending the
+    /// turn when `stop` returns `true` before a caller is seen waiting.
+    #[cfg(test)]
+    pub(crate) fn end_turn_after(&self, time_left: Duration, stop: impl Fn() -> bool) -> bool {
+        let mut turns = loop {
+            let turns = self.lock();
+            if turns.waiting > 0 {
+                break turns;
+            }
+            drop(turns);
+            if stop() {
+                return false;
+            }
+            std::thread::yield_now();
+        };
+        let step = u64::try_from(time_left.as_nanos()).unwrap_or(u64::MAX);
+        self.ahead.fetch_add(step, Ordering::AcqRel);
+        turns.taken = false;
+        drop(turns);
+        self.turn_ended.notify_all();
+        true
     }
 }
 
@@ -94,11 +130,14 @@ impl Drop for Turn<'_> {
 }
 
 /// Wait until no other caller holds the turn and take it, or return `None` when `deadline`
-/// passes first. `None` for `deadline` waits as long as it takes.
+/// passes first. `None` for `deadline` waits as long as it takes. A caller that had to wait and
+/// whose `deadline` passed before it took the turn gets `None` too, even when the turn has ended.
 fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>, Vec<Kept>)> {
     let mut turns = given_up.lock();
+    let mut waited = false;
     while turns.taken {
-        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        waited = true;
+        let left = deadline.map(|d| d.saturating_duration_since(given_up.now()));
         if left == Some(Duration::ZERO) {
             return None;
         }
@@ -114,6 +153,9 @@ fn take_turn(given_up: &GivenUp, deadline: Option<Instant>) -> Option<(Turn<'_>,
         {
             turns.waiting -= 1;
         }
+    }
+    if waited && deadline.is_some_and(|d| given_up.now() >= d) {
+        return None;
     }
     turns.taken = true;
     let answers = std::mem::take(&mut turns.answers);
@@ -144,8 +186,8 @@ pub(crate) fn ask_again(shared: &RenderShared, given_up: &GivenUp, view: View, t
 
 fn ask_as(shared: &RenderShared, given_up: &GivenUp, view: View, timeout: Duration, tries: Option<u64>) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
-    let deadline = Instant::now().checked_add(timeout);
-    let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+    let deadline = given_up.now().checked_add(timeout);
+    let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(given_up.now()));
     let Some((_turn, mut earlier)) = take_turn(given_up, deadline) else {
         return Err(StudioError::CaptureTimeout(timeout));
     };
