@@ -593,25 +593,26 @@ fn a_write_that_makes_no_progress_is_a_stall() {
 
 #[test]
 fn a_refused_connection_is_reported() {
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let e = Publisher::connect(&config(&format!("rtmp://127.0.0.1:{port}/live"))).unwrap_err();
+    let (_held, closed) = closed_port();
+    let e = Publisher::connect(&config(&format!("rtmp://{closed}/live"))).unwrap_err();
     let Error::Connect(tried) = &e else { panic!("{e:?}") };
     assert_eq!(tried.len(), 1, "{e:?}");
     assert_eq!(tried[0].1.kind(), io::ErrorKind::ConnectionRefused, "{e:?}");
 }
 
-/// A loopback port that nothing listens on.
-fn closed_port() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
+/// A loopback address that refuses connections while the returned socket is kept. The socket is
+/// bound to the port and does not listen, so a connection to it is refused, and no other test's
+/// server or local service can take the port.
+fn closed_port() -> (socket2::Socket, SocketAddr) {
+    let held = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    held.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    let addr = held.local_addr().unwrap().as_socket().unwrap();
+    (held, addr)
 }
 
 #[test]
 fn every_address_tried_is_reported() {
-    let (a, b) = (closed_port(), closed_port());
+    let ((_held_a, a), (_held_b, b)) = (closed_port(), closed_port());
     let e = Publisher::connect_to(&config(&format!("rtmp://127.0.0.1:{}/live", a.port())), &[a, b]).unwrap_err();
     let Error::Connect(tried) = &e else { panic!("{e:?}") };
     let addresses: Vec<SocketAddr> = tried.iter().map(|(addr, _)| *addr).collect();
@@ -629,7 +630,8 @@ fn the_first_open_address_is_used_after_a_refused_one() {
         while c.recv().is_ok() {}
     });
     let open: SocketAddr = url.trim_start_matches("rtmp://").trim_end_matches("/live").parse().unwrap();
-    let p = Publisher::connect_to(&config(&url), &[closed_port(), open]).unwrap();
+    let (_held, closed) = closed_port();
+    let p = Publisher::connect_to(&config(&url), &[closed, open]).unwrap();
     assert_eq!(p.stream_id(), STREAM_ID);
     p.close().unwrap();
     server.join().unwrap();
@@ -637,7 +639,8 @@ fn the_first_open_address_is_used_after_a_refused_one() {
 
 #[test]
 fn no_more_than_four_addresses_are_tried() {
-    let addrs: Vec<SocketAddr> = (0..5).map(|_| closed_port()).collect();
+    let held: Vec<(socket2::Socket, SocketAddr)> = (0..5).map(|_| closed_port()).collect();
+    let addrs: Vec<SocketAddr> = held.iter().map(|(_, addr)| *addr).collect();
     let e = Publisher::connect_to(&config(&format!("rtmp://127.0.0.1:{}/live", addrs[0].port())), &addrs).unwrap_err();
     let Error::Connect(tried) = &e else { panic!("{e:?}") };
     let addresses: Vec<SocketAddr> = tried.iter().map(|(addr, _)| *addr).collect();
@@ -753,7 +756,7 @@ fn an_untrusted_certificate_keeps_its_kind() {
 
 #[test]
 fn reach_reports_a_closed_port_and_sends_nothing_to_an_open_one() {
-    let closed = closed_port();
+    let (_held, closed) = closed_port();
     let e = crate::reach(&crate::Reach::new("127.0.0.1", false), closed).unwrap_err();
     let Error::Connect(tried) = &e else { panic!("{e:?}") };
     assert_eq!(tried.len(), 1, "{e:?}");
@@ -793,7 +796,7 @@ fn reach_rtmp_runs_the_handshake_and_sends_no_command() {
     assert_eq!(opened.get(), 1, "the open connection is reported once, before the handshake's answer");
     assert!(server.join().unwrap().is_empty(), "no command and no key follow the handshake");
     // A refused connection is an error, as for `reach`, and is not reported as open.
-    let closed = closed_port();
+    let (_held, closed) = closed_port();
     let e = crate::reach_rtmp(&crate::Reach::new("127.0.0.1", false), closed, || opened.set(opened.get() + 1)).unwrap_err();
     assert!(matches!(&e, Error::Connect(tried) if tried.len() == 1), "{e:?}");
     assert_eq!(opened.get(), 1);

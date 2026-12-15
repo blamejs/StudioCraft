@@ -717,9 +717,15 @@ fn transition_tools_set_the_kind_and_length() {
     ok_json(&call(&mut s, "studio_transition", json!({"kind": "cut"})));
 }
 
+/// A server on the system's graphics device whose `render_preview` waits for the picture however
+/// long the compositor takes to draw it.
+fn drawing_server() -> Server {
+    Server::new(Box::new(Headless::new().unwrap().without_preview_time_limits())).unwrap()
+}
+
 #[test]
 fn render_preview_returns_an_image_or_says_nothing_is_drawn() {
-    let mut s = Server::new(Box::new(Headless::new().unwrap())).unwrap();
+    let mut s = drawing_server();
     let reply = call(&mut s, "render_preview", json!({"max_side": 64}));
     let r = &reply["result"];
     if r["isError"] == true {
@@ -735,7 +741,7 @@ fn render_preview_returns_an_image_or_says_nothing_is_drawn() {
 
 #[test]
 fn render_preview_waits_for_the_transition_and_new_sources() {
-    let mut s = Server::new(Box::new(Headless::new().unwrap())).unwrap();
+    let mut s = drawing_server();
     ok_json(&call(&mut s, "transition_set", json!({"kind": "fade", "ms": 1000})));
     ok_json(&call(&mut s, "scene_add", json!({"name": "Intro"})));
     let fill = json!({"color": "#ff0000ff", "width": 1920, "height": 1080});
