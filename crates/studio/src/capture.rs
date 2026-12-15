@@ -2,29 +2,31 @@
 //! previews.
 
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
-use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
+use studiocraft_render::{CaptureRequest, RenderShared, View};
 
 use crate::{Capture, StudioError};
 
-/// Where the compositor's answer to one still capture request arrives.
-pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+/// Disconnects once the frame thread has taken a still capture request, whose caller stopped
+/// waiting for it, from the queue: [`CaptureRequest::done`]'s receiver.
+pub(crate) type Pending = Receiver<()>;
 
 /// Ask the compositor for a still picture of `view` after its next frame, and wait at most
 /// `timeout` for it.
 ///
 /// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
-/// thread takes it, so its answer is kept in `given_up`. The next call first waits for those
-/// answers, which arrive once the frame thread has read the pictures back, and drops them. Only
-/// then does it ask again, so a caller that tries again after a timeout gets a picture drawn
-/// after its new request instead of [`StudioError::CaptureBusy`]. Answers that have not arrived
-/// when `timeout` ends stay in `given_up`. When a positive `timeout` has run out by the time those
-/// answers are dropped, the call returns [`StudioError::CaptureTimeout`] without asking again.
-pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+/// thread takes it. Its caller drops the receiver of the picture, so a picture that arrives late
+/// is freed at once, and keeps only the request's [`Pending`] in `given_up`. When the queue is
+/// full, the next call waits for the frame thread to take those requests before it asks again,
+/// so a caller that tries again after a timeout gets a picture drawn after its new request instead
+/// of [`StudioError::CaptureBusy`]. While the queue has room, it asks at once. Requests still in
+/// the queue when `timeout` ends stay in `given_up`. When a positive `timeout` has run out before
+/// the request is made, the call returns [`StudioError::CaptureTimeout`] without asking.
+pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Pending>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
     ask_by(shared, given_up, view, timeout, Instant::now().checked_add(timeout))
 }
@@ -33,37 +35,49 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Answer>>, view: Vi
 /// [`StudioError::CaptureTimeout`].
 pub(crate) fn ask_by(
     shared: &RenderShared,
-    given_up: &Mutex<Vec<Answer>>,
+    given_up: &Mutex<Vec<Pending>>,
     view: View,
     timeout: Duration,
     deadline: Option<Instant>,
 ) -> Result<Capture, StudioError> {
     let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+    let give_back = |mut rest: Vec<Pending>| given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut rest);
     // The lock is not held while waiting, so another caller is not kept waiting for this one.
     let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
-    while let Some(answer) = earlier.first() {
-        if let Err(RecvTimeoutError::Timeout) = answer.recv_timeout(left()) {
-            given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut earlier);
+    // Requests the frame thread has taken hold no place.
+    earlier.retain(|pending| matches!(pending.try_recv(), Err(TryRecvError::Empty)));
+    let (reply, answer) = sync_channel(1);
+    let (done, pending) = sync_channel(1);
+    let mut request = CaptureRequest { view, reply, done: Some(done) };
+    loop {
+        // A taken request is noticed even when no time is left, so the time is checked before
+        // each try: a request made now could not be waited for and would only hold a place in the
+        // queue. A zero `timeout` still asks.
+        if !timeout.is_zero() && left().is_zero() {
+            give_back(earlier);
             return Err(StudioError::CaptureTimeout(timeout));
         }
-        // Answered, or dropped unanswered because the frame thread stopped after taking it.
+        match shared.captures.push(request) {
+            Ok(()) => break,
+            Err(back) => request = back,
+        }
+        // The queue is full: wait for the frame thread to take a request given up earlier, which
+        // frees its place.
+        let Some(first) = earlier.first() else {
+            return Err(StudioError::CaptureBusy);
+        };
+        if let Err(RecvTimeoutError::Timeout) = first.recv_timeout(left()) {
+            give_back(earlier);
+            return Err(StudioError::CaptureTimeout(timeout));
+        }
         earlier.remove(0);
     }
-    // An answer that was already waiting is taken even when no time is left, so check again: a
-    // request made now could not be waited for and would only hold a place in the queue. A zero
-    // `timeout` still asks, so that a later call can collect the answer.
-    if !timeout.is_zero() && left().is_zero() {
-        return Err(StudioError::CaptureTimeout(timeout));
-    }
-    let (reply, answer) = sync_channel(1);
-    if shared.captures.push(CaptureRequest { view, reply }).is_err() {
-        return Err(StudioError::CaptureBusy);
-    }
+    give_back(earlier);
     match answer.recv_timeout(left()) {
         Ok(Ok(capture)) => Ok(capture),
         Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
         Err(RecvTimeoutError::Timeout) => {
-            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
+            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(pending);
             Err(StudioError::CaptureTimeout(timeout))
         }
         Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),

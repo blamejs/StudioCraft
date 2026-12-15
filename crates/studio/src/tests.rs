@@ -1218,20 +1218,20 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
     // No frame thread runs: the test takes the requests and answers them itself.
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
+    let zero = || capture::ask(&shared, &given_up, View::Program, Duration::ZERO);
     for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
-        assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+        assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     }
-    assert_eq!(shared.captures.len(), 1, "the tries wait for the first request instead of adding more");
+    assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
     let asked_again = AtomicBool::new(false);
     let got = std::thread::scope(|scope| {
         let frame_thread = scope.spawn(|| {
-            let first = shared.captures.pop().unwrap();
-            first.reply.send(Ok(still(1))).unwrap();
-            // The waiting call asks again once the first answer has arrived, or returns.
+            // Every request is taken and answered, so the waiting call always returns.
+            let mut taken = 0;
             while !asked_again.load(Ordering::Acquire) {
-                if let Some(second) = shared.captures.pop() {
-                    second.reply.send(Ok(still(2))).unwrap();
-                    return;
+                if let Some(request) = shared.captures.pop() {
+                    taken += 1;
+                    let _ = request.reply.send(Ok(still(taken)));
                 }
                 std::thread::yield_now();
             }
@@ -1241,41 +1241,59 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
         frame_thread.join().unwrap();
         got
     });
-    assert_eq!(got, Ok(still(2)), "the picture comes from a request made after the earlier one was answered");
-    assert!(given_up.lock().unwrap().is_empty());
+    // The frame thread takes requests in order, so the third one taken is the call's own.
+    assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
     assert!(shared.captures.is_empty());
+    assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the requests taken are dropped and only the new one is kept");
 }
 
 #[test]
-fn a_request_given_up_and_dropped_unanswered_frees_its_place() {
+fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    // A frame thread that stops after taking a request drops it without answering.
-    drop(shared.captures.pop().unwrap());
-    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    let asked = shared.captures.pop().expect("the dropped request no longer holds the next one back");
+    let asked = shared.captures.pop().unwrap();
     assert_eq!(asked.view, View::Preview);
-    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request waits for its answer");
-    asked.reply.send(Ok(still(3))).unwrap();
-    // A later call drops the late answer and asks again.
+    assert!(asked.reply.send(Ok(still(3))).is_err(), "a picture that arrives after its caller gave up is not kept");
+    drop(asked);
+    assert_eq!(given_up.lock().unwrap().len(), 1);
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     assert_eq!(shared.captures.len(), 1);
-    assert_eq!(given_up.lock().unwrap().len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
 }
 
 #[test]
-fn a_capture_whose_time_ran_out_while_taking_an_earlier_answer_does_not_ask_again() {
+fn a_capture_asks_at_once_while_the_queue_has_room() {
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
     assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    shared.captures.pop().unwrap().reply.send(Ok(still(1))).unwrap();
-    // The answer is already waiting, but the call's end has passed before it looks.
+    // The earlier request is still in the queue, which has room for one more.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 2, "the call asked without waiting for the earlier request");
+    assert_eq!(given_up.lock().unwrap().len(), 2);
+    // Once the frame thread has taken the earlier request, the next call drops it.
+    let mut reading = shared.captures.pop().unwrap();
+    assert_eq!(reading.view, View::Program);
+    reading.done = None;
+    drop(shared.captures.pop());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request is kept");
+    drop(reading);
+}
+
+#[test]
+fn a_capture_whose_time_ran_out_does_not_ask() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The frame thread has taken the earlier request, but the call's end has passed before it looks.
+    drop(shared.captures.pop().unwrap());
     let timeout = Duration::from_secs(1);
     let got = capture::ask_by(&shared, &given_up, View::Program, timeout, Some(Instant::now()));
     assert_eq!(got, Err(StudioError::CaptureTimeout(timeout)));
     assert!(shared.captures.is_empty(), "no request is left that nobody waits for");
-    assert!(given_up.lock().unwrap().is_empty(), "the earlier answer is dropped and no new one is waited for");
+    assert!(given_up.lock().unwrap().is_empty(), "the request taken is dropped and no new one is kept");
 }
 
 #[test]
