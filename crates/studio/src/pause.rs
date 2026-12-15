@@ -183,14 +183,16 @@ impl PauseState {
         })
     }
 
-    /// The state `pause.status` reports, with the errors of the picture or video and of the
-    /// countdown text.
+    /// The state `pause.status` reports: every setting `pause.start` takes, in the form it takes
+    /// it, as this pause uses it, with the errors of the picture or video and of the countdown
+    /// text.
     pub fn json(&self, now_ms: u64, media_error: Option<&str>, text_error: Option<&str>) -> Value {
+        let s = &self.settings;
         let countdown = self.deadline_ms.map(|_| {
             json!({
                 "total_s": self.total_s,
                 "remaining_ms": self.remaining_ms(now_ms).unwrap_or(0),
-                "at_zero": self.settings.at_zero.id(),
+                "at_zero": s.at_zero.id(),
                 "reached": self.reached,
             })
         });
@@ -198,9 +200,18 @@ impl PauseState {
             "paused": true,
             "since_ms": now_ms.saturating_sub(self.since_ms),
             "countdown": countdown,
-            "media": self.settings.media,
+            "media": s.media,
             "media_error": media_error,
             "text_error": text_error,
+            "countdown_s": s.countdown_s,
+            "text": s.text,
+            "zero_text": s.zero_text,
+            "at_zero": s.at_zero.id(),
+            "anchor": s.anchor.id(),
+            "size_pct": s.size_pct,
+            "fit": s.fit,
+            "background": s.background,
+            "mute_scene": s.mute_scene,
         })
     }
 }
