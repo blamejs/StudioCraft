@@ -819,7 +819,12 @@ fn a_source_captures_its_application_into_the_mixer() {
         assert!(Instant::now() < deadline, "a block reached the mixer");
         std::thread::yield_now();
     }
-    assert_eq!(firsts, [0.0, 0.0, 0.25]);
+    // This test runs on the wall clock. A capture thread that sends nothing for more than a second
+    // starts the queue at that depth again, adding or taking silent blocks, so only silence may
+    // come first here. `application_audio_starts_two_silent_blocks_ahead_of_its_first_block` checks
+    // the exact count with explicit times.
+    let (block, silent) = firsts.split_last().unwrap();
+    assert!(*block == 0.25 && !silent.is_empty() && silent.iter().all(|&s| s == 0.0), "{firsts:?}");
     fake.resume_packets();
     instance.produce(&io).unwrap();
     assert_eq!(discovery.capture_count(), 1);

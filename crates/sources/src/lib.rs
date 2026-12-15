@@ -702,6 +702,18 @@ mod tests {
     }
 
     #[test]
+    fn application_audio_starts_two_silent_blocks_ahead_of_its_first_block() {
+        // The capture sends 480-frame packets 10 ms apart; the third one completes a block.
+        let io = studiocraft_plugin::SourceIo::new(MasterClock::new());
+        let mut feed = app_audio::feed(&io);
+        for i in 0..3 {
+            feed.push_at(&[0.25; 480 * 2], Tick::from_seconds_f64(0.01 * f64::from(i)));
+        }
+        let firsts: Vec<f32> = std::iter::from_fn(|| io.audio.pop()).map(|b| b.samples[0]).collect();
+        assert_eq!(firsts, [0.0, 0.0, 0.25]);
+    }
+
+    #[test]
     fn a_clock_that_stands_still_or_goes_back_leaves_the_ratio_alone() {
         let mut drift = DriftLoop::default();
         assert_eq!(drift.update(0.0, 0.0, Tick::from_seconds_f64(1.0), 1.0), 1.0, "the first measurement only starts the loop");
