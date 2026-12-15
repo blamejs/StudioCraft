@@ -438,9 +438,12 @@ impl FilterInstance for LutInstance {
                 (self.file, self.table) = (file.to_string(), None);
             }
         } else if self.pending.as_ref().is_none_or(|(_, pending)| pending != file) {
+            // The number is used up even when the read cannot start, so a later file never
+            // shares it with a read that finished for this one.
             let id = self.requests.wrapping_add(1);
+            self.requests = id;
             self.loader.request(id, file)?;
-            (self.requests, self.pending) = (id, Some((id, file.to_string())));
+            self.pending = Some((id, file.to_string()));
         }
         self.amount = (amount / 100.0) as f32;
         Ok(())
@@ -995,6 +998,35 @@ mod tests {
 
         f.update(&Settings::new().with("file", "")).unwrap();
         assert!(f.video_effect().is_none(), "no file, no pass");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose read cannot start is not read later, and the next file's request does not
+    /// share its number.
+    #[test]
+    fn the_filter_drops_a_file_whose_read_cannot_start_and_does_not_reuse_its_number() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-lut-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let [b, c] = [("b.cube", 3), ("c.cube", 4)].map(|(name, n)| {
+            let path = dir.join(name);
+            std::fs::write(&path, identity_cube(n)).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        // Without a file no thread has started, so the next request has to start one.
+        let mut f = LutInstance::new(&Settings::new().with("file", ""), Arc::new(load_table)).unwrap();
+        let before = f.requests;
+        f.loader.shared.refuse_thread.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(f.update(&Settings::new().with("file", b.as_str())).is_err(), "no thread reads b");
+        assert!(f.loader.shared.requests.is_empty(), "no read of b waits for a thread");
+        assert!(!f.busy(), "nothing is read");
+        assert!(f.file.is_empty() && f.video_effect().is_none(), "the filter is as it was");
+        let refused = f.requests;
+        assert_ne!(refused, before, "the request for b used up its number");
+        f.update(&Settings::new().with("file", c.as_str())).unwrap();
+        assert!(f.pending.as_ref().is_some_and(|(id, _)| *id != refused), "the request for c has a number of its own");
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.file, c);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

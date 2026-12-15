@@ -942,9 +942,12 @@ impl FilterInstance for MaskInstance {
                 (self.file, self.image) = (file.to_string(), None);
             }
         } else if self.pending.as_ref().is_none_or(|(_, pending)| pending != file) {
+            // The number is used up even when the read cannot start, so a later file never
+            // shares it with a read that finished for this one.
             let id = self.requests.wrapping_add(1);
+            self.requests = id;
             self.loader.request(id, file)?;
-            (self.requests, self.pending) = (id, Some((id, file.to_string())));
+            self.pending = Some((id, file.to_string()));
         }
         let kind = IMAGE_MASK_TYPES.iter().position(|t| *t == kind).unwrap_or(0);
         let mut p = [0.0; VIDEO_EFFECT_PARAMS];
@@ -1006,6 +1009,9 @@ struct LoaderShared<T> {
     /// The number of the last request the thread finished, for tests to wait on.
     #[cfg(test)]
     finished: (std::sync::Mutex<u64>, std::sync::Condvar),
+    /// Set by tests so that the next thread fails to start.
+    #[cfg(test)]
+    refuse_thread: AtomicBool,
 }
 
 impl<T: Send + 'static> FileLoader<T> {
@@ -1020,23 +1026,37 @@ impl<T: Send + 'static> FileLoader<T> {
                 closed: AtomicBool::new(false),
                 #[cfg(test)]
                 finished: Default::default(),
+                #[cfg(test)]
+                refuse_thread: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Read `file` as request `id`, starting the thread when none runs.
+    /// Read `file` as request `id`, starting the thread when none runs. When no thread can be
+    /// started, the request is dropped and no thread reads it later.
     fn request(&self, id: u64, file: &str) -> Result<(), PluginError> {
         self.shared.requests.force_push((id, file.to_string()));
         if self.shared.running.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let shared = Arc::clone(&self.shared);
-        let spawned = std::thread::Builder::new().name(self.shared.name.into()).spawn(move || shared.run());
-        if let Err(e) = spawned {
+        if let Err(e) = self.start() {
+            // The request is dropped while `running` is still set, so a thread that is ending
+            // does not take it.
+            self.cancel();
             self.shared.running.store(false, Ordering::SeqCst);
             return Err(PluginError::Failed(format!("{file} cannot be read: no thread could be started ({e})")));
         }
         Ok(())
+    }
+
+    /// Start the thread that takes requests.
+    fn start(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.shared.refuse_thread.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("refused by the test"));
+        }
+        let shared = Arc::clone(&self.shared);
+        std::thread::Builder::new().name(self.shared.name.into()).spawn(move || shared.run()).map(drop)
     }
 
     /// Drop the request waiting for the thread, if any.
@@ -2183,6 +2203,29 @@ mod tests {
         assert!(matches!(f.settle(), Ok(true)));
         assert_eq!(f.file, b);
         assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![2.0, 1.0]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose read cannot start is not read later, and the next file's request does not
+    /// share its number.
+    #[test]
+    fn image_mask_drops_a_file_whose_read_cannot_start_and_does_not_reuse_its_number() {
+        let dir = scratch("image-mask-refused");
+        let [b, c] = [("b.png", 2), ("c.png", 3)].map(|(name, w)| png(&dir, name, w, 1, &vec![[255; 4]; w as usize]));
+        // Without a file no thread has started, so the next request has to start one.
+        let mut f = MaskInstance::new(&mask_file(""), Arc::new(load_mask)).unwrap();
+        let before = f.requests;
+        f.loader.shared.refuse_thread.store(true, Ordering::SeqCst);
+        assert!(f.update(&mask_file(&b)).is_err(), "no thread reads b");
+        assert!(f.loader.shared.requests.is_empty(), "no read of b waits for a thread");
+        assert!(!f.busy(), "nothing is read");
+        assert!(f.file.is_empty() && f.video_effect().is_none(), "the filter is as it was");
+        let refused = f.requests;
+        assert_ne!(refused, before, "the request for b used up its number");
+        f.update(&mask_file(&c)).unwrap();
+        assert!(f.pending.as_ref().is_some_and(|(id, _)| *id != refused), "the request for c has a number of its own");
+        assert!(matches!(f.settle(), Ok(true)));
+        assert_eq!(f.video_effect().map(|e| e.params[6..8].to_vec()), Some(vec![3.0, 1.0]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
