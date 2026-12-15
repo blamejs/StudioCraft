@@ -26,8 +26,8 @@ mod wiring;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -206,7 +206,7 @@ struct Video {
     #[cfg(test)]
     thumbnail_sends: u32,
     /// Answers to still captures whose callers stopped waiting before the answer arrived.
-    given_up: capture::GivenUp,
+    given_up: Mutex<Vec<capture::Kept>>,
     _scheduler: Scheduler,
 }
 
@@ -1381,7 +1381,7 @@ impl Studio {
                     thumbnails_sent: None,
                     #[cfg(test)]
                     thumbnail_sends: 0,
-                    given_up: capture::GivenUp::default(),
+                    given_up: Mutex::new(Vec::new()),
                     _scheduler: scheduler,
                 });
                 self.publish();
@@ -1406,8 +1406,7 @@ impl Studio {
     /// A capture after one that timed out first waits, within the same `timeout`, for the answer
     /// to the earlier request and drops it, so trying again does not fail with
     /// [`StudioError::CaptureBusy`]. That answer arrives once the frame thread has read the
-    /// earlier picture back, one or more frames after it took the request. Captures asked for on
-    /// several threads at once take turns, each within its own `timeout`.
+    /// earlier picture back, one or more frames after it took the request.
     pub fn capture(&self, view: View, timeout: Duration) -> Result<Capture, StudioError> {
         let v = self.capture_video(view)?;
         capture::ask(&v.shared, &v.given_up, view, timeout)
