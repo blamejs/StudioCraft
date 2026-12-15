@@ -206,7 +206,7 @@ struct Video {
     #[cfg(test)]
     thumbnail_sends: u32,
     /// Still capture requests whose callers stopped waiting before the answer arrived.
-    given_up: Mutex<Vec<capture::Kept>>,
+    given_up: Mutex<Vec<capture::Pending>>,
     _scheduler: Scheduler,
 }
 
@@ -1416,11 +1416,10 @@ impl Studio {
         capture::ask(&v.shared, &v.given_up, view, timeout)
     }
 
-    /// [`Studio::capture`] as one try of `tries`. When an earlier try of `tries` for the same
-    /// `view` timed out and its answer arrives within `timeout`, that answer is the result and
-    /// the compositor is not asked again. A caller that tries again after a timeout gets a
-    /// picture once a frame round trip ends, even when one round trip takes longer than
-    /// `timeout`.
+    /// [`Studio::capture`] as one try of `tries`. If a try for the same `view` on the current
+    /// compositor timed out, the retry waits up to `timeout` for its answer. A picture can take
+    /// more than one try to arrive. If the compositor was replaced, the retry asks the current
+    /// compositor for a picture.
     pub fn capture_try(&self, view: View, timeout: Duration, tries: &capture::Tries) -> Result<Capture, StudioError> {
         let v = self.capture_video(view)?;
         capture::ask_again(&v.shared, &v.given_up, view, timeout, tries)

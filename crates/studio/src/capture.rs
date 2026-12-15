@@ -21,50 +21,44 @@ pub(crate) type Pending = Receiver<()>;
 /// One caller's series of still captures, each tried again after the one before it timed out.
 ///
 /// A capture asked with [`crate::Studio::capture_try`] takes the answer to an earlier try of the
-/// same series and view when that answer arrives within its wait, instead of dropping it and
-/// asking again. Use a new `Tries` for each picture: a series that started before a change shows
-/// the canvas from before it. The answers to its tries are kept until it is dropped.
+/// same series, view, and compositor when that answer arrives within its wait. Use a new `Tries`
+/// for each picture. A series can return a picture drawn before the latest change to the canvas.
+/// Dropping the series frees the pictures held by its receivers.
+#[derive(Debug, Default)]
+pub struct Tries(Mutex<Vec<Kept>>);
+
+/// The receiver of a try that timed out, with the compositor mailbox and view it asked.
 #[derive(Debug)]
-pub struct Tries(Arc<()>);
+struct Kept {
+    shared: Weak<RenderShared>,
+    view: View,
+    answer: Answer,
+}
 
 impl Tries {
     /// A series no earlier capture belongs to.
     pub fn new() -> Self {
-        Self(Arc::new(()))
+        Self::default()
     }
 
-    /// Whether `kept` was a try of this series.
-    fn asked(&self, kept: &Kept) -> bool {
-        kept.tries.as_ref().is_some_and(|series| series.ptr_eq(&Arc::downgrade(&self.0)))
-    }
-}
-
-impl Default for Tries {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// A still capture request whose caller stopped waiting before its answer arrived, and what it
-/// was asked for.
-pub(crate) struct Kept {
-    pending: Pending,
-    /// Where the answer arrives, kept only for a try of a series so that a later try can take it.
-    answer: Option<Answer>,
-    view: View,
-    /// The series the request was a try of, if any.
-    tries: Option<Weak<()>>,
-}
-
-impl Kept {
-    /// Whether the request is still in the queue, holding a place there.
-    fn queued(&self) -> bool {
-        matches!(self.pending.try_recv(), Err(TryRecvError::Empty))
+    /// Drop receivers of compositors that no longer run and take the earliest one for `shared`
+    /// and `view`.
+    fn take(&self, shared: &Weak<RenderShared>, view: View) -> Option<Answer> {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|entry| entry.shared.strong_count() > 0);
+        let at = kept.iter().position(|entry| entry.shared.ptr_eq(shared) && entry.view == view)?;
+        Some(kept.remove(at).answer)
     }
 
-    /// Whether a later try of the request's series can still take its answer.
-    fn wanted(&self) -> bool {
-        self.answer.is_some() && self.tries.as_ref().is_some_and(|series| series.strong_count() > 0)
+    /// Keep the receiver of a try of `view` that timed out, ahead of later ones when `first`.
+    fn keep(&self, shared: &Weak<RenderShared>, view: View, answer: Answer, first: bool) {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = Kept { shared: shared.clone(), view, answer };
+        if first {
+            kept.insert(0, entry);
+        } else {
+            kept.push(entry);
+        }
     }
 }
 
@@ -79,7 +73,7 @@ impl Kept {
 /// of [`StudioError::CaptureBusy`]. While the queue has room, it asks at once. Requests still in
 /// the queue when `timeout` ends stay in `given_up`. When a positive `timeout` has run out before
 /// the request is made, the call returns [`StudioError::CaptureTimeout`] without asking.
-pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Kept>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Pending>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
     ask_by(shared, given_up, view, timeout, Instant::now().checked_add(timeout))
 }
@@ -88,7 +82,7 @@ pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Kept>>, view: View
 /// [`StudioError::CaptureTimeout`].
 pub(crate) fn ask_by(
     shared: &RenderShared,
-    given_up: &Mutex<Vec<Kept>>,
+    given_up: &Mutex<Vec<Pending>>,
     view: View,
     timeout: Duration,
     deadline: Option<Instant>,
@@ -96,56 +90,47 @@ pub(crate) fn ask_by(
     ask_as(shared, given_up, view, timeout, deadline, None)
 }
 
-/// [`ask`] as a try of `tries`. A try that times out keeps the receiver of its picture. When an
-/// earlier try of the same series and view timed out, the next try waits within `timeout` for
-/// that answer and returns it, and makes no new request.
+/// [`ask`] as a try of `tries`. A try that times out leaves the receiver of its picture in
+/// `tries`. When an earlier try of the same series, view, and compositor timed out, the next try
+/// waits within `timeout` for that answer.
 pub(crate) fn ask_again(
-    shared: &RenderShared,
-    given_up: &Mutex<Vec<Kept>>,
+    shared: &Arc<RenderShared>,
+    given_up: &Mutex<Vec<Pending>>,
     view: View,
     timeout: Duration,
     tries: &Tries,
 ) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
-    ask_as(shared, given_up, view, timeout, Instant::now().checked_add(timeout), Some(tries))
+    ask_as(shared, given_up, view, timeout, Instant::now().checked_add(timeout), Some((tries, Arc::downgrade(shared))))
 }
 
 fn ask_as(
     shared: &RenderShared,
-    given_up: &Mutex<Vec<Kept>>,
+    given_up: &Mutex<Vec<Pending>>,
     view: View,
     timeout: Duration,
     deadline: Option<Instant>,
-    tries: Option<&Tries>,
+    tries: Option<(&Tries, Weak<RenderShared>)>,
 ) -> Result<Capture, StudioError> {
     let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
-    let give_back = |mut rest: Vec<Kept>| given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut rest);
-    // The lock is not held while waiting, so another caller is not kept waiting for this one.
-    let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
-    let own = earlier.iter().position(|kept| tries.is_some_and(|t| t.asked(kept)) && kept.view == view && kept.answer.is_some());
-    if let Some(at) = own {
-        let kept = earlier.remove(at);
-        if let Some(answer) = &kept.answer {
-            match answer.recv_timeout(left()) {
-                Ok(got) => {
-                    give_back(earlier);
-                    return got.map_err(|e| StudioError::Gpu(e.to_string()));
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    earlier.insert(at, kept);
-                    give_back(earlier);
-                    return Err(StudioError::CaptureTimeout(timeout));
-                }
-                // Dropped unanswered because the frame thread stopped after taking it: ask again.
-                Err(RecvTimeoutError::Disconnected) => {}
+    if let Some((tries, shared)) = &tries
+        && let Some(answer) = tries.take(shared, view)
+    {
+        match answer.recv_timeout(left()) {
+            Ok(got) => return got.map_err(|e| StudioError::Gpu(e.to_string())),
+            Err(RecvTimeoutError::Timeout) => {
+                tries.keep(shared, view, answer, true);
+                return Err(StudioError::CaptureTimeout(timeout));
             }
+            // Dropped unanswered because the frame thread stopped after taking it: ask again.
+            Err(RecvTimeoutError::Disconnected) => {}
         }
     }
-    // Requests the frame thread has taken hold no place. Their answers are kept only for a later
-    // try of a series that still exists.
-    let (queued, taken): (Vec<Kept>, Vec<Kept>) = earlier.into_iter().partition(Kept::queued);
-    let mut earlier = queued;
-    give_back(taken.into_iter().filter(Kept::wanted).collect());
+    let give_back = |mut rest: Vec<Pending>| given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut rest);
+    // The lock is not held while waiting, so another caller is not kept waiting for this one.
+    let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
+    // Requests the frame thread has taken hold no place.
+    earlier.retain(|pending| matches!(pending.try_recv(), Err(TryRecvError::Empty)));
     let (reply, answer) = sync_channel(1);
     let (done, pending) = sync_channel(1);
     let mut request = CaptureRequest { view, reply, done: Some(done) };
@@ -166,23 +151,22 @@ fn ask_as(
         let Some(first) = earlier.first() else {
             return Err(StudioError::CaptureBusy);
         };
-        if let Err(RecvTimeoutError::Timeout) = first.pending.recv_timeout(left()) {
+        if let Err(RecvTimeoutError::Timeout) = first.recv_timeout(left()) {
             give_back(earlier);
             return Err(StudioError::CaptureTimeout(timeout));
         }
-        let taken = earlier.remove(0);
-        if taken.wanted() {
-            give_back(vec![taken]);
-        }
+        earlier.remove(0);
     }
     give_back(earlier);
     match answer.recv_timeout(left()) {
         Ok(Ok(capture)) => Ok(capture),
         Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
         Err(RecvTimeoutError::Timeout) => {
+            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(pending);
             // A capture that is not a try drops the receiver, so a late picture is freed at once.
-            let answer = tries.map(|_| answer);
-            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(Kept { pending, answer, view, tries: tries.map(|t| Arc::downgrade(&t.0)) });
+            if let Some((tries, shared)) = &tries {
+                tries.keep(shared, view, answer, false);
+            }
             Err(StudioError::CaptureTimeout(timeout))
         }
         Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
