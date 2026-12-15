@@ -15,7 +15,9 @@ costs.
   runs it on its recording folder at launch, on a background thread, and
   `studiocraft-cli audio-tracks repair <folder>` runs it from the command line. The disk thread
   holds a lock on `take.journal` for the whole take, and repair skips a take whose journal is
-  locked, so it does not modify a take that another thread or process is still writing.
+  locked, so it does not modify a take that another thread or process is still writing. The lock
+  is removed before the journal closes, so a program the app starts at that moment does not keep
+  a closed take locked.
 - `takes::list(folder)` lists the takes in a recording folder, newest first: each take's name,
   start time, length, track count, size, dropouts, markers and missing files, and whether it
   finished, needs repair or is still being written, read from its journal and the lengths of its

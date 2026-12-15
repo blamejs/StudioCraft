@@ -220,7 +220,9 @@ A change to an audio filter's settings replaces that filter alone. For one block
 21.3 ms at 48 kHz) the old and the new settings both process the audio, and the output crossfades
 from the old settings to the new ones. The source's other audio filters keep running, so the
 audio they still hold (a limiter's look-ahead, for example) plays on. When a running audio filter
-refuses new settings, it keeps its last settings and the error is shown.
+refuses new settings, it keeps its last settings and the error is shown. Switching the program
+scene does not start audio filters again either: a source that the new scene adds or removes
+fades in or out with its filters still running, so a compressor or limiter keeps its state.
 
 [MECHANICS.md](../MECHANICS.md#video) lists each filter's default values and limits.
 
