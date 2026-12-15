@@ -23,6 +23,8 @@ base64.workspace = true
 [dev-dependencies]
 # Reading the pictures render_preview returns.
 image.workspace = true
+# A port that refuses connections while the test runs.
+socket2.workspace = true
 
 [lints]
 workspace = true

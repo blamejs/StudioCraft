@@ -854,8 +854,8 @@ const TLS_END_WAIT: Duration = Duration::from_secs(1);
 /// Ends a TLS session that [`reach`] opened: sends close_notify, shuts the sending side, and reads
 /// until the server closes its side, for at most [`TLS_END_WAIT`] and never past `deadline`. A
 /// TLS 1.3 server sends session tickets after the handshake; a socket closed with those bytes
-/// unread sends the server a reset instead of a clean end. Errors here do not change the result of
-/// the check.
+/// unread sends the server a reset instead of a clean end. The bytes read after close_notify are
+/// dropped without TLS decoding them. Errors here do not change the result of the check.
 #[cfg(feature = "rtmps")]
 fn end_tls(mut t: Transport, deadline: Instant) {
     t.set_deadline(Some(deadline.min(Instant::now() + TLS_END_WAIT)));
@@ -864,7 +864,7 @@ fn end_tls(mut t: Transport, deadline: Instant) {
     }
     let mut buf = [0u8; 4096];
     loop {
-        match t.read_blocking(&mut buf) {
+        match t.read_socket(&mut buf) {
             Ok(0) => return,
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

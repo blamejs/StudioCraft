@@ -55,8 +55,10 @@ crossbeam-queue = "0.3"
 crossbeam-utils = "0.8"
 # The subscriber list a packet fan-out reads without a lock.
 arc-swap = "1"
-# Tests and benches only: a global allocator that counts allocations.
+# The packet fan-out bench only: a global allocator that counts allocations on every thread.
 stats_alloc = "0.1"
+# Tests only: a global allocator that counts each thread's allocations on that thread.
+alloc_count = { version = "0.4.0", default-features = false }
 # RTMPS: TLS with the ring provider, and the system's certificate checks.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"

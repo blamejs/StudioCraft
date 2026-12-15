@@ -27,6 +27,7 @@ craft-hwenc-native = { workspace = true, optional = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
 stats_alloc = { workspace = true }
+alloc_count = { workspace = true }
 
 [[bench]]
 name = "fanout"

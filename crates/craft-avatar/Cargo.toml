@@ -16,4 +16,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-stats_alloc = { workspace = true }
+alloc_count = { workspace = true }

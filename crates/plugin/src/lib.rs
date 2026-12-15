@@ -83,6 +83,14 @@ pub trait Plugin: Send + Sync {
     fn lists_stamp(&self) -> Option<u64> {
         None
     }
+    /// A value that changes when the system reports that the devices the schema lists changed,
+    /// read without waiting on the system or on another thread, so an open Properties window
+    /// reads it every frame. `None` while the system sends no such notices, or while the plug-in
+    /// cannot list the devices from them; the window then reads [`Plugin::lists_stamp`] every few
+    /// seconds instead.
+    fn lists_generation(&self) -> Option<u64> {
+        None
+    }
     /// Settings written by version `from` brought up to [`Plugin::version`].
     fn migrate(&self, from: u32, settings: Settings) -> Settings {
         let _ = from;
