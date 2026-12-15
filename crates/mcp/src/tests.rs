@@ -717,9 +717,15 @@ fn transition_tools_set_the_kind_and_length() {
     ok_json(&call(&mut s, "studio_transition", json!({"kind": "cut"})));
 }
 
+/// A server on the system's graphics device whose `render_preview` waits for the picture however
+/// long the compositor takes to draw it.
+fn drawing_server() -> Server {
+    Server::new(Box::new(Headless::new().unwrap().without_preview_time_limits())).unwrap()
+}
+
 #[test]
 fn render_preview_returns_an_image_or_says_nothing_is_drawn() {
-    let mut s = Server::new(Box::new(Headless::new().unwrap())).unwrap();
+    let mut s = drawing_server();
     let reply = call(&mut s, "render_preview", json!({"max_side": 64}));
     let r = &reply["result"];
     if r["isError"] == true {
@@ -735,7 +741,7 @@ fn render_preview_returns_an_image_or_says_nothing_is_drawn() {
 
 #[test]
 fn render_preview_waits_for_the_transition_and_new_sources() {
-    let mut s = Server::new(Box::new(Headless::new().unwrap())).unwrap();
+    let mut s = drawing_server();
     ok_json(&call(&mut s, "transition_set", json!({"kind": "fade", "ms": 1000})));
     ok_json(&call(&mut s, "scene_add", json!({"name": "Intro"})));
     let fill = json!({"color": "#ff0000ff", "width": 1920, "height": 1080});
@@ -1137,11 +1143,16 @@ fn remote_refuses_other_hosts_and_bad_tokens() {
         assert!(matches!(Remote::new(target, TOKEN), Err(McpError::BadTarget(_))), "{target}");
     }
     assert!(matches!(Remote::new("9876", "short"), Err(McpError::Token(_))));
-    // Nothing listens: the error names the address.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut r = Remote::new(&free.to_string(), TOKEN).unwrap();
+    // A socket bound to a port without listening refuses connections, and while it is open no
+    // other test's server or host service can listen on that port. The error names the address.
+    let reserved = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    reserved.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    let port = reserved.local_addr().unwrap().as_socket().unwrap().port();
+    let mut r = Remote::new(&port.to_string(), TOKEN).unwrap();
     let err = r.call("document.inspect", json!({})).unwrap_err();
-    assert!(matches!(err, McpError::Connect { .. }), "{err:?}");
+    let want = format!("127.0.0.1:{port}");
+    assert!(matches!(&err, McpError::Connect { addr, .. } if *addr == want), "{err:?}");
+    drop(reserved);
 }
 
 /// Each control request the fake window read: its method and params.

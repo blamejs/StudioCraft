@@ -156,7 +156,12 @@ because the system stopped scheduling its thread, the source opens no new captur
 callback has left, and then empties the queue again.
 
 A settings form, each check of the list's stamp by an open form, and an `app_audio.list` request
-keep the discovery thread running for 60 s without a source.
+keep the discovery thread running for 60 s without a source. An open Properties window reads the
+list's generation every frame without a lock, and at most once a second that read extends the
+60 s, also without a lock. Once the window closes, nothing extends the time, and without a source
+the thread stops when it ends. While the discovery thread does not run or is stuck in a system
+call, the source gives the window no generation, and the window checks the stamp on another
+thread every 3 seconds, which starts the thread or replaces the stuck one.
 
 ### Screen capture threads
 
@@ -277,11 +282,30 @@ runs starts when it ends, and the earlier reply is dropped. Closing the window w
 sends the change with the choices after it at their defaults. When the source's settings change
 elsewhere while a change waits, the change made elsewhere is kept.
 
-**Plugged-in devices.** Every 3 seconds the window asks the source on another thread for
+**Plugged-in devices.** Every frame the window reads `Plugin::lists_generation`, a value that
+changes when the system reports that the source's devices changed, and reads the lists again when
+the value changed. While the lists are being read, the window does not compare the value, so each
+read ends and its lists are shown; the first frame after the read compares the value with the one
+the read took. The camera source gives the generation of the camera watch on Windows and Linux
+while the watch's notices arrive and its last listing of the cameras worked. The Application audio
+capture source gives a generation of the application list while the discovery thread runs and is
+not stuck. It changes when the thread publishes a list in which an application started or quit,
+or its name or path changed, so the change shows at the next frame. When a source gives `None`
+(the camera source on macOS, while the watch's listing fails, or after its notices
+stopped), every 3 seconds the window asks the source on another thread for
 `Plugin::lists_stamp`, a value that changes when its devices change, and reads the lists again
 when the value changed. The camera source hashes its list of cameras, which does not open them.
-Each read of the lists also takes the value, just before it reads them. A source that returns
-`None` is not asked again.
+Each read of the lists also takes both values, just before it reads them. A source whose stamp is
+`None` is not asked for it again.
+
+**Other device lists.** The audio input and output capture sources hash their device lists, and
+the display capture source hashes the display list. The window capture source hashes the program
+and title of each window in any order, so bringing another window to the front does not change the
+value. The staged windows source hashes both the window list, in the same way, and the display
+list. When a device, display or window appears, goes away or changes its entry in the list while
+the Properties window is open, the Properties window reads the lists again at the next look. On
+Linux, where the system picker chooses the display or window, the display and window capture
+sources return `None`.
 
 ### Mixer thread
 
@@ -292,7 +316,8 @@ queue.
 
 Each input's delay line holds 5 s of audio (the longest offset) and is allocated with the input
 list on the sending thread. A new input list takes over the delay lines of the sources it keeps, so
-their delayed audio still plays.
+their delayed audio still plays. A program scene switch sends no input list: the mixer is told
+which sources are now heard, and those inputs fade in or out with their filters still running.
 
 The clipped mix also feeds a `craft-audio-dsp` loudness meter (momentary, short-term, integrated,
 loudness range and true peak), whose readings the mixer publishes after every block without locks.

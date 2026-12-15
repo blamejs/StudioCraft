@@ -1,16 +1,17 @@
 //! The noise gate, compressor and limiter neither allocate nor free memory per block while they
 //! process audio and write their gain-reduction readings, and reading the meters does not either.
-//! This file holds one test, so no other test in the same process allocates while it counts.
+//! The counter counts only this test's thread, so the test harness's own allocations on its main
+//! thread are not counted.
 
 use std::alloc::System;
 
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use alloc_count::{AllocCounter, AllocSnapshot};
 use studiocraft_media::audio::BLOCK_SAMPLES;
 use studiocraft_plugin::{Filter, FilterInstance};
 use studiocraft_sources::filters::{Compressor, Limiter, NoiseGate};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 #[test]
 fn metered_filters_process_blocks_without_allocating() {
@@ -33,11 +34,11 @@ fn metered_filters_process_blocks_without_allocating() {
     };
     // Warm up, then count about ten seconds of blocks that swing between loud and quiet.
     run(&mut filters, 50);
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     let deepest = run(&mut filters, 470);
-    let stats = region.change();
+    let stats = snapshot.elapsed();
     assert!(deepest > 1.0, "the meters moved ({deepest} dB)");
-    assert_eq!(stats.allocations, 0, "{stats:?}");
-    assert_eq!(stats.deallocations, 0, "{stats:?}");
-    assert_eq!(stats.reallocations, 0, "{stats:?}");
+    assert_eq!(stats.alloc_calls, 0, "{stats:?}");
+    assert_eq!(stats.dealloc_calls, 0, "{stats:?}");
+    assert_eq!(stats.realloc_calls, 0, "{stats:?}");
 }
