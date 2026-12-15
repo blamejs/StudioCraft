@@ -1137,11 +1137,16 @@ fn remote_refuses_other_hosts_and_bad_tokens() {
         assert!(matches!(Remote::new(target, TOKEN), Err(McpError::BadTarget(_))), "{target}");
     }
     assert!(matches!(Remote::new("9876", "short"), Err(McpError::Token(_))));
-    // Nothing listens on port 1: the error names the address. A listener bound to port 0 is never
-    // given a port below 1024, so another test's server cannot take it.
-    let mut r = Remote::new("1", TOKEN).unwrap();
+    // A socket bound to a port without listening refuses connections, and while it is open no
+    // other test's server or host service can listen on that port. The error names the address.
+    let reserved = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    reserved.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    let port = reserved.local_addr().unwrap().as_socket().unwrap().port();
+    let mut r = Remote::new(&port.to_string(), TOKEN).unwrap();
     let err = r.call("document.inspect", json!({})).unwrap_err();
-    assert!(matches!(&err, McpError::Connect { addr, .. } if addr == "127.0.0.1:1"), "{err:?}");
+    let want = format!("127.0.0.1:{port}");
+    assert!(matches!(&err, McpError::Connect { addr, .. } if *addr == want), "{err:?}");
+    drop(reserved);
 }
 
 /// Each control request the fake window read: its method and params.

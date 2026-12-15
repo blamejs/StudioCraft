@@ -89,6 +89,8 @@ candle-nn = { version = "0.11.1", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 # Tests only: temporary folders.
 tempfile = "3"
+# Tests only: a socket bound to a port without listening on it, which refuses connections.
+socket2 = "0.6"
 
 # gpu (the wgpu eframe and egui-wgpu use)
 wgpu = "30"
