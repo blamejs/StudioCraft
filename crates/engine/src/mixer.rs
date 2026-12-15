@@ -413,6 +413,9 @@ pub struct Mixer {
     retired_filters: Arc<RetiredFilters>,
     taps_applied: Arc<AtomicU64>,
     sent: AtomicU64,
+    /// The number of the last command the mixer may take ([`Mixer::commit`]). The mixer leaves
+    /// a queued command with a higher number for the next block.
+    committed: Arc<AtomicU64>,
     master: Arc<Levels>,
     loudness: Arc<Loudness>,
     stop: Arc<AtomicBool>,
@@ -429,10 +432,11 @@ impl Mixer {
         state.retired_filters = Arc::clone(&m.retired_filters);
         state.taps_applied = Arc::clone(&m.taps_applied);
         state.loudness = Arc::clone(&m.loudness);
-        let queues = m.queues().map(Arc::clone);
+        let queues = m.queues().list.map(Arc::clone);
+        let committed = Arc::clone(&m.committed);
         let settings = Arc::clone(&m.settings);
         let s = Arc::clone(&m.stop);
-        std::thread::Builder::new().name("audio mixer".into()).spawn(move || run(clock, queues, &settings, &s, state))?;
+        std::thread::Builder::new().name("audio mixer".into()).spawn(move || run(clock, queues, &committed, &settings, &s, state))?;
         Ok(m)
     }
 
@@ -451,6 +455,7 @@ impl Mixer {
             retired_filters: Arc::new(Fifo::new(RETIRED_FILTERS)),
             taps_applied: Arc::new(AtomicU64::new(0)),
             sent: AtomicU64::new(0),
+            committed: Arc::new(AtomicU64::new(0)),
             master: Arc::new(Levels::default()),
             loudness: Arc::new(Loudness::default()),
             stop: Arc::new(AtomicBool::new(true)),
@@ -461,6 +466,22 @@ impl Mixer {
     /// that one sender at a time pushes, which bounds what the mixer can retire between two frees
     /// ([`RETIRED_LISTS`], [`RETIRED_FILTERS`]).
     pub fn send(&mut self, cmd: MixerCmd) {
+        self.push(cmd);
+        self.commit();
+    }
+
+    /// Let the mixer take every command pushed so far ([`Mixer::push`]). The mixer takes the queued
+    /// commands of one commit before the same block, so a scene switch pushed whole never plays a
+    /// block with one source faded and another not yet.
+    pub fn commit(&self) {
+        self.committed.store(self.sent.load(Ordering::Relaxed), Ordering::Release);
+    }
+
+    /// Queue `cmd` for the mixer thread, which takes it once [`Mixer::commit`] follows. Balance and
+    /// mono changes, fade times and holds take effect as each is pushed. A sender that finds a push
+    /// dropped a queued command ([`Mixer::control_dropped`]) can push a whole input list before
+    /// the commit, so the mixer never plays a block with only part of the dropped change.
+    pub fn push(&mut self, cmd: MixerCmd) {
         self.free_retired();
         let n = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
         match cmd {
@@ -502,9 +523,10 @@ impl Mixer {
         self.settings.store(pack_settings(count.wrapping_add(1), fade.unwrap_or(ms), hold.unwrap_or(held)), Ordering::Release);
     }
 
-    /// The queues in the order the mixer thread takes them ([`drain`]).
-    fn queues(&self) -> [&Arc<CmdQueue>; 4] {
-        [&self.taps, &self.outputs, &self.control, &self.gains]
+    /// The queues in the order the mixer thread takes them ([`drain`]), with the number of the
+    /// last command it may take.
+    fn queues(&self) -> Queues<'_> {
+        Queues { list: [&self.taps, &self.outputs, &self.control, &self.gains], committed: &self.committed }
     }
 
     /// Free the input lists, tap sets and filter instances the mixer handed back, on this thread.
@@ -679,6 +701,9 @@ pub struct MixState {
     /// The number of the input list in use: a fader move sent before it is older than the
     /// gains the list carries.
     inputs_sent: u64,
+    /// For each queue ([`Mixer::queues`]), a command taken from it that was sent after the last
+    /// commit the mixer read, which it applies once a later commit covers it ([`drain`]).
+    waiting: [Option<(u64, Cmd)>; 4],
     /// The taps of the take of audio tracks in progress.
     taps: Option<Arc<TapSet>>,
     retired_taps: Arc<RetiredTaps>,
@@ -711,6 +736,7 @@ impl MixState {
             settings_read: 0,
             hold: 1.0,
             inputs_sent: 0,
+            waiting: [None, None, None, None],
         };
         s.set_fade_ms(SCENE_FADE_MS);
         s
@@ -1102,20 +1128,38 @@ fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlo
 /// queues, so every command popped comes with the fade time and hold sent before it. All of them
 /// apply before the next block, so a tap set applied ahead of an input list sent before it still
 /// reaches that list.
-fn drain(queues: [&Arc<CmdQueue>; 4], settings: &AtomicU64, state: &mut MixState) {
-    for q in queues {
-        while let Some((n, c)) = q.pop() {
+///
+/// Only commands the sender has committed apply ([`Mixer::commit`]). The first command a queue
+/// gives that was sent after the commit read here waits in the state, and the rest of that queue
+/// waits behind it, until a later drain reads a commit that covers it.
+fn drain(queues: Queues<'_>, settings: &AtomicU64, state: &mut MixState) {
+    let committed = queues.committed.load(Ordering::Acquire);
+    for (i, q) in queues.list.into_iter().enumerate() {
+        let mut next = state.waiting.get_mut(i).and_then(Option::take).or_else(|| q.pop());
+        while let Some((n, c)) = next {
+            if let Some(waiting) = state.waiting.get_mut(i).filter(|_| n > committed) {
+                *waiting = Some((n, c));
+                break;
+            }
             state.apply_sent(n, c);
+            next = q.pop();
         }
     }
     state.read_settings(settings.load(Ordering::Acquire));
 }
 
-fn run(clock: MasterClock, queues: [Arc<CmdQueue>; 4], settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
+/// The mixer's command queues in the order it takes them, and the number of the last command the
+/// sender committed.
+struct Queues<'a> {
+    list: [&'a Arc<CmdQueue>; 4],
+    committed: &'a AtomicU64,
+}
+
+fn run(clock: MasterClock, queues: [Arc<CmdQueue>; 4], committed: &AtomicU64, settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
     let mut pacer = Pacer::new(clock, block_rate());
     while !stop.load(Ordering::Relaxed) {
         let t = pacer.wait();
-        drain(queues.each_ref(), settings, &mut state);
+        drain(Queues { list: queues.each_ref(), committed }, settings, &mut state);
         state.tick(t.pts);
     }
 }
@@ -1818,6 +1862,38 @@ mod tests {
             m.tick(Tick(i));
         }
         assert!(last(&out).iter().all(|s| (s - 0.6).abs() < 1e-6), "faded back in");
+    }
+
+    /// A scene switch sent as one change applies whole: a block the mixer starts while the sender
+    /// is still pushing it keeps the old scene's sources as they were, so the program never has a
+    /// block with neither scene heard.
+    #[test]
+    fn a_scene_switch_applies_whole_even_when_a_block_starts_partway_through_sending_it() {
+        let mut mixer = Mixer::detached();
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        let (a, b) = (Arc::new(AudioOut::default()), Arc::new(AudioOut::default()));
+        let out = Arc::new(Fifo::new(8));
+        mixer.send(MixerCmd::FadeMs(0));
+        mixer.send(MixerCmd::AddOutput { id: 1, queue: Arc::clone(&out) });
+        mixer.send(MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0, input(2, &b, 1.0, false).0]));
+        let block = |m: &mut MixState, mixer: &Mixer, t: i64| {
+            drain(mixer.queues(), &mixer.settings, m);
+            feed(&a, 0.5);
+            feed(&b, 0.25);
+            m.tick(Tick(t));
+            mixed(&out).first().copied()
+        };
+        assert_eq!(block(&mut m, &mixer, 0), Some(0.5), "the first scene plays");
+        // The mixer starts a block after the first half of the switch is queued.
+        mixer.push(MixerCmd::Active { source: SourceId(1), active: false });
+        assert_eq!(block(&mut m, &mixer, 1), Some(0.5), "the half-sent switch waits");
+        mixer.push(MixerCmd::Active { source: SourceId(2), active: true });
+        mixer.commit();
+        assert_eq!(block(&mut m, &mixer, 2), Some(0.25), "the whole switch applies in one block");
+        // A command sent on its own after the switch applies at the next block.
+        mixer.send(MixerCmd::Gain { source: SourceId(2), gain: 2.0, muted: false });
+        assert_eq!(block(&mut m, &mixer, 3), Some(0.5));
+        assert!(m.waiting.iter().all(Option::is_none), "nothing is left waiting");
     }
 
     #[test]
