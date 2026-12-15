@@ -126,7 +126,8 @@ impl Reblocker {
 
     /// Drop `frames` frames (below 0) or insert them (above 0) in the next block that completes,
     /// at its quietest point. A block that already lost a run while it was being filled keeps the
-    /// request for the block after it, so no block has more than one run. The amount is kept
+    /// request for the block after it, and an inserted run ends within its block, so no block has
+    /// more than one run. The amount is kept
     /// within ± [`MAX_ADJUST_FRAMES`], and a later call replaces a request that has not run yet; 0
     /// cancels it.
     pub fn adjust(&mut self, frames: i32) {
@@ -181,8 +182,10 @@ impl Reblocker {
     /// Carry out the request [`Reblocker::adjust`] left on the full block. The quietest stretch of
     /// the run's length and two frames more is found in one pass over the block. A drop takes out
     /// the run between that stretch's first and last frames, which then meet. An insert puts the
-    /// run in the middle of the stretch, as a straight line between the frames on either side.
-    /// The block's capacity holds the inserted frames, so nothing is allocated.
+    /// run in the middle of the stretch, as a straight line between the frames on either side; it
+    /// looks only at stretches whose middle leaves room for the run before the end of the block,
+    /// so the whole run is in this block and none of it is carried into the next one. The block's
+    /// capacity holds the inserted frames, so nothing is allocated.
     fn run_adjust(&mut self) {
         if self.shortened {
             return;
@@ -201,7 +204,8 @@ impl Reblocker {
         };
         let mut sum: f64 = (0..span).map(|f| energy(&self.block, f)).sum();
         let (mut best, mut best_sum) = (0, sum);
-        for start in 1..=frames - span {
+        let last = if want > 0 { (frames - run).saturating_sub(span / 2).min(frames - span) } else { frames - span };
+        for start in 1..=last {
             sum += energy(&self.block, start + span - 1) - energy(&self.block, start - 1);
             if sum < best_sum {
                 (best, best_sum) = (start, sum);
@@ -376,6 +380,48 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0], longer[..BLOCK_SAMPLES]);
         assert_eq!(out[1], longer[BLOCK_SAMPLES..BLOCK_SAMPLES * 2], "the next block starts with the frames the run pushed out");
+    }
+
+    #[test]
+    fn a_run_inserted_at_the_end_of_a_block_ends_with_it_and_the_next_block_takes_the_next_request() {
+        // Loud except for the last 98 frames of the first block, a faint ramp. A run in the middle
+        // of that stretch would carry 47 frames into the second block, so the run goes in the
+        // middle of the quietest stretch that leaves room for it, after frame 927, and ends with
+        // the first block.
+        let quiet = BLOCK_FRAMES - MAX_ADJUST_FRAMES - 2..BLOCK_FRAMES;
+        let input: Vec<f32> = (0..=BLOCK_FRAMES * 2)
+            .flat_map(|f| {
+                let loud = if f % 2 == 0 { 0.8 } else { -0.8 };
+                let s = if quiet.contains(&f) { (f - quiet.start) as f32 * 1e-5 } else { loud };
+                [s, s]
+            })
+            .collect();
+        // The input with a run inserted between frames `at - 1` and `at`.
+        let with_run_at = |at: usize| -> Vec<f32> {
+            let (a, b) = (input[(at - 1) * 2], input[at * 2]);
+            let run = (0..MAX_ADJUST_FRAMES).flat_map(|i| {
+                let t = (i + 1) as f32 / (MAX_ADJUST_FRAMES + 1) as f32;
+                [a + (b - a) * t; 2]
+            });
+            input[..at * 2].iter().copied().chain(run).chain(input[at * 2..].iter().copied()).collect()
+        };
+        let max = MAX_ADJUST_FRAMES as i32;
+        let mut r = Reblocker::new(48_000, 2);
+        r.adjust(max);
+        let (first, rest) = input.split_at((BLOCK_FRAMES + 1) * 2);
+        let out = blocks(&mut r, first);
+        assert_eq!(r.take_adjusted(), max);
+        let at = BLOCK_FRAMES - MAX_ADJUST_FRAMES;
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], with_run_at(at)[..BLOCK_SAMPLES], "the whole run is in the first block");
+        // The frames the run pushed out start the second block, which holds only the next run: it
+        // goes in the middle of the 96 silent frames at its start and the 2 loud frames after them.
+        r.adjust(max);
+        let out = blocks(&mut r, &rest[..(BLOCK_FRAMES - MAX_ADJUST_FRAMES) * 2]);
+        assert_eq!(r.take_adjusted(), max);
+        let second = with_run_at(at + (MAX_ADJUST_FRAMES + 2) / 2);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], second[at * 2..at * 2 + BLOCK_SAMPLES], "one run in the second block");
     }
 
     #[test]

@@ -297,7 +297,8 @@ seconds after; until then the mixer may still drop or miss blocks. Once the devi
 source moves the rate to its limit, and while the amount waiting when the device's audio arrives
 is more than half a block away from 2.5 blocks, it drops or inserts 96 samples (2 ms) at the
 quietest point of the next block, at most once a block. An inserted run is a straight line
-between the samples on either side of it. The runs keep up with a device up to 5% fast or slow
+between the samples on either side of it, at the quietest point that leaves room for the whole
+run before the end of the block. The runs keep up with a device up to 5% fast or slow
 with device buffers of up to 1024 samples, and up to 2% with buffers of 2048 samples. A device that loses or gains more than about 4 ms of
 audio at once also counts as past the limit for a few seconds, and gets runs until the amount
 waiting is back within half a block.

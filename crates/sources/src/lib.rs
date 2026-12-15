@@ -245,7 +245,9 @@ impl DriftLoop {
         };
         let error = DRIFT_TARGET_BLOCKS - smoothed;
         self.integral = (self.integral + DRIFT_INTEGRAL_GAIN * error * dt).clamp(-MAX_RATIO_OFFSET, MAX_RATIO_OFFSET);
-        // A device past the limit needs the ratio at that limit for as long as it stays past it.
+        // A device past the limit needs the ratio at that limit for as long as it stays past it. The
+        // ratio still moves there at the slew limit, since a device that loses or gains a few
+        // milliseconds of audio at once also counts as past it for a few seconds.
         let wanted = match self.past_limit {
             0 => DRIFT_GAIN * error + self.integral,
             past => f64::from(past) * MAX_RATIO_OFFSET,
@@ -292,10 +294,11 @@ impl AudioFeed {
     /// by 0.2 blocks more than they would have with the ratio at the limit all along, checked from
     /// 4 seconds after the mixer starts reading. That count does not depend on when the mixer
     /// reads or on the blocks it drops from a full queue. A device that loses or gains that much
-    /// audio at once counts too, for a few seconds. For such a device the ratio goes
-    /// to its limit, and while the queue a push measures is more than half a block away from 2.5
+    /// audio at once counts too, for a few seconds. For such a device the ratio moves
+    /// to its limit at the same 20 parts per million per second, and while the queue a push measures is more than half a block away from 2.5
     /// blocks the feed drops or inserts a run of up to [`MAX_ADJUST_FRAMES`] frames at the
-    /// quietest point of a block, at most once a block, and counts it in
+    /// quietest point of a block (for an insert, the quietest point that leaves room for the whole
+    /// run before the end of the block), at most once a block, and counts it in
     /// [`FeedStats::drift_drops`] or [`FeedStats::drift_inserts`]. While the mixer is not
     /// reading, the feed keeps the ratio it had.
     pub fn keep_in_step(mut self) -> Self {
@@ -772,7 +775,7 @@ mod tests {
             let run = drift_run(feed, &audio, ppm, 480, 60.0, 0.0);
             assert_eq!((run.missing, run.dropped), (0, 0), "{ppm} ppm: blocks missing and dropped from 30 s to 60 s");
             assert!(run.runs_at_half.0 + run.runs_at_half.1 > 0, "{ppm} ppm: runs in the first 30 s");
-            // Once the device is found past the limit, the ratio goes straight there.
+            // Once the device is found past the limit, the ratio moves there at its slew limit.
             let limit = 1.0 - MAX_RATIO_OFFSET * ppm.signum();
             assert!((run.feed.ratio() - limit).abs() < 1e-9, "{ppm} ppm: the ratio {} is at its limit {limit}", run.feed.ratio());
         }
