@@ -219,6 +219,20 @@ pub trait FilterInstance: Send {
     fn video_effect(&self) -> Option<VideoEffect> {
         None
     }
+    /// Take the work a video filter finished off the interface thread since the last call, such
+    /// as a picture it read from a file. `Ok(true)` when [`video_effect`](Self::video_effect)
+    /// returns a new pass, so the compositor needs a new plan; an error when that work failed,
+    /// which leaves the pass as it was. The studio calls it once per interface frame, so it must
+    /// not wait.
+    fn poll(&mut self) -> Result<bool, PluginError> {
+        Ok(false)
+    }
+    /// Whether work started off the interface thread has not been taken by [`poll`](Self::poll)
+    /// yet, so the pass may still change. A picture of the filter's source taken meanwhile shows
+    /// the pass as it was before that work.
+    fn busy(&self) -> bool {
+        false
+    }
     /// Process one interleaved stereo block in place (audio filters).
     fn process_audio(&mut self, block: &mut [f32]) {
         let _ = block;
@@ -311,6 +325,8 @@ mod tests {
         }
         assert!(Plain.meter().is_none());
         assert_eq!(Plain.latency_frames(), 0);
+        assert!(matches!(Plain.poll(), Ok(false)), "nothing finished off the interface thread");
+        assert!(!Plain.busy(), "no work runs off the interface thread");
     }
 
     #[test]

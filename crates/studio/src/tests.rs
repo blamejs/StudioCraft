@@ -110,6 +110,9 @@ fn a_cut_switches_at_once() {
 }
 
 mod scene_thumbnails {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
     use super::*;
 
     /// The source ids each requested scene picture draws, bottom to top, in slot order.
@@ -235,6 +238,164 @@ mod scene_thumbnails {
         assert!(s.thumbnail_views().is_none(), "one slot for two scenes");
         s.run("scene.thumbnails", &json!({"scenes": ["Two"]})).unwrap();
         assert!(s.thumbnail_views().is_some());
+    }
+
+    /// What a [`Later`] filter's work comes to at its next poll: its pass, or an error.
+    type Outcome = Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+
+    /// A video filter whose pass appears once the test finishes its work, as a filter that reads a
+    /// file on a thread of its own does. It counts the settings it takes, and is busy from when the
+    /// test sets `busy` until a poll takes the outcome.
+    struct Later {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+    }
+    impl studiocraft_plugin::Plugin for Later {
+        fn id(&self) -> &'static str {
+            "test_later"
+        }
+        fn name(&self) -> &'static str {
+            "Later"
+        }
+        fn schema(&self) -> studiocraft_plugin::SettingsSchema {
+            studiocraft_plugin::SettingsSchema::new(vec![])
+        }
+    }
+    impl studiocraft_plugin::Filter for Later {
+        fn target(&self) -> studiocraft_plugin::FilterTarget {
+            studiocraft_plugin::FilterTarget::Video
+        }
+        fn create(&self, _: &Settings) -> Result<Box<dyn studiocraft_plugin::FilterInstance>, PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(Box::new(LaterInstance {
+                outcome: Arc::clone(&self.outcome),
+                updates: Arc::clone(&self.updates),
+                busy: Arc::clone(&self.busy),
+                ready: false,
+            }))
+        }
+    }
+    struct LaterInstance {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+        ready: bool,
+    }
+    impl studiocraft_plugin::FilterInstance for LaterInstance {
+        fn update(&mut self, _: &Settings) -> Result<(), PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<bool, PluginError> {
+            let outcome = self.outcome.lock().unwrap().take();
+            if outcome.is_some() {
+                self.busy.store(false, SeqCst);
+            }
+            match outcome {
+                None => Ok(false),
+                Some(Ok(())) => {
+                    self.ready = true;
+                    Ok(true)
+                }
+                Some(Err(e)) => Err(PluginError::Failed(e)),
+            }
+        }
+        fn busy(&self) -> bool {
+            self.busy.load(SeqCst)
+        }
+        fn video_effect(&self) -> Option<studiocraft_plugin::VideoEffect> {
+            let wgsl = "fn effect(color: vec4<f32>, uv: vec2<f32>, size: vec2<f32>, p0: vec4<f32>, p1: vec4<f32>) -> vec4<f32> { return color; }";
+            self.ready.then(|| studiocraft_plugin::VideoEffect::new("test_later", wgsl, [0.0; studiocraft_plugin::VIDEO_EFFECT_PARAMS]))
+        }
+    }
+
+    /// A studio that has the [`Later`] filter, with its outcome, its count of settings taken and
+    /// its busy flag.
+    fn later_studio() -> (Studio, Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let ffmpeg: FfmpegSetting = Arc::new(RwLock::new(String::new()));
+        let captions = Arc::new(CaptionBoard::new());
+        let mut registry = builtin_registry(&ffmpeg, &captions).unwrap();
+        let (outcome, updates, busy): (Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) = Default::default();
+        let later = Later { outcome: Arc::clone(&outcome), updates: Arc::clone(&updates), busy: Arc::clone(&busy) };
+        registry.register_filter(Arc::new(later)).unwrap();
+        let s = Studio::new(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), small_profile(), Arc::new(registry), ffmpeg, captions);
+        (s, outcome, updates, busy)
+    }
+
+    /// A video filter whose pass changes after work it did off the interface thread reaches the
+    /// compositor at the next tick, without another change to the collection. Work that failed is
+    /// reported, and the filter takes its settings again at the next sync.
+    #[test]
+    fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
+        let (mut s, outcome, updates, _) = later_studio();
+        s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        s.run("scene.thumbnails", &json!({"scenes": ["Scene"]})).unwrap();
+        s.tick();
+        let passes = |s: &Studio| {
+            let sent = s.video.as_ref().and_then(|v| v.thumbnails_sent.clone()).expect("the scene picture is asked for");
+            sent.scenes[0].items.iter().map(|i| i.effects.len()).sum::<usize>()
+        };
+        let sends = |s: &Studio| s.video.as_ref().map_or(0, |v| v.thumbnail_sends);
+        assert_eq!(passes(&s), 0, "the filter has no pass yet");
+        let before = sends(&s);
+        s.tick();
+        assert_eq!(sends(&s), before, "nothing changed");
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "the new pass is sent at once");
+        assert_eq!(passes(&s), 1);
+        s.take_notices();
+
+        let taken = updates.load(SeqCst);
+        *outcome.lock().unwrap() = Some(Err("the picture cannot be read".into()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "a failure leaves the pass as it was");
+        let notices: Vec<String> = s.take_notices().iter().map(Notice::text).collect();
+        assert!(notices.iter().any(|n| n == "Later: the picture cannot be read"), "{notices:?}");
+        s.run("source.add", &json!({"kind": "color", "name": "Other"})).unwrap();
+        s.tick();
+        assert_eq!(updates.load(SeqCst), taken + 1, "the filter takes its settings again");
+    }
+
+    /// A picture taken while an enabled video filter of a shown source still reads its picture
+    /// would show the filter as it was, so the view is not settled until a poll takes the work.
+    #[test]
+    fn a_view_waits_for_a_shown_source_s_filter_to_finish_its_work() {
+        let (mut s, outcome, _, busy) = later_studio();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
+        s.tick();
+        let (tx, shown) = std::sync::mpsc::sync_channel(1);
+        assert!(s.notify_source_shown(card, tx), "the card runs");
+        shown.recv().unwrap();
+        assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
+
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+        let enable = |s: &mut Studio, enabled: bool| {
+            s.run("filter.enable", &json!({"source": "Card", "filter": filter, "enabled": enabled})).unwrap();
+            s.tick();
+        };
+        enable(&mut s, false);
+        assert!(s.view_settled(View::Program), "a disabled filter is not drawn");
+        enable(&mut s, true);
+        assert!(!s.view_settled(View::Program));
+        s.run("item.visible", &json!({"item": "Card", "visible": false})).unwrap();
+        s.tick();
+        assert!(s.view_settled(View::Program), "a hidden item is not drawn");
+        s.run("item.visible", &json!({"item": "Card", "visible": true})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program));
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert!(s.view_settled(View::Program), "the tick took the picture");
     }
 }
 
@@ -1218,20 +1379,20 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
     // No frame thread runs: the test takes the requests and answers them itself.
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
+    let zero = || capture::ask(&shared, &given_up, View::Program, Duration::ZERO);
     for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
-        assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+        assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     }
-    assert_eq!(shared.captures.len(), 1, "the tries wait for the first request instead of adding more");
+    assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
     let asked_again = AtomicBool::new(false);
     let got = std::thread::scope(|scope| {
         let frame_thread = scope.spawn(|| {
-            let first = shared.captures.pop().unwrap();
-            first.reply.send(Ok(still(1))).unwrap();
-            // The waiting call asks again once the first answer has arrived, or returns.
+            // Every request is taken and answered, so the waiting call always returns.
+            let mut taken = 0;
             while !asked_again.load(Ordering::Acquire) {
-                if let Some(second) = shared.captures.pop() {
-                    second.reply.send(Ok(still(2))).unwrap();
-                    return;
+                if let Some(request) = shared.captures.pop() {
+                    taken += 1;
+                    let _ = request.reply.send(Ok(still(taken)));
                 }
                 std::thread::yield_now();
             }
@@ -1241,27 +1402,59 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
         frame_thread.join().unwrap();
         got
     });
-    assert_eq!(got, Ok(still(2)), "the picture comes from a request made after the earlier one was answered");
-    assert!(given_up.lock().unwrap().is_empty());
+    // The frame thread takes requests in order, so the third one taken is the call's own.
+    assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
     assert!(shared.captures.is_empty());
+    assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the requests taken are dropped and only the new one is kept");
 }
 
 #[test]
-fn a_request_given_up_and_dropped_unanswered_frees_its_place() {
+fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
     let shared = RenderShared::default();
     let given_up = Mutex::new(Vec::new());
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    // A frame thread that stops after taking a request drops it without answering.
-    drop(shared.captures.pop().unwrap());
-    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
-    let asked = shared.captures.pop().expect("the dropped request no longer holds the next one back");
+    let asked = shared.captures.pop().unwrap();
     assert_eq!(asked.view, View::Preview);
-    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request waits for its answer");
-    asked.reply.send(Ok(still(3))).unwrap();
-    // A later call drops the late answer and asks again.
+    assert!(asked.reply.send(Ok(still(3))).is_err(), "a picture that arrives after its caller gave up is not kept");
+    drop(asked);
+    assert_eq!(given_up.lock().unwrap().len(), 1);
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     assert_eq!(shared.captures.len(), 1);
-    assert_eq!(given_up.lock().unwrap().len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
+}
+
+#[test]
+fn a_capture_asks_at_once_while_the_queue_has_room() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The earlier request is still in the queue, which has room for one more.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 2, "the call asked without waiting for the earlier request");
+    assert_eq!(given_up.lock().unwrap().len(), 2);
+    // Once the frame thread has taken the earlier request, the next call drops it.
+    let mut reading = shared.captures.pop().unwrap();
+    assert_eq!(reading.view, View::Program);
+    reading.done = None;
+    drop(shared.captures.pop());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request is kept");
+    drop(reading);
+}
+
+#[test]
+fn a_capture_whose_time_ran_out_does_not_ask() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The frame thread has taken the earlier request, but the call's end has passed before it looks.
+    drop(shared.captures.pop().unwrap());
+    let timeout = Duration::from_secs(1);
+    let got = capture::ask_by(&shared, &given_up, View::Program, timeout, Some(Instant::now()));
+    assert_eq!(got, Err(StudioError::CaptureTimeout(timeout)));
+    assert!(shared.captures.is_empty(), "no request is left that nobody waits for");
+    assert!(given_up.lock().unwrap().is_empty(), "the request taken is dropped and no new one is kept");
 }
 
 #[test]
@@ -1303,19 +1496,42 @@ fn a_try_drops_late_answers_that_are_not_its_own() {
     let tries = capture::Tries::new();
     let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
     // Each try below drops the late answer before it, asks again and times out.
-    let answer_late = |value| shared.captures.pop().unwrap().reply.send(Ok(still(value))).unwrap();
+    // Whether the late answer found a receiver that kept it.
+    let answer_late = |value| shared.captures.pop().unwrap().reply.send(Ok(still(value))).is_ok();
     // An answer to a capture that is not a try of any series.
     assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
-    answer_late(1);
+    assert!(!answer_late(1), "a capture that is not a try keeps no picture");
     assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
     // An answer to a try of the same series for the other view.
-    answer_late(2);
+    assert!(answer_late(2), "a try keeps the receiver of its picture");
     assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &tries), timed_out);
     // An answer to a try of another series.
-    answer_late(3);
+    assert!(answer_late(3));
     assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &capture::Tries::new()), timed_out);
     assert_eq!(shared.captures.len(), 1, "the last try asked again");
-    assert_eq!(given_up.lock().unwrap().len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 3, "the answers to tries of a series that still exists are kept");
+    // Once its series is dropped and its request taken, nothing keeps an answer.
+    drop(tries);
+    drop(shared.captures.pop());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request is kept");
+}
+
+#[test]
+fn a_try_takes_its_earlier_answer_after_another_capture_ran_in_between() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // The frame thread has taken the try's request and is still reading the picture back.
+    let mut reading = shared.captures.pop().unwrap();
+    reading.done = None;
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    reading.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert_eq!(shared.captures.len(), 1, "only the capture in between asked");
 }
 
 #[test]

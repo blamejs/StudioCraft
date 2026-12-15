@@ -17,12 +17,15 @@ use crate::Notice;
 /// the pass's parameters.
 struct VideoFilter {
     kind: String,
-    settings: Settings,
+    /// The settings the instance last took; `None` after work it did off the interface thread
+    /// with them failed.
+    settings: Option<Settings>,
     instance: Box<dyn FilterInstance>,
 }
 
 /// What a mixer input is made of. The mixer gets a new input list when anything but a filter's
-/// settings changes; a filter with new settings is replaced on its own.
+/// settings or whether the source is heard changes; a filter with new settings is replaced on its
+/// own, and a source heard or no longer heard fades in or out with its filters still running.
 #[derive(Clone, Debug, PartialEq)]
 struct MixKey {
     source: SourceId,
@@ -204,6 +207,13 @@ impl Wiring {
         Reframe::chain(reframes, native)
     }
 
+    /// Whether an enabled video filter of `source` has work off the interface thread that
+    /// [`Wiring::poll_video_filters`] has not taken yet ([`FilterInstance::busy`]).
+    pub(crate) fn filters_busy(&self, c: &SceneCollection, source: SourceId) -> bool {
+        c.source(source)
+            .is_some_and(|src| src.filters.iter().filter(|f| f.enabled).any(|f| self.video_filters.get(&f.id).is_some_and(|v| v.instance.busy())))
+    }
+
     fn sync_video_filters(&mut self, c: &SceneCollection, registry: &Registry, notices: &mut Vec<Notice>) {
         let mut seen = HashSet::new();
         for src in &c.sources {
@@ -217,16 +227,16 @@ impl Wiring {
                     Some(v) if v.kind == f.kind => {
                         // `settings` are the last ones the filter took, so rejected settings
                         // reach it again at the next sync.
-                        if v.settings != f.settings {
+                        if v.settings.as_ref() != Some(&f.settings) {
                             match v.instance.update(&f.settings) {
-                                Ok(()) => v.settings = f.settings.clone(),
+                                Ok(()) => v.settings = Some(f.settings.clone()),
                                 Err(e) => notices.push(problem(&f.name, &e)),
                             }
                         }
                     }
                     _ => match plugin.create(&f.settings) {
                         Ok(instance) => {
-                            self.video_filters.insert(f.id, VideoFilter { kind: f.kind.clone(), settings: f.settings.clone(), instance });
+                            self.video_filters.insert(f.id, VideoFilter { kind: f.kind.clone(), settings: Some(f.settings.clone()), instance });
                         }
                         Err(e) => notices.push(problem(&f.name, &e)),
                     },
@@ -236,12 +246,32 @@ impl Wiring {
         self.video_filters.retain(|id, _| seen.contains(id));
     }
 
+    /// Take the work the video filters finished off the interface thread
+    /// ([`FilterInstance::poll`]), with a notice for each that failed. A filter whose work failed
+    /// gets its settings again at the next sync, as one that rejected them does. `true` when a
+    /// filter's pass changed, so the compositor needs a new plan.
+    pub(crate) fn poll_video_filters(&mut self, c: &SceneCollection, notices: &mut Vec<Notice>) -> bool {
+        let mut changed = false;
+        for (id, v) in &mut self.video_filters {
+            match v.instance.poll() {
+                Ok(new) => changed |= new,
+                Err(e) => {
+                    let name = c.sources.iter().flat_map(|s| &s.filters).find(|f| f.id == *id).map_or_else(|| id.to_string(), |f| f.name.clone());
+                    notices.push(problem(&name, &e));
+                    v.settings = None;
+                }
+            }
+        }
+        changed
+    }
+
     /// Mixer commands that bring it in line with the collection: a new set of inputs when the
-    /// sources, the list of their running filters or the program scene changed. Otherwise each
-    /// filter with new settings is built again with them and replaces its running instance, which
-    /// the mixer crossfades into, and volume, mute, sync offset, monitoring, mix track, balance and
-    /// mono changes follow. Settings a running filter refuses leave it running with its last ones,
-    /// with a notice.
+    /// sources or the list of their running filters changed. Otherwise each filter with new
+    /// settings is built again with them and replaces its running instance, which the mixer
+    /// crossfades into, and volume, mute, sync offset, monitoring, mix track, balance and mono
+    /// changes follow, and then each source that the program scene or the global audio now makes
+    /// heard or no longer heard. Settings a running filter refuses leave it running with its last
+    /// ones, with a notice.
     pub(crate) fn mixer_inputs(
         &mut self,
         c: &SceneCollection,
@@ -330,6 +360,15 @@ impl Wiring {
                 balance: *balance,
                 mono: *mono,
             }));
+            // The sources the program scene switch or the global audio made heard or not heard.
+            cmds.extend(
+                self.mix
+                    .iter()
+                    .flatten()
+                    .zip(&key)
+                    .filter(|(o, n)| o.active != n.active)
+                    .map(|(_, n)| MixerCmd::Active { source: n.source, active: n.active }),
+            );
             self.mix = Some(key);
             self.gains = gains;
             self.offsets = offsets;
@@ -400,9 +439,10 @@ impl Wiring {
 
     /// The filters whose settings changed since the mixer's inputs were last brought in line, as
     /// (input in `key`, filter in that input's key, place in the mixer's filter list), when
-    /// nothing else changed: the same sources on the same queues, heard as before, with the same
-    /// filters in the same order. `None` when the mixer needs a new input list, which includes a
-    /// changed filter the mixer does not run because it refused its earlier settings.
+    /// nothing else changed: the same sources on the same queues, with the same filters in the
+    /// same order. Whether a source is heard may differ. `None` when the mixer needs a new input
+    /// list, which includes a changed filter the mixer does not run because it refused its earlier
+    /// settings.
     fn settings_changes(&self, key: &[MixKey]) -> Option<Vec<(usize, usize, usize)>> {
         let old = self.mix.as_ref()?;
         if old.len() != key.len() {
@@ -410,7 +450,7 @@ impl Wiring {
         }
         let mut changed = Vec::new();
         for (input, (o, n)) in old.iter().zip(key).enumerate() {
-            if o.source != n.source || o.queue != n.queue || o.active != n.active || o.filters.len() != n.filters.len() {
+            if o.source != n.source || o.queue != n.queue || o.filters.len() != n.filters.len() {
                 return None;
             }
             for (filter, ((id, kind, before), (new_id, new_kind, after))) in o.filters.iter().zip(&n.filters).enumerate() {
@@ -559,6 +599,74 @@ mod tests {
             cmds.len()
         );
         assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing changed");
+    }
+
+    /// A program scene switch makes a source heard or no longer heard without a new input list,
+    /// so the mixer fades it in or out with its audio filters still running; the global audio and
+    /// hiding the item do the same, and new settings beside a switch still replace their filter.
+    #[test]
+    fn a_program_scene_switch_keeps_the_audio_filters_running() {
+        use studiocraft_model::{FilterConfig, ItemId, Scene, SceneItem};
+        let registry = builtin_registry(&Arc::new(RwLock::new(String::new())), &Arc::new(CaptionBoard::new())).unwrap();
+        let mut sources = SourceSet::new(MasterClock::new());
+        let (mut wiring, mut levels, mut notices) = (Wiring::default(), HashMap::new(), Vec::new());
+        let mut c = default_collection("Test");
+        let mic = c.global_audio.first().copied().unwrap_or_else(|| panic!("the default collection has global audio"));
+        c.global_audio.retain(|id| *id != mic);
+        c.source_mut(mic).unwrap().filters = vec![FilterConfig {
+            id: FilterId(901),
+            kind: "compressor".into(),
+            kind_version: 1,
+            name: "Compressor".into(),
+            enabled: true,
+            settings: Settings::new(),
+        }];
+        let quiet = c.program_scene;
+        let (live, item) = (SceneId(c.alloc_id()), ItemId(c.alloc_id()));
+        c.scenes.push(Scene {
+            id: live,
+            name: "Live".into(),
+            items: vec![SceneItem { id: item, source: mic, transform: Default::default(), visible: true, locked: false, fit: None }],
+        });
+        sources.sync(&c, &registry);
+        let Some(cmds) = wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices) else { panic!("no inputs") };
+        let [MixerCmd::Inputs(inputs)] = cmds.as_slice() else { panic!("{} commands", cmds.len()) };
+        assert_eq!(inputs.iter().find(|i| i.source == mic).map(|i| (i.active, i.filters.len())), Some((false, 1)));
+        let heard = |cmds: Option<Vec<MixerCmd>>| -> Vec<(SourceId, bool)> {
+            cmds.unwrap_or_default()
+                .into_iter()
+                .map(|cmd| match cmd {
+                    MixerCmd::Active { source, active } => (source, active),
+                    MixerCmd::Inputs(_) => panic!("a new input list, which starts every audio filter again"),
+                    _ => panic!("a command other than a heard change"),
+                })
+                .collect()
+        };
+        c.program_scene = live;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, true)]);
+        assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing changed");
+        c.program_scene = quiet;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, false)]);
+        // Global audio is heard in every scene.
+        c.global_audio.push(mic);
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, true)]);
+        // Leaving the global audio for a scene that shows it keeps it heard.
+        c.global_audio.retain(|id| *id != mic);
+        c.program_scene = live;
+        assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "still heard");
+        // A hidden item is not heard.
+        c.scene_mut(live).unwrap().items[0].visible = false;
+        assert_eq!(heard(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices)), [(mic, false)]);
+        // New settings beside a switch: the replacement, then the change of what is heard.
+        c.scene_mut(live).unwrap().items[0].visible = true;
+        c.source_mut(mic).unwrap().filters[0].settings = Settings::new().with("ratio", 4.0);
+        let cmds = wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).unwrap_or_default();
+        assert!(
+            matches!(cmds.as_slice(), [MixerCmd::ReplaceFilter { index: 0, .. }, MixerCmd::Active { source, active: true }] if *source == mic),
+            "{} commands",
+            cmds.len()
+        );
+        assert!(notices.is_empty(), "{} notices", notices.len());
     }
 
     /// The mixer's compressor and gate readings are found by source and filter while the mixer
