@@ -157,7 +157,7 @@ The camera source behaves as follows:
 | Situation | What happens |
 | --- | --- |
 | Format is Default | The camera opens at its largest picture up to 1920 × 1080 at 30 fps or more. |
-| A camera is plugged in or out while the Properties window is open | The lists update within about 3 seconds. |
+| A camera is plugged in or out while the Properties window is open | On Windows and Linux the lists update as soon as the system reports the change. On macOS they update within about 3 seconds. |
 | A saved camera is not plugged in | The camera shows as "(not connected)". |
 | The source's camera is unplugged on Windows or Linux | The source clears its picture at once, and the Properties window reports "the camera is not connected". The source does not try to open the camera while the system does not list it. |
 | The source's camera is plugged in on Windows or Linux | The source opens it at once. A camera unplugged and plugged in again so quickly that the system's list does not change is opened again as soon as its old stream fails. |
