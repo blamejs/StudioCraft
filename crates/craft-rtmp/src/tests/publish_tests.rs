@@ -892,3 +892,21 @@ fn reach_completes_the_tls_handshake_without_rtmp_bytes() {
     assert!(matches!(failure.kind, TlsKind::UntrustedCertificate | TlsKind::CertificateNotAccepted), "{failure:?}");
     assert!(server.join().unwrap());
 }
+
+#[cfg(feature = "rtmps")]
+#[test]
+fn reach_ignores_bytes_that_are_not_tls_after_its_close_notify() {
+    // After the client's close_notify, the server sends a record with an unknown content type and
+    // closes. The check already succeeded, so the client reads and drops the bytes without
+    // decoding them.
+    let (url, root, server) = spawn_tls(|mut c| {
+        let n = c.s.read(&mut [0u8; 1]).map_err(|e| e.kind());
+        c.s.sock.write_all(&[0x99, 0x03, 0x03, 0x00, 0x01, 0x00]).unwrap();
+        c.s.sock.shutdown(std::net::Shutdown::Write).unwrap();
+        n
+    });
+    let mut r = crate::Reach::new("127.0.0.1", true);
+    r.tls_roots = TlsRoots::Only(vec![root]);
+    crate::reach(&r, addr_of(&url)).unwrap();
+    assert_eq!(server.join().unwrap(), Ok(0));
+}
