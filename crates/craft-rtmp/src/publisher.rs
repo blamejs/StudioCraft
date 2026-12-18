@@ -766,7 +766,10 @@ impl Reach {
     fn close(&self, t: Transport, deadline: Instant) {
         #[cfg(feature = "rtmps")]
         if self.tls {
-            end_tls(t, deadline);
+            #[cfg_attr(not(test), allow(unused_variables))]
+            let ended = end_tls(t, deadline);
+            #[cfg(test)]
+            LAST_TLS_END.set(Some(ended));
             return;
         }
         let _ = deadline;
@@ -847,6 +850,12 @@ pub fn reach_rtmp(r: &Reach, addr: SocketAddr, opened: impl FnOnce()) -> Result<
     Ok(answer)
 }
 
+#[cfg(all(test, feature = "rtmps"))]
+thread_local! {
+    /// What the last [`end_tls`] that [`Reach`] ran on this thread returned, for the tests.
+    pub(crate) static LAST_TLS_END: std::cell::RefCell<Option<io::Result<u64>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// How long [`reach`] waits, after its close_notify, for the server to close its side.
 #[cfg(feature = "rtmps")]
 const TLS_END_WAIT: Duration = Duration::from_secs(1);
@@ -855,20 +864,20 @@ const TLS_END_WAIT: Duration = Duration::from_secs(1);
 /// until the server closes its side, for at most [`TLS_END_WAIT`] and never past `deadline`. A
 /// TLS 1.3 server sends session tickets after the handshake; a socket closed with those bytes
 /// unread sends the server a reset instead of a clean end. The bytes read after close_notify are
-/// dropped without TLS decoding them. Errors here do not change the result of the check.
+/// dropped without TLS decoding them. Returns how many bytes were dropped before the server
+/// closed its side, or the error that ended the wait; neither changes the result of the check.
 #[cfg(feature = "rtmps")]
-fn end_tls(mut t: Transport, deadline: Instant) {
+fn end_tls(mut t: Transport, deadline: Instant) -> io::Result<u64> {
     t.set_deadline(Some(deadline.min(Instant::now() + TLS_END_WAIT)));
-    if t.shutdown().is_err() {
-        return;
-    }
+    t.shutdown()?;
     let mut buf = [0u8; 4096];
+    let mut dropped = 0u64;
     loop {
         match t.read_socket(&mut buf) {
-            Ok(0) => return,
-            Ok(_) => {}
+            Ok(0) => return Ok(dropped),
+            Ok(n) => dropped = dropped.saturating_add(n as u64),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(e) => return Err(e),
         }
     }
 }
