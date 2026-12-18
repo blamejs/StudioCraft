@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 
 use craft_app_audio::fake::{Behavior, FakeBackend, app};
@@ -447,6 +449,141 @@ fn an_open_form_replaces_a_stuck_discovery_thread() {
     fake.release_scan();
 }
 
+/// A discovery on `fake` whose lease runs on a clock the test sets, in milliseconds, starting at 0.
+fn clocked_discovery(fake: &FakeBackend) -> (Arc<AtomicU64>, Discovery) {
+    let now = Arc::new(AtomicU64::new(0));
+    let theirs = Arc::clone(&now);
+    (now, Discovery::with_clock(Arc::new(fake.clone()), Arc::new(move || theirs.load(Ordering::Acquire))))
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap()
+}
+
+#[test]
+fn an_open_form_sees_a_new_application_at_its_next_frame() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let (_now, discovery) = clocked_discovery(&fake);
+    let source = AppAudioSource::new(discovery.clone());
+    // Opening the form reads the schema on another thread, which starts the discovery.
+    let _ = source.schema();
+    let listed = discovery.fresh_list(wait).expect("the discovery has listed the applications");
+    assert_eq!(source.lists_generation(), Some(listed.generation), "the form reads the generation of the newest list");
+    // An application starts while the form is open; the clock does not move between frames.
+    fake.set_apps(vec![app("player.exe", 40, true), app("browser.exe", 41, true)]);
+    let newer = discovery.wait_newer(listed.generation, wait);
+    assert_eq!(newer.apps.len(), 2);
+    assert_eq!(source.lists_generation(), Some(newer.generation), "the next frame sees the new list");
+    // An application that only stops playing leaves the form's list as it is, so the form does
+    // not read the schema again.
+    fake.set_apps(vec![app("player.exe", 40, false), app("browser.exe", 41, true)]);
+    let quiet = discovery.wait_newer(newer.generation, wait);
+    assert!(quiet.apps.iter().any(|a| a.name == "player" && !a.playing));
+    assert_eq!(source.lists_generation(), Some(newer.generation), "a change the form does not show leaves its generation");
+    assert_eq!(source.lists_stamp(), Some(newer.generation), "and its stamp");
+    // An application that quits changes it again.
+    fake.set_apps(vec![app("browser.exe", 41, true)]);
+    let fewer = discovery.wait_newer(quiet.generation, wait);
+    assert_eq!(source.lists_generation(), Some(fewer.generation));
+}
+
+#[test]
+fn an_open_form_keeps_the_discovery_running_past_the_lease_and_lets_it_stop_once_closed() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let (now, discovery) = clocked_discovery(&fake);
+    let source = AppAudioSource::new(discovery.clone());
+    let (lease, renew) = (ms(super::SCHEMA_LEASE), ms(super::RENEW));
+    // Opening the form reads the schema at 0, which leases the discovery until `lease`.
+    let _ = source.schema();
+    let first = discovery.fresh_list(wait).expect("the discovery has listed the applications");
+    assert_eq!(discovery.lease_end(), lease);
+    // The first frame extends the lease; the frames after it until the timer do not.
+    for t in [5, 6, renew / 2, renew + 4] {
+        now.store(t, Ordering::Release);
+        for _ in 0..100 {
+            assert_eq!(source.lists_generation(), Some(first.generation));
+        }
+    }
+    assert_eq!(discovery.lease_end(), 5 + lease, "one renewal, at the first frame");
+    // The form stays open for three leases, drawing a frame each timer: each frame renews it.
+    let mut t = renew + 5;
+    while t <= 3 * lease {
+        now.store(t, Ordering::Release);
+        assert_eq!(source.lists_generation(), Some(first.generation));
+        assert_eq!(discovery.lease_end(), t + lease, "the frame at {t} renews the lease");
+        t += renew;
+    }
+    // Past the lease the schema took, the discovery still lists a new application.
+    fake.set_apps(vec![app("player.exe", 40, true), app("browser.exe", 41, true)]);
+    discovery.refresh();
+    let newer = discovery.wait_newer(first.generation, wait);
+    assert_eq!(newer.apps.len(), 2, "the renewed lease keeps the discovery running");
+    assert!(discovery.running());
+    // The form closes: no frame renews the lease, and once it ends the discovery stops.
+    let end = discovery.lease_end();
+    now.store(end, Ordering::Release);
+    discovery.refresh();
+    assert!(fake.wait_watchers_dropped(1, wait), "the discovery stopped once the lease ended");
+    assert!(!discovery.running());
+    assert_eq!(discovery.lease_end(), end, "nothing renewed the lease after the form closed");
+}
+
+#[test]
+fn a_frame_does_not_wait_for_the_discovery_lock() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let (now, discovery) = clocked_discovery(&fake);
+    let source = AppAudioSource::new(discovery.clone());
+    let _ = source.schema();
+    let first = discovery.fresh_list(wait).expect("the discovery has listed the applications");
+    // A renewal is due at this frame.
+    let at = 10 * ms(super::RENEW);
+    now.store(at, Ordering::Release);
+    let held = discovery.hold_lock().expect("the discovery's lock");
+    let (tx, rx) = sync_channel(1);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _ = tx.send(source.lists_generation());
+        });
+        let read = rx.recv_timeout(wait);
+        drop(held);
+        assert_eq!(read, Ok(Some(first.generation)), "the frame waited for the discovery's lock");
+    });
+    assert_eq!(discovery.lease_end(), at + ms(super::SCHEMA_LEASE), "the frame renewed the lease without the lock");
+}
+
+#[test]
+fn a_form_checks_the_stamp_while_the_discovery_does_not_run_or_is_stuck() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let discovery = Discovery::new(Arc::new(fake.clone()));
+    let source = AppAudioSource::new(discovery.clone());
+    assert_eq!(source.lists_generation(), None, "a frame does not start the discovery");
+    assert!(!discovery.running());
+    // The form's check of the stamp on another thread starts it.
+    let _ = source.lists_stamp();
+    let first = discovery.fresh_list(wait).expect("the check started the discovery");
+    assert_eq!(source.lists_generation(), Some(first.generation));
+    discovery.set_stall_limits(craft_app_audio::ACTIVATE_MS, craft_app_audio::WEDGE_MS, 0);
+    fake.hold_next_scan();
+    discovery.refresh();
+    assert!(fake.wait_scan_stalled(&discovery, 1, wait), "the stuck scan shows as a stall");
+    assert_eq!(source.lists_generation(), None, "a stuck discovery is left to the check of the stamp");
+    fake.set_apps(vec![app("browser.exe", 41, true)]);
+    let _ = source.lists_stamp();
+    discovery.set_stall_limits(craft_app_audio::ACTIVATE_MS, craft_app_audio::WEDGE_MS, craft_app_audio::DISCOVERY_WEDGE_MS);
+    let newer = discovery.wait_newer(first.generation, wait);
+    assert_eq!(newer.apps[0].name, "browser");
+    assert_eq!(source.lists_generation(), Some(newer.generation), "the replaced discovery is read every frame again");
+    fake.release_scan();
+}
+
 #[test]
 fn a_saved_value_that_is_not_an_application_value_still_loads() {
     let fake = FakeBackend::new();
@@ -653,6 +790,9 @@ fn a_source_captures_its_application_into_the_mixer() {
     let fake = FakeBackend::new();
     fake.set_apps(vec![app("player.exe", 40, true)]);
     fake.set_behavior(40, Behavior::Deliver { frames: 480, value: 0.25 });
+    // Three packets fill one block. The capture waits after them, so the queue cannot fill and
+    // drop the silent blocks that start it, however late this thread reads it.
+    fake.pause_packets_after(3);
     let discovery = Discovery::new(Arc::new(fake.clone()));
     let usage = discovery.acquire();
     discovery.wait_newer(0, Duration::from_secs(10));
@@ -669,15 +809,23 @@ fn a_source_captures_its_application_into_the_mixer() {
         std::thread::yield_now();
     }
     assert_eq!(fake.opened(), [Target { pid: 40 }]);
-    // 480 frames do not fill a 1024-frame block; wait for later packets.
-    let block = loop {
+    // 480 frames do not fill a 1024-frame block; wait for later packets. The feed keeps in step
+    // with the mixer, so two silent blocks start the queue at the depth it keeps.
+    let mut firsts = Vec::new();
+    while firsts.last() != Some(&0.25) {
         if let Some(b) = audio.pop() {
-            break b;
+            firsts.push(b.samples[0]);
         }
         assert!(Instant::now() < deadline, "a block reached the mixer");
         std::thread::yield_now();
-    };
-    assert_eq!(block.samples[0], 0.25);
+    }
+    // This test runs on the wall clock. A capture thread that sends nothing for more than a second
+    // starts the queue at that depth again, adding or taking silent blocks, so only silence may
+    // come first here. `application_audio_starts_two_silent_blocks_ahead_of_its_first_block` checks
+    // the exact count with explicit times.
+    let (block, silent) = firsts.split_last().unwrap();
+    assert!(*block == 0.25 && !silent.is_empty() && silent.iter().all(|&s| s == 0.0), "{firsts:?}");
+    fake.resume_packets();
     instance.produce(&io).unwrap();
     assert_eq!(discovery.capture_count(), 1);
     // Another choice while blocks of the old one wait in the queue: 5 more 480-frame packets fill

@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 pub use backoff::Backoff;
 pub use capture::{AppCapture, CaptureShared, CaptureState, CaptureStatus, OnData, PacketInfo, Target, now_ms};
-pub use discovery::{DISCOVERY_WEDGE_MS, Discovery, DiscoveryUse, RESCAN_MS};
+pub use discovery::{Clock, DISCOVERY_WEDGE_MS, Discovery, DiscoveryUse, RESCAN_MS};
 pub use key::AppKey;
 pub use list::{AppInfo, AppList};
 pub use peaks::{PEAK_FRESH_MS, PEAK_SLOTS, PeakTable};

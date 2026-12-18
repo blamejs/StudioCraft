@@ -77,13 +77,22 @@ pub struct VideoOut {
     size: AtomicU64,
     /// Whether anything has been published, a picture or nothing.
     published: AtomicBool,
+    /// Whether the source publishes nothing more until its next content ([`VideoOut::end`]).
+    ended: AtomicBool,
     /// Told once when the first content is published ([`VideoOut::notify_published`]).
     first: OnceLock<SyncSender<()>>,
 }
 
 impl Default for VideoOut {
     fn default() -> Self {
-        Self { mailbox: Latest::new(), pool: frame_pool(), size: AtomicU64::new(0), published: AtomicBool::new(false), first: OnceLock::new() }
+        Self {
+            mailbox: Latest::new(),
+            pool: frame_pool(),
+            size: AtomicU64::new(0),
+            published: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            first: OnceLock::new(),
+        }
     }
 }
 
@@ -101,6 +110,7 @@ impl VideoOut {
             // Nothing is shown, so there is no size.
             VideoContent::Empty => (0, 0),
         };
+        self.ended.store(false, Ordering::Release);
         self.size.store((u64::from(size.0) << 32) | u64::from(size.1), Ordering::Relaxed);
         self.mailbox.publish(content);
         if !self.published.load(Ordering::Acquire) && !self.published.swap(true, Ordering::SeqCst) {
@@ -114,6 +124,17 @@ impl VideoOut {
     /// Whether the source has published its first content, `Empty` included.
     pub fn published(&self) -> bool {
         self.published.load(Ordering::Acquire)
+    }
+
+    /// Marks that the source publishes nothing more until its next content, as for a file without
+    /// video. The next [`VideoOut::publish`] clears the mark.
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// Whether the source has called [`VideoOut::end`] since it last published.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Sends `()` on `tx` when the first content is published, or at once when it already has
@@ -205,6 +226,11 @@ impl AudioOut {
         self.held.store(on, Ordering::Release);
     }
 
+    /// Whether the queue is held ([`AudioOut::hold`]).
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
     /// Throw away every queued block, held or not (source side).
     pub fn clear(&self) {
         while self.queue.pop().is_some() {}
@@ -259,7 +285,9 @@ mod tests {
     fn a_held_audio_queue_gives_the_mixer_nothing() {
         let a = AudioOut::default();
         a.push(a.block());
+        assert!(!a.is_held());
         a.hold(true);
+        assert!(a.is_held());
         a.push(a.block());
         assert_eq!(a.queued(), 0);
         assert!(a.pop().is_none(), "the mixer reads nothing while the queue is held");
@@ -278,6 +306,17 @@ mod tests {
         v.publish(VideoContent::Empty);
         assert!(v.published(), "a source with nothing to show has still answered");
         assert_eq!(v.size(), None);
+    }
+
+    #[test]
+    fn video_out_is_ended_until_its_next_content() {
+        let v = VideoOut::default();
+        assert!(!v.ended());
+        v.publish(VideoContent::Empty);
+        v.end();
+        assert!(v.ended(), "a file without video ends with nothing shown");
+        v.publish(VideoContent::Empty);
+        assert!(!v.ended(), "the next file's content clears the end");
     }
 
     #[test]

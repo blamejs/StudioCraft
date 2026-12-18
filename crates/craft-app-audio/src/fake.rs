@@ -59,6 +59,8 @@ struct State {
     watchers_dropped: usize,
     hangs_released: bool,
     hanging: usize,
+    /// Delivering captures send no packet past this many until it is cleared.
+    pause_after: Option<u64>,
 }
 
 #[derive(Default)]
@@ -151,6 +153,19 @@ impl FakeBackend {
     /// What a capture of `pid` does (by default it delivers silence).
     pub fn set_behavior(&self, pid: u32, behavior: Behavior) {
         self.with(|s| s.behaviors.insert(pid, behavior));
+    }
+
+    /// Make delivering captures stop sending after their `n`th packet until
+    /// [`FakeBackend::resume_packets`]. A paused capture still reports that it is alive and stops
+    /// when asked. The first packet arrives before a capture reports running, so a capture sends
+    /// at least one packet even when `n` is 0.
+    pub fn pause_packets_after(&self, n: u64) {
+        self.with(|s| s.pause_after = Some(n.max(1)));
+    }
+
+    /// Let paused captures send packets again.
+    pub fn resume_packets(&self) {
+        self.with(|s| s.pause_after = None);
     }
 
     /// Every capture opened so far, in order.
@@ -291,6 +306,7 @@ impl Backend for FakeBackend {
             s.opened.push(target);
             s.behaviors.get(&target.pid).cloned()
         });
+        let paused = |sent: u64| self.with(|s| s.pause_after.is_some_and(|n| sent >= n));
         match behavior.unwrap_or(Behavior::Deliver { frames: 480, value: 0.0 }) {
             Behavior::Fail(e) => Err(AppAudioError::Failed(e)),
             Behavior::Deny(e) => Err(AppAudioError::Denied(e)),
@@ -329,10 +345,10 @@ impl Backend for FakeBackend {
                 }
                 Ok(())
             }
-            Behavior::Deliver { frames, value } => deliver(shared, on_data, frames, value, u64::MAX, None).map(|_| ()),
-            Behavior::Gap { frames, after, lost } => deliver(shared, on_data, frames, 0.0, u64::MAX, Some((after, lost))).map(|_| ()),
+            Behavior::Deliver { frames, value } => deliver(shared, on_data, frames, value, u64::MAX, None, &paused).map(|_| ()),
+            Behavior::Gap { frames, after, lost } => deliver(shared, on_data, frames, 0.0, u64::MAX, Some((after, lost)), &paused).map(|_| ()),
             Behavior::FailAfter { packets, error } => {
-                deliver(shared, on_data, 480, 0.0, packets, None)?;
+                deliver(shared, on_data, 480, 0.0, packets, None, &paused)?;
                 if shared.stopping() { Ok(()) } else { Err(AppAudioError::Failed(error)) }
             }
         }
@@ -352,7 +368,8 @@ pub fn qpc_at(position: u64) -> u64 {
 }
 
 /// Deliver up to `limit` packets, each after waiting [`PACE`] for a stop request. With `gap`
-/// `(after, lost)`, `lost` frames go missing after `after` packets.
+/// `(after, lost)`, `lost` frames go missing after `after` packets. While `paused` answers true
+/// for the packets sent so far, no packet is sent.
 fn deliver(
     shared: &CaptureShared,
     on_data: &mut OnData,
@@ -360,6 +377,7 @@ fn deliver(
     value: f32,
     limit: u64,
     gap: Option<(u64, u64)>,
+    paused: &dyn Fn(u64) -> bool,
 ) -> Result<u64, AppAudioError> {
     let packet = vec![value; frames.saturating_mul(2)];
     let step = u64::try_from(frames).unwrap_or(u64::MAX);
@@ -385,6 +403,9 @@ fn deliver(
     let mut sent = 1;
     while sent < limit && !shared.wait_stop(PACE) {
         shared.beat();
+        if paused(sent) {
+            continue;
+        }
         send(sent, &mut position);
         sent += 1;
     }
