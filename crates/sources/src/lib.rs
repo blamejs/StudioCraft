@@ -300,7 +300,7 @@ impl AudioFeed {
     /// quietest point of a block (for an insert, the quietest point that leaves room for the whole
     /// run before the end of the block), at most once a block, and counts it in
     /// [`FeedStats::drift_drops`] or [`FeedStats::drift_inserts`]. While the mixer is not
-    /// reading, the feed keeps the ratio it had.
+    /// reading, or the queue is held ([`AudioOut::hold`]), the feed keeps the ratio it had.
     pub fn keep_in_step(mut self) -> Self {
         self.drift = Some(DriftLoop::default());
         self
@@ -372,6 +372,12 @@ impl AudioFeed {
         if adjusted != 0 {
             let counter = if adjusted < 0 { &self.stats.drift_drops } else { &self.stats.drift_inserts };
             counter.fetch_add(1, Ordering::Relaxed);
+        }
+        // A held queue reads as empty while the mixer reads none of it, so it is not measured.
+        if self.audio.is_held() {
+            drift.measured = None;
+            self.reblocker.adjust(0);
+            return;
         }
         if queued > DRIFT_UNREAD_BLOCKS {
             drift.measured = None;
@@ -670,6 +676,41 @@ mod tests {
         // Once the mixer reads, the feed comes back to the target and stays in step.
         let run = drift_run(run.feed, &audio, 300.0, 480, 400.0, 0.0);
         assert_settled(&run, 300.0, 50.0);
+    }
+
+    #[test]
+    fn a_held_queue_makes_no_drift_readings() {
+        let (feed, audio) = drifting_feed(true);
+        // The queue is held for 60 s while the mixer tries to read it every block period.
+        audio.hold(true);
+        let run = drift_run(feed, &audio, 300.0, 480, 60.0, 0.0);
+        assert_eq!(run.feed.ratio(), 1.0, "the ratio is kept while the queue is held");
+        assert!(run.feed.drift.as_ref().is_some_and(|d| d.measured.is_none()), "nothing was measured");
+        // Once the hold ends, the feed comes back to the target and stays in step.
+        audio.hold(false);
+        let run = drift_run(run.feed, &audio, 300.0, 480, 400.0, 0.0);
+        assert_settled(&run, 300.0, 50.0);
+    }
+
+    #[test]
+    fn application_audio_stays_in_step_with_the_mixer() {
+        // An application playing on a device 900 parts per million fast, near the 0.1% the feed
+        // corrects, in 10 ms packets.
+        let io = studiocraft_plugin::SourceIo::new(MasterClock::new());
+        let run = drift_run(app_audio::feed(&io), &io.audio, 900.0, 480, 400.0, 0.0);
+        assert_settled(&run, 900.0, 50.0);
+    }
+
+    #[test]
+    fn application_audio_starts_two_silent_blocks_ahead_of_its_first_block() {
+        // The capture sends 480-frame packets 10 ms apart; the third one completes a block.
+        let io = studiocraft_plugin::SourceIo::new(MasterClock::new());
+        let mut feed = app_audio::feed(&io);
+        for i in 0..3 {
+            feed.push_at(&[0.25; 480 * 2], Tick::from_seconds_f64(0.01 * f64::from(i)));
+        }
+        let firsts: Vec<f32> = std::iter::from_fn(|| io.audio.pop()).map(|b| b.samples[0]).collect();
+        assert_eq!(firsts, [0.0, 0.0, 0.25]);
     }
 
     #[test]
