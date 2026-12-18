@@ -26,8 +26,8 @@ mod wiring;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ use studiocraft_media::{FrameRate, Tick};
 use studiocraft_model::{FilterId, FitMode, ItemId, LoudnessTarget, Profile, SceneCollection, SceneId, Settings, SourceId, Transform, VideoSettings};
 use studiocraft_plugin::{PluginError, Registry};
 use studiocraft_render::device::{Recovery, RecoveryPolicy};
-use studiocraft_render::{CanvasViews, CaptureRequest, Compositor, Gpu, RenderShared, ThumbnailRequest, ThumbnailViews};
+use studiocraft_render::{CanvasViews, Compositor, Gpu, RenderShared, ThumbnailRequest, ThumbnailViews};
 use studiocraft_sources::FfmpegSetting;
 
 pub use audio_tracks::{PROGRAM_NAME, clock_text};
@@ -205,6 +205,8 @@ struct Video {
     /// How many times the compositor was sent a thumbnail request or `None`, in tests.
     #[cfg(test)]
     thumbnail_sends: u32,
+    /// Still capture requests whose callers stopped waiting before the answer arrived.
+    given_up: Mutex<Vec<capture::Pending>>,
     _scheduler: Scheduler,
 }
 
@@ -1383,6 +1385,7 @@ impl Studio {
                     thumbnails_sent: None,
                     #[cfg(test)]
                     thumbnail_sends: 0,
+                    given_up: Mutex::new(Vec::new()),
                     _scheduler: scheduler,
                 });
                 self.publish();
@@ -1404,26 +1407,33 @@ impl Studio {
     /// The compositor's frame thread answers the request, so this works while that thread runs at
     /// the profile's frame rate. A caller that drives the studio itself (the command-line tool, a
     /// test) calls [`Studio::tick`] before capturing so the latest changes reach the compositor.
+    /// When the compositor's capture queue is full, a capture after one that timed out first
+    /// waits, within the same `timeout`, for the frame thread to take the earlier request from
+    /// the queue, so trying again does not fail with [`StudioError::CaptureBusy`]. The picture of
+    /// the earlier request is not kept.
     pub fn capture(&self, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask(&v.shared, &v.given_up, view, timeout)
+    }
+
+    /// [`Studio::capture`] as one try of `tries`. If a try for the same `view` on the current
+    /// compositor timed out, the retry waits up to `timeout` for its answer. A picture can take
+    /// more than one try to arrive. If the compositor was replaced, the retry asks the current
+    /// compositor for a picture.
+    pub fn capture_try(&self, view: View, timeout: Duration, tries: &capture::Tries) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask_again(&v.shared, &v.given_up, view, timeout, tries)
+    }
+
+    /// The compositor's mailboxes, when `view` can be captured.
+    fn capture_video(&self, view: View) -> Result<&Video, StudioError> {
         if self.gpu.is_none() {
             return Err(StudioError::NoGpu);
         }
         if view == View::Preview && !self.engine.studio_mode() {
             return Err(StudioError::NoPreview);
         }
-        let Some(v) = &self.video else {
-            return Err(StudioError::Gpu("the compositor is not running".into()));
-        };
-        let (reply, answer) = sync_channel(1);
-        if v.shared.captures.push(CaptureRequest { view, reply }).is_err() {
-            return Err(StudioError::CaptureBusy);
-        }
-        match answer.recv_timeout(timeout) {
-            Ok(Ok(capture)) => Ok(capture),
-            Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
-            Err(RecvTimeoutError::Timeout) => Err(StudioError::CaptureTimeout(timeout)),
-            Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
-        }
+        self.video.as_ref().ok_or_else(|| StudioError::Gpu("the compositor is not running".into()))
     }
 
     /// The canvas size scenes are laid out on.

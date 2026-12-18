@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -1463,6 +1464,197 @@ fn capturing_needs_the_graphics_device() {
     let s = headless();
     assert_eq!(s.capture(View::Program, Duration::from_millis(10)), Err(StudioError::NoGpu));
     assert_eq!(s.capture(View::Preview, Duration::from_millis(10)), Err(StudioError::NoGpu));
+}
+
+fn still(value: u8) -> Capture {
+    Capture { width: 1, height: 1, rgba: vec![value; 4] }
+}
+
+#[test]
+fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    let zero = || capture::ask(&shared, &given_up, View::Program, Duration::ZERO);
+    for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
+        assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    }
+    assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
+    let asked_again = AtomicBool::new(false);
+    let got = std::thread::scope(|scope| {
+        let frame_thread = scope.spawn(|| {
+            // Every request is taken and answered, so the waiting call always returns.
+            let mut taken = 0;
+            while !asked_again.load(Ordering::Acquire) {
+                if let Some(request) = shared.captures.pop() {
+                    taken += 1;
+                    let _ = request.reply.send(Ok(still(taken)));
+                }
+                std::thread::yield_now();
+            }
+        });
+        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
+        asked_again.store(true, Ordering::Release);
+        frame_thread.join().unwrap();
+        got
+    });
+    // The frame thread takes requests in order, so the third one taken is the call's own.
+    assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
+    assert!(shared.captures.is_empty());
+    assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the requests taken are dropped and only the new one is kept");
+}
+
+#[test]
+fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let asked = shared.captures.pop().unwrap();
+    assert_eq!(asked.view, View::Preview);
+    assert!(asked.reply.send(Ok(still(3))).is_err(), "a picture that arrives after its caller gave up is not kept");
+    drop(asked);
+    assert_eq!(given_up.lock().unwrap().len(), 1);
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
+}
+
+#[test]
+fn a_capture_asks_at_once_while_the_queue_has_room() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The earlier request is still in the queue, which has room for one more.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 2, "the call asked without waiting for the earlier request");
+    assert_eq!(given_up.lock().unwrap().len(), 2);
+    // Once the frame thread has taken the earlier request, the next call drops it.
+    let mut reading = shared.captures.pop().unwrap();
+    assert_eq!(reading.view, View::Program);
+    reading.done = None;
+    drop(shared.captures.pop());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request is kept");
+    drop(reading);
+}
+
+#[test]
+fn a_capture_whose_time_ran_out_does_not_ask() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The frame thread has taken the earlier request, but the call's end has passed before it looks.
+    drop(shared.captures.pop().unwrap());
+    let timeout = Duration::from_secs(1);
+    let got = capture::ask_by(&shared, &given_up, View::Program, timeout, Some(Instant::now()));
+    assert_eq!(got, Err(StudioError::CaptureTimeout(timeout)));
+    assert!(shared.captures.is_empty(), "no request is left that nobody waits for");
+    assert!(given_up.lock().unwrap().is_empty(), "the request taken is dropped and no new one is kept");
+}
+
+#[test]
+fn a_try_takes_the_late_answer_to_an_earlier_try_of_its_series() {
+    // No frame thread runs: the test takes the request and answers it itself, after two tries
+    // have timed out, as when one frame round trip takes longer than a try's wait.
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    let first = shared.captures.pop().unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert!(shared.captures.is_empty(), "a try waiting for the earlier answer adds no request");
+    first.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert!(shared.captures.is_empty(), "the try that takes the earlier answer does not ask again");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert_eq!(shared.captures.len(), 1, "with the earlier answer taken, the next try asks");
+}
+
+#[test]
+fn a_try_returns_the_error_its_earlier_try_was_answered_with() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let error = studiocraft_render::RenderError::Device("the copy failed".into());
+    let expected = Err(StudioError::Gpu(error.to_string()));
+    shared.captures.pop().unwrap().reply.send(Err(error)).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), expected);
+    assert!(shared.captures.is_empty());
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1, "with the earlier answer taken, the next try asks");
+}
+
+#[test]
+fn a_try_drops_late_answers_that_are_not_its_own() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    // Each try below leaves the late answer before it alone, asks again and times out. Whether the
+    // late answer found a receiver that kept it:
+    let answer_late = |value| shared.captures.pop().unwrap().reply.send(Ok(still(value))).is_ok();
+    // An answer to a capture that is not a try of any series.
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    assert!(!answer_late(1), "a capture that is not a try keeps no picture");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of the same series for the other view.
+    assert!(answer_late(2), "a try keeps the receiver of its picture");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of another series.
+    assert!(answer_late(3));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &capture::Tries::new()), timed_out);
+    assert_eq!(shared.captures.len(), 1, "the last try asked again");
+    // The series still holds the answer to its try of the program.
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(2)));
+    assert_eq!(shared.captures.len(), 1);
+}
+
+#[test]
+fn a_late_picture_is_freed_once_its_series_is_dropped() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let request = shared.captures.pop().unwrap();
+    drop(tries);
+    assert!(request.reply.send(Ok(still(1))).is_err(), "no receiver is left to hold the picture");
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request still counts as given up");
+}
+
+#[test]
+fn a_try_does_not_take_an_answer_from_a_replaced_compositor() {
+    let original = Arc::new(RenderShared::default());
+    let original_given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&original, &original_given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    original.captures.pop().unwrap().reply.send(Ok(still(1))).unwrap();
+
+    let replacement = Arc::new(RenderShared::default());
+    let replacement_given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask_again(&replacement, &replacement_given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert_eq!(replacement.captures.len(), 1);
+    // While the first compositor still exists, its answer stays with the series.
+    assert_eq!(capture::ask_again(&original, &original_given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+}
+
+#[test]
+fn a_try_takes_its_earlier_answer_after_another_capture_ran_in_between() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // The frame thread has taken the try's request and is still reading the picture back.
+    let mut reading = shared.captures.pop().unwrap();
+    reading.done = None;
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    reading.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert_eq!(shared.captures.len(), 1, "only the capture in between asked");
 }
 
 #[test]
