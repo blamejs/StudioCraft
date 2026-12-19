@@ -1074,6 +1074,31 @@ fn a_stop_during_a_hung_lookup_returns_at_once() {
 }
 
 #[test]
+fn an_ipv6_address_with_a_scope_is_not_looked_up() {
+    let (release, hold) = mpsc::channel();
+    let (resolve, asked) = scripted(vec![Answer::After(hold, vec![addr(&closed_url())])]);
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let seams = Seams { clock: TestClock::new(), resolve, route: routed() };
+    let mut out = Streaming::start_with(&job, vec![named("a")], quick(), seams).unwrap();
+    assert_eq!(heard(&asked), "asked");
+    // With the destination's lookups at their limit, an address with a numeric scope is still
+    // used as it is, with its scope, and the resolver is not asked.
+    let dest = Arc::clone(out.hub.find("a").unwrap());
+    dest.lookups.fetch_add(MAX_LOOKUPS - 1, Ordering::SeqCst);
+    let got = lookup(&out.hub, &dest, "fe80::1%3", 1935);
+    dest.lookups.fetch_sub(MAX_LOOKUPS - 1, Ordering::SeqCst);
+    let Ok(addrs) = got else { panic!("the address was looked up") };
+    let [std::net::SocketAddr::V6(v6)] = addrs[..] else { panic!("{addrs:?}") };
+    assert_eq!((v6.ip().to_string(), v6.port(), v6.scope_id()), ("fe80::1".to_string(), 1935, 3));
+    assert!(asked.try_recv().is_err(), "the resolver was asked again");
+    out.stop_destination("a").unwrap();
+    drop(release);
+    assert_eq!(heard(&asked), "answered");
+    until_no_lookups(&out, "a");
+    out.stop().unwrap();
+}
+
+#[test]
 fn an_ip_address_is_not_looked_up() {
     let (url, seen) = server(vec![Plan::Accept]);
     let (resolve, asked) = scripted(Vec::new());
