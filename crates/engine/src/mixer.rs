@@ -1246,7 +1246,8 @@ impl Control {
 /// waits behind it, until a later drain reads a commit that covers it.
 ///
 /// The input commands apply whole or not at all: when a full queue dropped some, the mixer keeps
-/// the inputs it has until a whole input list follows ([`Control`]).
+/// the inputs it has until a whole input list follows ([`Control`]). The fader moves stay queued
+/// until then too, since one change can hold both.
 fn drain(queues: Queues<'_>, settings: &AtomicU64, state: &mut MixState) {
     let committed = queues.committed.load(Ordering::Acquire);
     let [taps, outputs, gains] = std::mem::take(&mut state.waiting);
@@ -1254,7 +1255,7 @@ fn drain(queues: Queues<'_>, settings: &AtomicU64, state: &mut MixState) {
     let outputs = apply_queue(queues.outputs, outputs, committed, state);
     state.control.take(queues.control, committed);
     state.apply_control();
-    let gains = apply_queue(queues.gains, gains, committed, state);
+    let gains = if state.control.whole_from.is_some() { apply_queue(queues.gains, gains, committed, state) } else { gains };
     state.waiting = [taps, outputs, gains];
     state.read_settings(settings.load(Ordering::Acquire));
 }
@@ -2043,6 +2044,7 @@ mod tests {
             drain(mixer.queues(), &mixer.settings, &mut m);
             mixer.push(MixerCmd::Active { source: SourceId(1), active: false });
             mixer.push(MixerCmd::Active { source: SourceId(2), active: true });
+            mixer.push(MixerCmd::Gain { source: SourceId(1), gain: 0.5, muted: false });
             mixer.commit();
             // The mixer reads the commit, and the sender fills the queue before it has taken the
             // switch.
@@ -2055,7 +2057,7 @@ mod tests {
             while mixer.control.len() < CONTROL_QUEUE {
                 mixer.push(MixerCmd::SyncOffset { source: SourceId(1), ms: 0 });
             }
-            mixer.push(MixerCmd::Inputs(vec![input(1, &a, 1.0, false).0, input(2, &b, 1.0, true).0]));
+            mixer.push(MixerCmd::Inputs(vec![input(1, &a, 0.5, false).0, input(2, &b, 1.0, true).0]));
             assert_eq!(mixer.control_dropped(), 1, "the queue dropped one half of the switch");
             mixer.commit();
             let mut block = |queues: Queues<'_>, t: i64| {
@@ -2080,7 +2082,7 @@ mod tests {
                 m.tick(Tick(t));
                 mixed(&out).first().copied()
             };
-            assert_eq!(block(2), Some(0.75), "a later command applies, first taken: {first_taken}");
+            assert_eq!(block(2), Some(0.5), "a later command applies, first taken: {first_taken}");
         }
     }
 
