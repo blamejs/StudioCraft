@@ -462,6 +462,14 @@
 @msg	The stream could not be finished: {error}	Der Stream konnte nicht abgeschlossen werden: {error}
 @msg	The stream ended	Der Stream wurde beendet
 @msg	The stream stopped: {error}	Der Stream wurde abgebrochen: {error}
+	Stream server handshake with	Stream-Server-Handshake mit
+	answers, but not as a stream server	antwortet, aber nicht als Stream-Server
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} nimmt eine sichere Verbindung auf Port {port} an, antwortet aber nicht als Stream-Server: {detail}. Vielleicht ist die Serveradresse oder der Port falsch, der Stream-Server dahinter funktioniert nicht, oder etwas in diesem Netzwerk antwortet an seiner Stelle
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} nimmt eine Verbindung auf Port {port} an, antwortet aber nicht als Stream-Server: {detail}. Vielleicht ist die Serveradresse oder der Port falsch, der Stream-Server dahinter funktioniert nicht, oder etwas in diesem Netzwerk antwortet an seiner Stelle
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	das erste Byte des Servers ist {byte}, wo ein RTMP-Server seine Version sendet, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	der Server hat die Verbindung nach {received} von {expected} Bytes seines Handshakes geschlossen
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	der Server hat innerhalb von {seconds} s {received} von {expected} Bytes seines Handshakes gesendet
+@msg	the handshake failed: {error}	der Handshake ist fehlgeschlagen: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg unter {path} wurde nicht gefunden
 menu	Transform	Transformieren
 	Record as its own track	Als eigene Spur aufnehmen

@@ -479,6 +479,14 @@
 @msg	The stream could not be finished: {error}	방송을 종료할 수 없습니다: {error}
 @msg	The stream ended	방송이 끝났습니다
 @msg	The stream stopped: {error}	방송이 중지되었습니다: {error}
+	Stream server handshake with	방송 서버와의 핸드셰이크
+	answers, but not as a stream server	응답하지만 방송 서버로서 응답하지 않음
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host}은(는) 포트 {port}에서 보안 연결을 받지만 방송 서버로 응답하지 않습니다: {detail}. 서버 주소나 포트가 잘못되었거나, 그 뒤의 방송 서버가 작동하지 않거나, 이 네트워크의 무언가가 대신 응답하고 있을 수 있습니다
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host}은(는) 포트 {port}에서 연결을 받지만 방송 서버로 응답하지 않습니다: {detail}. 서버 주소나 포트가 잘못되었거나, 그 뒤의 방송 서버가 작동하지 않거나, 이 네트워크의 무언가가 대신 응답하고 있을 수 있습니다
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	서버의 첫 바이트가 {byte}입니다. RTMP 서버는 이 자리에 버전 0x03을 보냅니다
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	서버가 핸드셰이크의 {expected}바이트 중 {received}바이트를 보낸 뒤 연결을 닫았습니다
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	서버가 {seconds}초 안에 핸드셰이크의 {expected}바이트 중 {received}바이트를 보냈습니다
+@msg	the handshake failed: {error}	핸드셰이크에 실패했습니다: {error}
 @msg	ffmpeg at {path} was not found	{path}에서 ffmpeg를 찾을 수 없습니다
 menu	Transform	변형
 	Record as its own track	별도 트랙으로 녹음

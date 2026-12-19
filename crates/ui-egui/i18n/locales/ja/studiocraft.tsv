@@ -479,6 +479,14 @@
 @msg	The stream could not be finished: {error}	配信を終了できませんでした: {error}
 @msg	The stream ended	配信が終了しました
 @msg	The stream stopped: {error}	配信が停止しました: {error}
+	Stream server handshake with	配信サーバーとのハンドシェイク
+	answers, but not as a stream server	応答はありますが、配信サーバーとしての応答ではありません
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} はポート {port} でセキュアな接続を受け付けますが、配信サーバーとして応答しません: {detail}。サーバーのアドレスかポートが間違っているか、その背後の配信サーバーが動作していないか、このネットワーク上の何かが代わりに応答している可能性があります
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} はポート {port} で接続を受け付けますが、配信サーバーとして応答しません: {detail}。サーバーのアドレスかポートが間違っているか、その背後の配信サーバーが動作していないか、このネットワーク上の何かが代わりに応答している可能性があります
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	サーバーの最初のバイトは {byte} です。RTMP サーバーはここでバージョン 0x03 を送ります
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	サーバーはハンドシェイクの {expected} バイトのうち {received} バイトを送ったところで接続を閉じました
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	サーバーが {seconds} 秒以内に送ったのはハンドシェイクの {expected} バイトのうち {received} バイトです
+@msg	the handshake failed: {error}	ハンドシェイクに失敗しました: {error}
 @msg	ffmpeg at {path} was not found	{path} の ffmpeg が見つかりませんでした
 menu	Transform	変形
 	Record as its own track	独立したトラックとして録音
