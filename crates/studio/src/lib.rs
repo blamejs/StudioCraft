@@ -737,7 +737,7 @@ impl Studio {
         self.watch_gpu();
         if self.engine.revision() != self.seen_revision {
             self.refresh();
-        } else if self.wiring.mixer_dropped(self.mixer.control_dropped()) {
+        } else if self.wiring.dropped_commands(&self.mixer) {
             // A push since the last refresh dropped a command the mixer had not taken.
             self.sync_mixer();
         }
@@ -920,15 +920,16 @@ impl Studio {
     /// Send the mixer the commands that bring it in line with the collection. When these pushes
     /// drop older commands the mixer has not taken, a whole input list follows them, unless they
     /// were one. A full queue keeps its newest command, and an input list carries every change
-    /// the dropped commands of the wiring carried. The mixer takes all of them before the same
-    /// block, so a scene switch fades its sources out and in together, and a change cut short by a
-    /// drop never plays before the input list that follows it.
+    /// the dropped commands of the wiring carried. When only fader moves were dropped, the gain of
+    /// every source follows instead, and the audio filters keep running. The mixer takes all of
+    /// them before the same block, so a scene switch fades its sources out and in together, and a
+    /// change cut short by a drop never plays before the input list that follows it.
     fn sync_mixer(&mut self) {
-        if !self.send_mixer_commands() && self.wiring.mixer_dropped(self.mixer.control_dropped()) {
+        if !self.send_mixer_commands() && self.wiring.dropped_commands(&self.mixer) {
             self.send_mixer_commands();
         }
         self.mixer.commit();
-        self.wiring.mixer_caught_up(self.mixer.control_dropped());
+        self.wiring.mixer_caught_up(&self.mixer);
     }
 
     /// Push the commands without letting the mixer take them yet ([`Mixer::commit`]). `true` when

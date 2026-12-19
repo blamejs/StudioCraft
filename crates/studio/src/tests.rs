@@ -639,6 +639,32 @@ fn a_dropped_mixer_command_is_followed_by_a_whole_input_list() {
     assert_eq!(s.mixer.control_dropped(), dropped + 3);
 }
 
+/// When the mixer's fader queue drops a move, the studio sends the gain of every source again: in
+/// the same refresh for a drop its own move causes, and on the next tick for one between
+/// refreshes. A mixer without a thread keeps its queue full, so each push drops one move.
+#[test]
+fn a_dropped_fader_move_is_followed_by_every_source_s_gain() {
+    use studiocraft_engine::mixer::{Mixer, MixerCmd};
+    let mut s = headless();
+    s.run("source.add", &json!({"kind": "audio_input", "name": "Mic"})).unwrap();
+    s.mixer = Mixer::detached();
+    s.run("source.volume", &json!({"source": "Mic", "gain": 0.5})).unwrap();
+    while s.mixer.gains_dropped() == 0 {
+        s.mixer.send(MixerCmd::Gain { source: SourceId(u64::MAX), gain: 1.0, muted: false });
+    }
+    let every = s.levels.len() as u64;
+    assert!(every > 0, "the studio mixes sources");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 1 + every, "the tick sent every gain");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 1 + every, "the gains brought the mixer in line");
+    s.run("source.volume", &json!({"source": "Mic", "gain": 0.25})).unwrap();
+    assert_eq!(s.mixer.gains_dropped(), 2 + 2 * every, "the move, then every gain");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 2 + 2 * every);
+    assert_eq!(s.mixer.control_dropped(), 0, "no input list was needed");
+}
+
 #[test]
 fn interface_commands_come_back_as_actions() {
     let mut s = headless();

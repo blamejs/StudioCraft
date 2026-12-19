@@ -88,9 +88,38 @@ pub(crate) struct Wiring {
     channels: HashMap<SourceId, (f32, bool)>,
     /// The mixer's count of dropped control commands at the last [`Wiring::mixer_dropped`].
     control_dropped: u64,
+    /// The mixer's count of dropped fader moves at the last [`Wiring::gains_dropped`].
+    gains_dropped: u64,
+    /// Whether the commands [`Wiring::mixer_commands`] made last carry the gain of every source,
+    /// so the fader moves that pushing them drops are older ones they replace.
+    every_gain: bool,
 }
 
 impl Wiring {
+    /// Whether `mixer` dropped a control command or a fader move since the last call. The next
+    /// [`Wiring::mixer_inputs`] then sends what the dropped commands may have carried.
+    pub(crate) fn dropped_commands(&mut self, mixer: &Mixer) -> bool {
+        let control = self.mixer_dropped(mixer.control_dropped());
+        let gains = self.gains_dropped(mixer.gains_dropped());
+        control || gains
+    }
+
+    /// Take the mixer's count of fader moves a full queue dropped ([`Mixer::gains_dropped`]). When
+    /// it grew, the last move of a fader may not have reached the mixer, so the next
+    /// [`Wiring::mixer_inputs`] sends the gain of every source, and this returns `true`. Nothing is
+    /// missing when the commands sent since the last call carried every gain.
+    fn gains_dropped(&mut self, dropped: u64) -> bool {
+        if dropped == self.gains_dropped {
+            return false;
+        }
+        self.gains_dropped = dropped;
+        if self.every_gain {
+            return false;
+        }
+        self.gains.clear();
+        true
+    }
+
     /// Take the mixer's count of control commands a full queue dropped
     /// ([`Mixer::control_dropped`]). When it grew, a replacement or
     /// another change this wiring sent may not have reached the mixer, so the next
@@ -104,16 +133,18 @@ impl Wiring {
         true
     }
 
-    /// Take the mixer's count of dropped control commands right after sending it a whole input
-    /// list, which carries every change the dropped commands carried.
-    pub(crate) fn mixer_caught_up(&mut self, dropped: u64) {
-        self.control_dropped = dropped;
+    /// Take `mixer`'s counts of dropped commands right after sending it what those commands
+    /// carried: a whole input list, or the gain of every source after a drop of fader moves alone.
+    pub(crate) fn mixer_caught_up(&mut self, mixer: &Mixer) {
+        self.control_dropped = mixer.control_dropped();
+        self.gains_dropped = mixer.gains_dropped();
     }
 
     /// [`Wiring::mixer_inputs`] for `mixer`. After the mixer's control queue dropped a command
     /// ([`Wiring::mixer_dropped`]), or when the commands are more than the mixer's queues hold
     /// ([`Mixer::fits`]), it is a whole input list instead, so no change is recorded as applied
-    /// without reaching the mixer.
+    /// without reaching the mixer. After a drop of fader moves alone it holds the gain of every
+    /// source.
     pub(crate) fn mixer_commands(
         &mut self,
         mixer: &Mixer,
@@ -123,7 +154,9 @@ impl Wiring {
         levels: &mut HashMap<SourceId, Arc<Levels>>,
         notices: &mut Vec<Notice>,
     ) -> Option<Vec<MixerCmd>> {
-        self.mixer_dropped(mixer.control_dropped());
+        self.every_gain = false;
+        self.dropped_commands(mixer);
+        self.every_gain = self.gains.is_empty();
         let noticed = notices.len();
         let cmds = self.mixer_inputs(c, registry, sources, levels, notices)?;
         if mixer.fits(&cmds) {
@@ -920,6 +953,43 @@ mod tests {
         assert_eq!(inputs.iter().find(|i| i.source == mic).map(|i| i.filters.len()), Some(1));
         assert!(!wiring.mixer_dropped(1));
         assert!(wiring.mixer_inputs(&c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing was dropped since");
+    }
+
+    /// After a burst of moves of other faders pushed a fader's last move out of the mixer's queue,
+    /// the gain of every source goes to the mixer again, without a new input list.
+    #[test]
+    fn a_dropped_fader_move_brings_the_gain_of_every_source_again() {
+        let registry = builtin_registry(&Arc::new(RwLock::new(String::new())), &Arc::new(CaptionBoard::new())).unwrap();
+        let mut mixer = Mixer::detached();
+        let mut sources = SourceSet::new(MasterClock::new());
+        let (mut wiring, mut levels, mut notices) = (Wiring::default(), HashMap::new(), Vec::new());
+        let mut c = default_collection("Test");
+        let mic = c.global_audio.first().copied().unwrap_or_else(|| panic!("the default collection has global audio"));
+        sources.sync(&c, &registry);
+        let cmds = wiring.mixer_commands(&mixer, &c, &registry, &sources, &mut levels, &mut notices).unwrap_or_default();
+        let [MixerCmd::Inputs(inputs)] = cmds.as_slice() else { panic!("{} commands", cmds.len()) };
+        let mut mixed: Vec<SourceId> = inputs.iter().map(|i| i.source).collect();
+        mixed.sort();
+        c.source_mut(mic).unwrap().audio.gain = 0.5;
+        let cmds = wiring.mixer_commands(&mixer, &c, &registry, &sources, &mut levels, &mut notices).unwrap_or_default();
+        assert!(matches!(cmds.as_slice(), [MixerCmd::Gain { source, gain: 0.5, .. }] if *source == mic), "{} commands", cmds.len());
+        cmds.into_iter().for_each(|cmd| mixer.send(cmd));
+        assert!(wiring.mixer_commands(&mixer, &c, &registry, &sources, &mut levels, &mut notices).is_none(), "the move is queued");
+        while mixer.gains_dropped() == 0 {
+            mixer.send(MixerCmd::Gain { source: SourceId(u64::MAX), gain: 1.0, muted: false });
+        }
+        let cmds = wiring.mixer_commands(&mixer, &c, &registry, &sources, &mut levels, &mut notices).unwrap_or_default();
+        let mut sent: Vec<(SourceId, f32)> = cmds
+            .iter()
+            .map(|cmd| match cmd {
+                MixerCmd::Gain { source, gain, .. } => (*source, *gain),
+                _ => panic!("a command other than a gain"),
+            })
+            .collect();
+        sent.sort_by_key(|(id, _)| *id);
+        assert_eq!(sent.iter().map(|(id, _)| *id).collect::<Vec<_>>(), mixed, "every source's gain");
+        assert_eq!(sent.iter().find(|(id, _)| *id == mic).map(|(_, gain)| *gain), Some(0.5));
+        assert!(wiring.mixer_commands(&mixer, &c, &registry, &sources, &mut levels, &mut notices).is_none(), "nothing was dropped since");
     }
 
     /// More filter replacements than the mixer's control queue holds go to the mixer as one input
