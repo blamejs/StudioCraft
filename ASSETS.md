@@ -69,6 +69,7 @@ The font files and their license texts have these authors, sources and licenses:
 | `assets/fonts/OFL-JetBrainsMono.txt` | The JetBrains Mono Project Authors | https://github.com/JetBrains/JetBrainsMono | The license text of the JetBrains Mono file |
 | `docs/images/main-window.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/studio-mode.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
+| `docs/images/live-layout.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/transition.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/audio-mixer.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/settings.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |

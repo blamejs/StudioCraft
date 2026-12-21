@@ -233,7 +233,7 @@ The earlier `studio_state`, `studio_commands` and `studio_run` tools have been r
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `ui_inspect` | none | Runs `ui.inspect` and returns the window's size, dialogs, docks, preview rectangle, menus, selection and status messages. |
+| `ui_inspect` | none | Runs `ui.inspect` and returns the window's size, dialogs, docks, the editable canvas rectangle, menus, selection and status messages. In the expanded Live layout the canvas rectangle is in the left column. |
 | `ui_screenshot` | `max_side?` | Runs `ui.screenshot` and returns a PNG image. `max_side` is 0 to 4096 pixels (default 1600; 0 is full size). A reply that is not valid base64 or not a PNG is an error. |
 | `ui_click` | `x`, `y`, `button?`, `count?`, `modifiers?` | Runs `ui.click`. `x` and `y` are window points of 0 or more; `button` is `primary` (the default), `secondary` or `middle`; `count` is 1 to 3 (default 1); `modifiers` is a list of `cmd`, `ctrl`, `alt` and `shift`. |
 | `ui_drag` | `from: {x, y}`, `to: {x, y}`, `steps?`, `modifiers?` | Runs `ui.drag` with the primary button. `steps` is 1 to 200 (default 12). |

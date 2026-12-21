@@ -2331,7 +2331,68 @@ impl StudioApp {
         }
     }
 
-    fn central(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+    fn live_preview(&mut self, ui: &mut Ui, preview: egui::Rect, acts: &mut Vec<Act>) {
+        let mut col = ui.new_child(egui::UiBuilder::new().id_salt("live-preview").max_rect(preview).layout(egui::Layout::top_down(egui::Align::Min)));
+        col.set_clip_rect(preview.intersect(ui.clip_rect()));
+        let edit_name = self.studio.collection().scene(self.studio.engine().edit_scene()).map_or("", |s| s.name.as_str());
+        Self::studio_view_title(&col, preview, craft_i18n::fmt(tl!("Preview: {name}"), &[("name", edit_name)]));
+        let labels = [tl!("Transition"), tl!("Cut"), tl!("Fade")];
+        let (height, stack_height, widths) = Self::live_transition_sizes(ui, preview.width() - 8.0);
+        let view = egui::Rect::from_min_max(preview.min, preview.max - egui::vec2(0.0, stack_height + 6.0));
+        self.edit_view(&mut col, Self::studio_view_body(view), acts);
+        let controls = egui::Rect::from_min_max(egui::pos2(preview.left() + 4.0, view.bottom() + 2.0), preview.max - egui::vec2(4.0, 0.0));
+        let layout = if widths.is_some() { i18n::row(ui) } else { i18n::column(ui) };
+        let mut row = col.new_child(egui::UiBuilder::new().max_rect(controls).layout(layout));
+        let can_transition = self.studio.engine().edit_scene() != self.studio.collection().program_scene;
+        let buttons = [
+            (tl!("Send the preview to the program"), "transition", json!({})),
+            (tl!("Switch at once"), "cut", json!({"kind": "cut"})),
+            (tl!("Fade over 300 ms"), "fade", json!({"kind": "fade", "ms": 300})),
+        ];
+        let widths = widths.unwrap_or([controls.width(); 3]);
+        for ((label, width), (tip, id, params)) in labels.into_iter().zip(widths).zip(buttons) {
+            let (rect, _) = row.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+            let mut button = craft_ui::buttons::Button::new(label).id_salt(id).enabled(can_transition).tooltip(tip);
+            if id == "transition" {
+                button = button.variant(craft_theme::Variant::PRIMARY);
+            }
+            if button.show_at(&mut row, rect).clicked() {
+                acts.push(Act::run("studio.transition", params));
+            }
+        }
+    }
+
+    fn live_transition_sizes(ui: &Ui, room: f32) -> (f32, f32, Option<[f32; 3]>) {
+        let (height, padding, font) = theme::with_root(ui.ctx(), |cx| {
+            let control = cx.control();
+            let padding = 2.0 * control.pad_x.max(control.height / 2.0 + control.gap);
+            (control.height, padding, egui::FontId::proportional(cx.tokens.typography.label.size))
+        });
+        let widths = [tl!("Transition"), tl!("Cut"), tl!("Fade")]
+            .map(|label| (ui.painter().layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color()).size().x + padding).ceil());
+        let extra = room - 2.0 * ui.spacing().item_spacing.x - widths.iter().sum::<f32>();
+        if extra < 0.0 {
+            (height, 3.0 * height + 2.0 * ui.spacing().item_spacing.y, None)
+        } else {
+            (height, height, Some(widths.map(|width| width + extra / 3.0)))
+        }
+    }
+
+    fn studio_view_title(ui: &Ui, area: egui::Rect, text: String) {
+        ui.painter().text(
+            area.center_top() + egui::vec2(0.0, 4.0),
+            egui::Align2::CENTER_TOP,
+            text,
+            egui::FontId::proportional(14.0),
+            ui.visuals().strong_text_color(),
+        );
+    }
+
+    fn studio_view_body(area: egui::Rect) -> egui::Rect {
+        egui::Rect::from_min_max(area.min + egui::vec2(4.0, 22.0), area.max - egui::vec2(4.0, 4.0))
+    }
+
+    fn central(&mut self, ui: &mut Ui, acts: &mut Vec<Act>, live_preview: bool) {
         if let (Some(rs), Some(v)) = (&self.render, self.studio.views()) {
             self.textures.sync(rs, &v);
         }
@@ -2341,6 +2402,12 @@ impl StudioApp {
         area.min.y += self.show_pause_banner(&mut top, acts);
         if !self.studio.engine().studio_mode() {
             self.edit_view(ui, area.shrink(4.0), acts);
+            return;
+        }
+        if live_preview {
+            let program_name = self.studio.collection().scene(self.studio.collection().program_scene).map_or("", |s| s.name.as_str());
+            Self::studio_view_title(ui, area, craft_i18n::fmt(tl!("Program: {name}"), &[("name", program_name)]));
+            self.program_view(ui, Self::studio_view_body(area));
             return;
         }
         let mid = 110.0;
@@ -2397,7 +2464,7 @@ impl StudioApp {
         (columns, column_widths, span)
     }
 
-    fn docks(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+    fn docks(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) -> Option<egui::Rect> {
         let d = self.store.prefs().docks;
         self.dock_rects.clear();
         self.dock_strip = None;
@@ -2424,9 +2491,11 @@ impl StudioApp {
         // The transition and output controls are in the output bar; Docks shows or hides them there.
         let shown = d.shown_in(store::Region::Bottom, collapsed);
         if shown.is_empty() && (collapsed || columns.iter().all(Vec::is_empty)) {
-            return;
+            return None;
         }
+        let live = !collapsed && body.height() >= 420.0 && self.shown_side() == Some(output_bar::Side::Live);
         let (panel_fill, reach) = theme::with_root(&ctx, |cx| (theme::color(cx, cx.tokens.color.surface.panel), cx.tokens.size.hit.target));
+        let live_control_height = live.then(|| Self::live_transition_sizes(ui, column_widths[0] - 8.0).1);
         let mut st = docks::DockState {
             selected: self.selected,
             renaming: &mut self.renaming,
@@ -2445,6 +2514,7 @@ impl StudioApp {
         // The columns' rectangles, and their widths after an edge moved this frame.
         let mut column_rects: [Option<egui::Rect>; 2] = [None; 2];
         let mut new_columns: [Option<f32>; 2] = [None; 2];
+        let mut live_preview = None;
         for (c, (stacked, w)) in columns.iter().zip(column_widths).enumerate() {
             if collapsed || stacked.is_empty() {
                 continue;
@@ -2465,9 +2535,18 @@ impl StudioApp {
                     } else {
                         egui::Rect::from_min_max(egui::pos2(full.right() - w, full.top()), full.max)
                     };
-                    let heights = strip::stack(area.height(), stacked.len());
+                    let mut dock_area = area;
+                    if let Some(controls_height) = live_control_height.filter(|_| left) {
+                        let (width, height) = studio.canvas();
+                        let canvas_height = (w - 8.0) * height as f32 / width.max(1) as f32;
+                        let preview_height = (canvas_height + controls_height + 32.0).min(area.height() * 0.42);
+                        let preview = egui::Rect::from_min_size(area.min, egui::vec2(w, preview_height));
+                        live_preview = Some(preview);
+                        dock_area.min.y = preview.bottom() + strip::DIVIDER;
+                    }
+                    let heights = strip::stack(dock_area.height(), stacked.len());
                     let first = rects.len();
-                    let mut y = area.top();
+                    let mut y = dock_area.top();
                     for (k, (i, h)) in stacked.iter().zip(&heights).enumerate() {
                         let rect = egui::Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(area.width(), *h));
                         let mut col = ui
@@ -2562,6 +2641,7 @@ impl StudioApp {
                 p.docks.right_width = r.unwrap_or(p.docks.right_width);
             });
         }
+        live_preview
     }
 
     /// Draw dock `i` (an index in `control::DOCK_NAMES`) in `ui`.
@@ -2930,8 +3010,13 @@ impl StudioApp {
                     pass.app.window_dialogs = Some(host);
                     pass.app.open_waiting_dialogs(ui.ctx());
                 }
-                pass.app.docks(ui, &mut pass.acts);
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(background)).show(ui, |ui| pass.app.central(ui, &mut pass.acts));
+                let live_preview = pass.app.docks(ui, &mut pass.acts);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(background))
+                    .show(ui, |ui| pass.app.central(ui, &mut pass.acts, live_preview.is_some()));
+                if let Some(preview) = live_preview {
+                    pass.app.live_preview(ui, preview, &mut pass.acts);
+                }
             })
             .show(ui, &mut pass);
         let mut acts = pass.acts;

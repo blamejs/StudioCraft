@@ -687,6 +687,9 @@ the dock sizes when the docks are already placed as the layout places them. It r
 `{"side", "changed", "studio_mode"}`. Choosing the side that is in force (`side` in `ui.inspect`)
 returns `"changed": false` and changes nothing. Any other `side` is an error.
 
+In the expanded Live layout, Preview and the transition buttons sit above Sources and Audio
+Mixer, and Program fills the center. In a small window, Preview and Program sit beside each other.
+
 ### `golive.check`
 
 `golive.check` takes no params and lists what would stop the stream from starting or spoil it. It

@@ -47,6 +47,10 @@ and Linux.
 
 ## A look around
 
+<p align="center">
+  <img src="docs/images/live-layout.png" alt="StudioCraft Live layout with Preview and transition buttons above Sources and the Audio Mixer on the left, Program and scene thumbnails in the center, and Health on the right" width="100%">
+</p>
+
 <table>
 <tr>
 <td width="50%" valign="top">
