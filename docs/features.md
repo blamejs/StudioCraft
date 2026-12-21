@@ -191,8 +191,10 @@ or Ease in and out.
 
 ### Studio mode
 
-In studio mode you edit a preview scene beside the program scene. You then send the preview to
-the program with the chosen transition, or with a quick cut or fade.
+In studio mode you edit the Preview scene and send it to Program with the chosen transition,
+or with a quick cut or fade. The Live layout puts Preview and the transition buttons above
+Sources and Audio Mixer, with Program in the center. When the window is too small for that
+arrangement, Preview and Program appear beside each other.
 
 ## Audio
 
@@ -873,8 +875,10 @@ replaces that layout. At most 32 layouts are kept, and a settings file with more
 Docks › Layouts also lists four built-in layouts, above the saved ones:
 
 - **Set up**: Scenes and Sources in a 256-point left column, and Audio Mixer under the preview.
-- **Live**: Sources and Audio Mixer in a 268-point left column, Scenes under the preview, and the
-  [Health dock](#health-dock) in a 292-point right column.
+- **Live**: Sources and Audio Mixer in a 268-point left column, Scenes under the center canvas,
+  and the [Health dock](#health-dock) in a 292-point right column. With Studio Mode on, a large
+  window puts Preview above Sources and Program in the center. A small window shows Preview and
+  Program side by side. The Live switch turns Studio Mode on.
 - **Review**: Scenes in a 256-point left column, and Audio Mixer and Application Audio under the
   preview, with Sources hidden.
 - **Classic**: every dock in the strip, as Reset Docks leaves them.
