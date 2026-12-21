@@ -73,6 +73,8 @@ The font files and their license texts have these authors, sources and licenses:
 | `docs/images/audio-mixer.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/settings.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
 | `docs/images/scopes.png` | StudioCraft contributors | Screenshot of StudioCraft | MIT OR Apache-2.0 |
+| `docs/images/tools-preview.png` | StudioCraft contributors | Screenshot of the Tools menu | MIT OR Apache-2.0 |
+| `docs/images/add-source-preview.png` | StudioCraft contributors | Screenshot of the Sources add menu | MIT OR Apache-2.0 |
 
 ## Streaming service logos
 

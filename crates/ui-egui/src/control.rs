@@ -81,6 +81,7 @@ impl StudioApp {
         let on = |b: bool| ItemState::default().checked(Some(b));
         let enabled = |b: bool| ItemState::default().enabled(b);
         match id {
+            id if commands::is_preview_tool(id) => enabled(false),
             "edit.undo" => enabled(engine.undo_label().is_some()),
             "edit.redo" => enabled(engine.redo_label().is_some()),
             id if id.starts_with("selection.") => enabled(self.selection().is_some()),

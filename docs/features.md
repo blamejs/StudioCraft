@@ -29,6 +29,9 @@ capture whose window cannot be captured shows the warning icon in place of its t
 group takes at most half the dock's height. A double-click on one of its rows opens the source's
 Properties, and a right-click opens a menu with Properties…, Filters… and Rename.
 
+The Sources add menu shows disabled Avatar and Remote Camera entries.
+[View the add source menu](images/add-source-preview.png).
+
 The Transform menu (in Edit and in a source's context menu) has Fit to Screen, which shows the
 whole source in the canvas at its aspect ratio; Fill Screen, which covers the canvas at the
 source's aspect ratio and leaves the parts past the canvas edges out of the picture; and Stretch to
@@ -772,6 +775,11 @@ colors, sizes and type come from the theme's tokens. Controls, including Record 
 24 points tall, dock headers are 28 points tall and the status bar is 24 points tall. The audio
 meters keep their own green, yellow and red on a dark track in both light and dark mode, and each
 has a contrast of at least 3:1 against the track.
+
+### Tools menu
+
+The Tools menu shows disabled Voice Changer, Soundboard, Avatar Setup, and Remote Camera Setup
+entries. [View the Tools menu](images/tools-preview.png).
 
 ### Menu row and output controls
 

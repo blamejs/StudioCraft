@@ -784,6 +784,18 @@ fn every_menu_fires_its_rows_as_menu_commands() {
 }
 
 #[test]
+fn preview_tools_stay_disabled_after_menu_state_is_applied() {
+    let a = app();
+    let menu = a.laid_menu_for(craft_menu::Target::Windows);
+    let palette = a.palette_entries();
+    for label in ["Voice Changer…", "Soundboard", "Avatar Setup…", "Remote Camera Setup…"] {
+        let item = menu.items().into_iter().find(|item| item.label == label).unwrap_or_else(|| panic!("missing {label}"));
+        assert!(!item.enabled, "{label} is enabled");
+        assert!(!palette.iter().any(|entry| entry.command() == &item.command), "{label} can run from the palette");
+    }
+}
+
+#[test]
 fn alt_letters_open_menus_and_run_rows_with_english_letters_where_a_label_has_none() {
     use craft_ui::runtime::commands::FireSource;
     let a = app();
@@ -2627,6 +2639,9 @@ fn a_click_on_a_header_button_runs_its_command_and_add_source_opens_and_closes_i
     let tree = frame_tree(&mut a, &ctx, size, vec![]);
     let kinds: Vec<String> = a.studio().registry().sources().iter().map(|p| tl!(p.name()).to_string()).collect();
     assert!(!kinds.is_empty() && kinds.iter().all(|k| named(&tree, k).is_some()), "the menu lists the source types: {kinds:?}");
+    for label in ["Avatar", "Remote Camera"] {
+        assert!(matches!(named(&tree, label), Some((_, true))), "{label} must be visible and disabled");
+    }
     click_at(&mut a, &ctx, size, add_source.center());
     assert!(!a.lists.add_open, "a second click closed it");
 }

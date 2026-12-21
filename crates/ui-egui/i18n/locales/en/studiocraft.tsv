@@ -16,6 +16,9 @@
 	Add Destination	Add Destination
 	Add Scene	Add Scene
 	Add Stream Destination	Add Stream Destination
+	Avatar	Avatar
+	Remote Camera	Remote Camera
+	Unavailable in this preview.	Unavailable in this preview.
 	Alignment	Alignment
 	Alpha mask (alpha channel)	Alpha mask (alpha channel)
 	Alpha mask (color channel)	Alpha mask (color channel)
@@ -732,6 +735,10 @@ layout	Custom	Custom
 @msg	The stream stopped: {error}	The stream stopped: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg at {path} was not found
 menu	Transform	Transform
+menu	Voice Changer…	Voice Changer…
+menu	Soundboard	Soundboard
+menu	Avatar Setup…	Avatar Setup…
+menu	Remote Camera Setup…	Remote Camera Setup…
 	Record as its own track	Record as its own track
 	Audio tracks write this source to a WAV file of its own (Settings › Output › Audio tracks)	Audio tracks write this source to a WAV file of its own (Settings › Output › Audio tracks)
 	Audio tracks	Audio tracks
