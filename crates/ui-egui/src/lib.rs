@@ -2369,7 +2369,9 @@ impl StudioApp {
         self.program_view(ui, body(right));
         let mut col =
             ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
-        col.add_space(middle.height() * 0.35);
+        let button_height = theme::with_root(ui.ctx(), |cx| cx.control().height);
+        let controls_height = 3.0 * button_height + 3.0 * col.spacing().item_spacing.y + 6.0;
+        col.add_space((middle.height() * 0.35).min((middle.height() - controls_height).max(0.0)));
         let can_transition = self.item_state("studio.transition").enabled;
         if Button::new(tl!("Transition"))
             .variant(Variant::PRIMARY)
@@ -2382,10 +2384,9 @@ impl StudioApp {
             acts.push(Act::run("studio.transition", json!({})));
         }
         col.add_space(6.0);
-        for (label, tip, params) in
-            [(tl!("Cut"), tl!("Switch at once"), json!({"kind": "cut"})), (tl!("Fade"), tl!("Fade over 300 ms"), json!({"kind": "fade", "ms": 300}))]
-        {
+        for (label, tip, kind) in [(tl!("Cut"), tl!("Switch at once"), "cut"), (tl!("Fade"), tl!("Fade over 300 ms"), "fade")] {
             if Button::new(label).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(&mut col).clicked() {
+                let params = if kind == "fade" { json!({"kind": kind, "ms": 300}) } else { json!({"kind": kind}) };
                 acts.push(Act::run("studio.transition", params));
             }
         }
