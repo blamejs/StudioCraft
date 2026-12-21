@@ -2338,8 +2338,12 @@ impl StudioApp {
             self.textures.sync(rs, &v);
         }
         let mut area = ui.available_rect_before_wrap();
-        let mut top =
-            ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(egui::vec2(4.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        let mut top = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("pause-banner")
+                .max_rect(area.shrink2(egui::vec2(4.0, 0.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
         area.min.y += self.show_pause_banner(&mut top, acts);
         if !self.studio.engine().studio_mode() {
             self.edit_view(ui, area.shrink(4.0), acts);
@@ -2367,13 +2371,18 @@ impl StudioApp {
         let body = |r: egui::Rect| egui::Rect::from_min_max(r.min + egui::vec2(4.0, label_h), r.max - egui::vec2(4.0, 4.0));
         self.edit_view(ui, body(left), acts);
         self.program_view(ui, body(right));
-        let mut col =
-            ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
+        let mut col = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("studio-transitions")
+                .max_rect(middle.shrink2(egui::vec2(6.0, 0.0)))
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
         let button_height = theme::with_root(ui.ctx(), |cx| cx.control().height);
         let controls_height = 3.0 * button_height + 3.0 * col.spacing().item_spacing.y + 6.0;
         col.add_space((middle.height() * 0.35).min((middle.height() - controls_height).max(0.0)));
         let can_transition = self.item_state("studio.transition").enabled;
         if Button::new(tl!("Transition"))
+            .id_salt("transition")
             .variant(Variant::PRIMARY)
             .sizing(Sizing::FillWidth)
             .enabled(can_transition)
@@ -2385,7 +2394,7 @@ impl StudioApp {
         }
         col.add_space(6.0);
         for (label, tip, kind) in [(tl!("Cut"), tl!("Switch at once"), "cut"), (tl!("Fade"), tl!("Fade over 300 ms"), "fade")] {
-            if Button::new(label).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(&mut col).clicked() {
+            if Button::new(label).id_salt(kind).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(&mut col).clicked() {
                 let params = if kind == "fade" { json!({"kind": kind, "ms": 300}) } else { json!({"kind": kind}) };
                 acts.push(Act::run("studio.transition", params));
             }
