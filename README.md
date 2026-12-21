@@ -50,7 +50,7 @@ and Linux.
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/studio-mode.png" alt="Studio mode: the Be Right Back scene waits in the preview on the left and the Starting Soon scene plays in the program on the right. The Transition, Cut and Fade buttons sit between them, and Swipe is chosen in the transition picker" width="100%">
+  <img src="docs/images/studio-mode.png" alt="The Questions scene is in Preview on the left and the Workshop scene is in Program on the right. The Transition, Cut, and Fade buttons sit between them." width="100%">
   <p align="center"><sub><b>Studio mode</b>: edit the next scene beside the live one, then send it to the program</sub></p>
 </td>
 <td width="50%" valign="top">

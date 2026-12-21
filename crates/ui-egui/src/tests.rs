@@ -4390,7 +4390,7 @@ fn an_open_command_palette_follows_what_can_run_and_the_scenes() {
 }
 
 #[test]
-fn transitions_can_run_only_in_studio_mode() {
+fn transitions_are_available_for_a_different_preview_scene_in_studio_mode() {
     let mut a = app();
     let ctx = crate::test_context();
     let cut = CommandRef::with_params("studio.transition", json!({"kind": "cut"})).key();
@@ -4398,8 +4398,14 @@ fn transitions_can_run_only_in_studio_mode() {
     assert!(!a.item_state("studio.transition").enabled, "no transition outside studio mode");
     assert!(!listed(&a, "studio.transition") && !listed(&a, &cut));
     run(&mut a, &ctx, "studio.toggle", json!({})).unwrap();
+    assert!(!a.item_state("studio.transition").enabled, "the preview already matches the program");
+    assert!(!listed(&a, "studio.transition") && !listed(&a, &cut));
+    run(&mut a, &ctx, "scene.add", json!({"name": "Second scene"})).unwrap();
+    run(&mut a, &ctx, "scene.select", json!({"scene": "Second scene"})).unwrap();
     assert!(a.item_state("studio.transition").enabled);
     assert!(listed(&a, "studio.transition") && listed(&a, &cut), "Transition and Cut to Program in studio mode");
+    run(&mut a, &ctx, "studio.transition", json!({})).unwrap();
+    assert!(!a.item_state("studio.transition").enabled, "the program now matches the preview");
 }
 
 #[test]

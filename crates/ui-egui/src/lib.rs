@@ -45,8 +45,10 @@ use craft_host::{AppInfo, Host};
 use craft_i18n::{I18n, Words};
 use craft_keymap::{CommandRef, Keymap, Overrides};
 use craft_menu::{LanguageChoice, MenuBar};
+use craft_theme::Variant;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::PlacementKind;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SizeLimits, Sizing, TooltipSpec, Tracked};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, PromptChoice, StandardPrompt};
@@ -67,7 +69,7 @@ use craft_ui::style::TypeRole;
 use craft_ui::{InstallError, InstallSpec};
 use craft_window::policy::Decision;
 use craft_window::system::{NoWindows, SystemWindows};
-use egui::{Color32, RichText, Ui};
+use egui::{Color32, Ui};
 use serde_json::{Value, json};
 use studiocraft_engine::command::DEFAULT_THUMBNAIL_FPS;
 use studiocraft_media::mix::MeterBallistics;
@@ -2336,8 +2338,12 @@ impl StudioApp {
             self.textures.sync(rs, &v);
         }
         let mut area = ui.available_rect_before_wrap();
-        let mut top =
-            ui.new_child(egui::UiBuilder::new().max_rect(area.shrink2(egui::vec2(4.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        let mut top = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("pause-banner")
+                .max_rect(area.shrink2(egui::vec2(4.0, 0.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
         area.min.y += self.show_pause_banner(&mut top, acts);
         if !self.studio.engine().studio_mode() {
             self.edit_view(ui, area.shrink(4.0), acts);
@@ -2365,27 +2371,36 @@ impl StudioApp {
         let body = |r: egui::Rect| egui::Rect::from_min_max(r.min + egui::vec2(4.0, label_h), r.max - egui::vec2(4.0, 4.0));
         self.edit_view(ui, body(left), acts);
         self.program_view(ui, body(right));
-        let mut col =
-            ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
-        col.add_space(middle.height() * 0.35);
-        let w = col.available_width();
-        if col
-            .add(egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
-            .on_hover_text(tl!("Send the preview to the program"))
+        let mut col = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("studio-transitions")
+                .max_rect(middle.shrink2(egui::vec2(6.0, 0.0)))
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        let button_height = theme::with_root(ui.ctx(), |cx| cx.control().height);
+        let controls_height = 3.0 * button_height + 3.0 * col.spacing().item_spacing.y + 6.0;
+        col.add_space((middle.height() * 0.35).min((middle.height() - controls_height).max(0.0)));
+        let can_transition = self.item_state("studio.transition").enabled;
+        let size = egui::vec2(col.available_width(), button_height);
+        let (rect, _) = col.allocate_exact_size(size, egui::Sense::hover());
+        if Button::new(tl!("Transition"))
+            .id_salt("transition")
+            .variant(Variant::PRIMARY)
+            .enabled(can_transition)
+            .tooltip(tl!("Send the preview to the program"))
+            .show_at(&mut col, rect)
             .clicked()
         {
             acts.push(Act::run("studio.transition", json!({})));
         }
         col.add_space(6.0);
-        col.horizontal(|ui| {
-            let half = (w - ui.spacing().item_spacing.x) / 2.0;
-            if ui.add(egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
-                acts.push(Act::run("studio.transition", json!({"kind": "cut"})));
+        for (label, tip, kind) in [(tl!("Cut"), tl!("Switch at once"), "cut"), (tl!("Fade"), tl!("Fade over 300 ms"), "fade")] {
+            let (rect, _) = col.allocate_exact_size(size, egui::Sense::hover());
+            if Button::new(label).id_salt(kind).enabled(can_transition).tooltip(tip).show_at(&mut col, rect).clicked() {
+                let params = if kind == "fade" { json!({"kind": kind, "ms": 300}) } else { json!({"kind": kind}) };
+                acts.push(Act::run("studio.transition", params));
             }
-            if ui.add(egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
-                acts.push(Act::run("studio.transition", json!({"kind": "fade", "ms": 300})));
-            }
-        });
+        }
     }
 
     /// The docks in the left and right columns, the columns' widths, and how wide the columns with

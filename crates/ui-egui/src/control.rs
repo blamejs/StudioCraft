@@ -100,7 +100,7 @@ impl StudioApp {
             "scenes.view" => on(p.scene_grid),
             "view.fullscreen" => on(self.fullscreen),
             "studio.toggle" => on(engine.studio_mode()),
-            "studio.transition" => enabled(engine.studio_mode()),
+            "studio.transition" => enabled(engine.studio_mode() && engine.edit_scene() != engine.collection().program_scene),
             "app.command_palette" => enabled(!self.modal_open()),
             "replay.toggle" => on(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
             "replay.save" => enabled(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
