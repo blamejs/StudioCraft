@@ -630,8 +630,9 @@ stream is not started and the window lists each problem. A problem fixed in Sett
 Settings button, which opens the Output tab for the recording folder and the Stream tab for the
 encoder. A source that is not working has Open Properties, and live captions that are off have
 Turn On Live Captions, which runs `captions.start`. A problem with a destination is fixed in the
-rows below. The button is off while the stream runs, while no destination is on and while the check
-runs. The window keeps drawing while the free space in the recording folder is read, and shows
+rows below. The button is disabled while the stream starts, runs, or stops, while no destination is
+on, and while the check runs. The window keeps drawing while the free space in the recording
+folder is read, and shows
 "Running the Go-live check…"; after 250 ms without an answer the free space is listed as not
 confirmed, as `golive.check` lists it. Switching the profile or closing the window drops a check
 that is still running. A result the
@@ -987,6 +988,7 @@ these states:
   one holds a window or display in slot N.
 - Transition to Program and Cut to Program: studio mode is on.
 - Add Marker (`marker.add`): a recording or the audio tracks are running.
+- Replay Buffer and Live Captions are unavailable while their previous session is stopping.
 
 A command that can still fail when it runs, such as Live Captions before a speech model is
 downloaded, is listed and reports its error as it does from its menu.
