@@ -23,7 +23,7 @@ description in [docs/features.md](docs/features.md).
 ### Transitions
 
 - Cut, fade, fade through a color and swipe transitions are built in, with an Easing setting on the fades and the swipe ([Transitions](docs/features.md#transitions)).
-- Studio mode sends the preview to the program with a transition or a quick cut or fade ([Studio mode](docs/features.md#studio-mode)).
+- Studio mode sends the preview to the program with a transition or a quick cut or fade when the two scenes differ ([Studio mode](docs/features.md#studio-mode)).
 
 ### Audio
 

@@ -46,7 +46,9 @@ use craft_i18n::{I18n, Words};
 use craft_keymap::{CommandRef, Keymap, Overrides};
 use craft_menu::{LanguageChoice, MenuBar};
 use craft_theme::variant::Tone;
+use craft_theme::{ControlSize, Variant};
 use craft_ui::bars::{Bar, BarKind};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::PlacementKind;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SizeLimits, Sizing, TooltipSpec, Tracked};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, PromptChoice, StandardPrompt};
@@ -67,7 +69,7 @@ use craft_ui::style::TypeRole;
 use craft_ui::{InstallError, InstallSpec};
 use craft_window::policy::Decision;
 use craft_window::system::{NoWindows, SystemWindows};
-use egui::{Color32, RichText, Ui};
+use egui::{Color32, Ui};
 use serde_json::{Value, json};
 use studiocraft_engine::command::DEFAULT_THUMBNAIL_FPS;
 use studiocraft_media::mix::MeterBallistics;
@@ -2368,22 +2370,26 @@ impl StudioApp {
         let mut col =
             ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
         col.add_space(middle.height() * 0.35);
-        let w = col.available_width();
-        if col
-            .add(egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
-            .on_hover_text(tl!("Send the preview to the program"))
+        let can_transition = self.item_state("studio.transition").enabled;
+        if Button::new(tl!("Transition"))
+            .variant(Variant::PRIMARY)
+            .sizing(Sizing::FillWidth)
+            .enabled(can_transition)
+            .tooltip(tl!("Send the preview to the program"))
+            .show(&mut col)
             .clicked()
         {
             acts.push(Act::run("studio.transition", json!({})));
         }
         col.add_space(6.0);
-        col.horizontal(|ui| {
-            let half = (w - ui.spacing().item_spacing.x) / 2.0;
-            if ui.add(egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
-                acts.push(Act::run("studio.transition", json!({"kind": "cut"})));
-            }
-            if ui.add(egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
-                acts.push(Act::run("studio.transition", json!({"kind": "fade", "ms": 300})));
+        col.columns(2, |columns| {
+            for (column, (label, tip, params)) in columns.iter_mut().zip([
+                (tl!("Cut"), tl!("Switch at once"), json!({"kind": "cut"})),
+                (tl!("Fade"), tl!("Fade over 300 ms"), json!({"kind": "fade", "ms": 300})),
+            ]) {
+                if Button::new(label).size(ControlSize::Sm).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(column).clicked() {
+                    acts.push(Act::run("studio.transition", params));
+                }
             }
         });
     }

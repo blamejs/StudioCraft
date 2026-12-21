@@ -985,7 +985,8 @@ these states:
 - Present Next Staged Window and Present Previous Staged Window: a Staged windows source of the
   scene collection holds a window or display. The palette lists Present Staged Window N only when
   one holds a window or display in slot N.
-- Transition to Program and Cut to Program: studio mode is on.
+- Transition to Program and Cut to Program are available in studio mode when the preview and the
+  program show different scenes.
 - Add Marker (`marker.add`): a recording or the audio tracks are running.
 
 A command that can still fail when it runs, such as Live Captions before a speech model is
