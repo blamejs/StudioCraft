@@ -681,7 +681,8 @@ Saving or removing a layout under a built-in layout's name is an error.
 `view.side` takes `{"side"}`, `set_up` or `live`, and runs the Set up and Live switch on the menu
 row. `live` applies the built-in `Live` layout and turns studio mode on; `set_up` applies the
 built-in `Set up` layout and, after `live`, turns studio mode back on or off as it was when `live`
-was chosen, unless another scene collection was opened since, which turns studio mode off. Both
+was chosen, unless another scene collection was opened since, which turns studio mode off. In a
+wide window, Set up also shows the Go-live check and source inspector beside the canvas. Both
 keep Docks › Output Controls and Docks › Transition Controls as they are, and keep
 the dock sizes when the docks are already placed as the layout places them. It returns
 `{"side", "changed", "studio_mode"}`. Choosing the side that is in force (`side` in `ui.inspect`)

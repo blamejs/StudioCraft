@@ -796,6 +796,13 @@ the first start with every dock under the preview, and a click on either one app
 or stopping a stream or a recording does not change the side or the layout. Screen readers
 announce the switch as a group named Layout.
 
+On Set up, wide windows show Getting started, Go-live check and Inspector to the right of the
+canvas. The Getting started card can start or stop a test recording. Dismiss hides it for the
+rest of the session. The Go-live check lists problems and unconfirmed items, with buttons for
+available fixes. Its Streaming and Stats buttons open those windows. Inspector shows the selected source's
+position, displayed size, rotation and crop. Its buttons apply transform commands or open
+Properties and Filters.
+
 ### Docks
 
 Scenes, Sources and Audio Mixer sit in a strip under the preview, and Application Audio and Health

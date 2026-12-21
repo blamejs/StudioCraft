@@ -1032,3 +1032,20 @@ menu	Transform	Transform
 	{value} LUFS	{value} LUFS
 	{value} dBTP	{value} dBTP
 	{low} to {high} LUFS	{low} to {high} LUFS
+	Getting started	Getting started
+	Make a short test recording.	Make a short test recording.
+	Cancel Recording Start	Cancel Recording Start
+	Dismiss	Dismiss
+	Enable a streaming destination	Enable a streaming destination
+	Go-live check	Go-live check
+	Ready	Ready
+	Inspector	Inspector
+	Transform	Transform
+	W	W
+	H	H
+	Rotate	Rotate
+	Crop	Crop
+	Rotate left	Rotate left
+	Rotate right	Rotate right
+	Select a source to inspect its transform.	Select a source to inspect its transform.
+	Filters	Filters

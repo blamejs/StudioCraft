@@ -28,6 +28,7 @@ pub mod placement;
 mod preview;
 mod scopes;
 mod settings;
+mod setup_rail;
 pub mod store;
 mod streaming;
 pub mod strip;
@@ -323,6 +324,8 @@ pub struct StudioApp {
     dock_window_gen: u32,
     /// What the Health dock drew last, for `ui.inspect`.
     health_seen: health::Seen,
+    setup_readiness: Option<setup_rail::Readiness>,
+    setup_tip_dismissed: bool,
     /// Where the dock strip was drawn last.
     dock_strip: Option<egui::Rect>,
     /// Where the left and right columns were drawn last.
@@ -468,6 +471,8 @@ impl StudioApp {
             dock_window_rect: [None; store::DOCK_COUNT],
             dock_window_gen: 0,
             health_seen: health::Seen::default(),
+            setup_readiness: None,
+            setup_tip_dismissed: false,
             dock_strip: None,
             dock_columns: [None; 2],
             docks_collapsed: false,
@@ -2926,6 +2931,7 @@ impl StudioApp {
             .title_bar(|ui, _, pass: &mut Pass<'_>| pass.app.title_bar(ui, &mut pass.acts))
             .status(status_bar, |ui, _, pass: &mut Pass<'_>| pass.app.status_bar(ui, &mut pass.acts))
             .body(move |ui, bcx, pass: &mut Pass<'_>| {
+                pass.app.setup_rail(ui, &mut pass.acts);
                 if let Some(host) = bcx.dialogs() {
                     pass.app.window_dialogs = Some(host);
                     pass.app.open_waiting_dialogs(ui.ctx());
