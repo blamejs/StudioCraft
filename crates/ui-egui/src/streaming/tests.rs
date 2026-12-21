@@ -1349,14 +1349,16 @@ fn go_live_to_n_counts_the_destinations_that_are_on_and_asks_for_the_check() {
     assert!(w.panel.borrow().go_live, "the click asks the window to run the check");
     assert!(w.acts.borrow().is_empty(), "the button runs no command from the drawing");
     let busy_streams = [
-        Shown { starting: true, ..Shown::of(stream.clone()) },
-        Shown { running: true, ..Shown::of(stream.clone()) },
-        Shown { stopping: true, ..Shown::of(stream) },
+        (Shown { starting: true, ..Shown::of(stream.clone()) }, "The stream is starting"),
+        (Shown { starting: true, running: true, ..Shown::of(stream.clone()) }, "The stream is starting"),
+        (Shown { running: true, ..Shown::of(stream.clone()) }, "The stream is running"),
+        (Shown { stopping: true, ..Shown::of(stream) }, "Stopping…"),
     ];
-    for busy in busy_streams {
+    for (busy, reason) in busy_streams {
         let mut w = Window::new(busy, StreamingPanel::default());
         assert!(w.disabled("Go Live to 2"));
         let button = w.f.by_label("Go Live to 2").unwrap();
+        assert_eq!(w.f.tree().description_of(button.node), Some(reason));
         w.f.click(&button).frame(Vec::new());
         assert!(!w.panel.borrow().go_live);
     }

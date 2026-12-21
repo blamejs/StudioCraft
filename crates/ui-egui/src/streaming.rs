@@ -561,21 +561,25 @@ fn go_live_row(ui: &mut Ui, view: &View, panel: &mut StreamingPanel) {
     let checking = panel.checking.is_some();
     let _ = Row::new().show(ui, |ui, _| {
         let label = craft_i18n::fmt(tl!("Go Live to {n}"), &[("n", &on.to_string())]);
-        let mut tip =
-            TooltipSpec::new(tl!("Runs the Go-live check, then starts the stream to every destination that is on when the check finds no problem"));
-        if view.running {
-            tip = tip.disabled_text(tl!("The stream is running"));
-        } else if view.starting {
-            tip = tip.disabled_text(tl!("The stream is starting"));
+        let disabled_reason = if view.starting {
+            Some(tl!("The stream is starting"))
+        } else if view.running {
+            Some(tl!("The stream is running"))
         } else if view.stopping {
-            tip = tip.disabled_text(tl!("Stopping…"));
+            Some(tl!("Stopping…"))
         } else if on == 0 {
-            tip = tip.disabled_text(tl!("Turn on a destination first"));
+            Some(tl!("Turn on a destination first"))
         } else if checking {
-            tip = tip.disabled_text(tl!("Running the Go-live check…"));
-        }
-        let enabled = !view.running && !view.starting && !view.stopping && on > 0 && !checking;
-        let button = Button::new(label).variant(Variant::PRIMARY).enabled(enabled).tooltip(tip).id_salt("go-live");
+            Some(tl!("Running the Go-live check…"))
+        } else {
+            None
+        };
+        let tip = if let Some(reason) = disabled_reason {
+            TooltipSpec::new(reason).disabled_text(reason)
+        } else {
+            TooltipSpec::new(tl!("Runs the Go-live check, then starts the stream to every destination that is on when the check finds no problem"))
+        };
+        let button = Button::new(label).variant(Variant::PRIMARY).enabled(disabled_reason.is_none()).tooltip(tip).id_salt("go-live");
         if button.show(ui).clicked() {
             panel.go_live = true;
         }
