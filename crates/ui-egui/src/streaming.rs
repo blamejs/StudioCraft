@@ -429,6 +429,8 @@ pub(crate) struct View<'a> {
     pub(crate) stream: &'a StreamSettings,
     /// Whether a stream runs.
     pub(crate) running: bool,
+    pub(crate) starting: bool,
+    pub(crate) stopping: bool,
     /// The destinations of the running stream.
     pub(crate) live: &'a [DestinationState],
     /// Whether a key is held for this session under a name.
@@ -553,7 +555,7 @@ pub(crate) fn show(ui: &mut Ui, view: &View, panel: &mut StreamingPanel, acts: &
 
 /// Go Live to N, where N is the number of destinations that are on. A click asks the window to run
 /// the Go-live check and start the stream when nothing stops it; the button is off while the
-/// stream runs, while no destination is on and while the check runs.
+/// stream starts, runs or stops, while no destination is on and while the check runs.
 fn go_live_row(ui: &mut Ui, view: &View, panel: &mut StreamingPanel) {
     let on = view.stream.destinations.iter().filter(|d| d.enabled).count();
     let checking = panel.checking.is_some();
@@ -563,12 +565,16 @@ fn go_live_row(ui: &mut Ui, view: &View, panel: &mut StreamingPanel) {
             TooltipSpec::new(tl!("Runs the Go-live check, then starts the stream to every destination that is on when the check finds no problem"));
         if view.running {
             tip = tip.disabled_text(tl!("The stream is running"));
+        } else if view.starting {
+            tip = tip.disabled_text(tl!("The stream is starting"));
+        } else if view.stopping {
+            tip = tip.disabled_text(tl!("Stopping…"));
         } else if on == 0 {
             tip = tip.disabled_text(tl!("Turn on a destination first"));
         } else if checking {
             tip = tip.disabled_text(tl!("Running the Go-live check…"));
         }
-        let enabled = !view.running && on > 0 && !checking;
+        let enabled = !view.running && !view.starting && !view.stopping && on > 0 && !checking;
         let button = Button::new(label).variant(Variant::PRIMARY).enabled(enabled).tooltip(tip).id_salt("go-live");
         if button.show(ui).clicked() {
             panel.go_live = true;
@@ -1397,6 +1403,9 @@ impl StudioApp {
     /// Go Live to N: starts the check of `golive.check` and looks at it once. See
     /// [`StudioApp::poll_go_live`].
     pub(crate) fn go_live(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.studio.output(OutputKind::Streaming).is_some() {
+            return;
+        }
         let Some(panel) = &mut self.streaming else { return };
         panel.golive = None;
         panel.checking = Some(now);
@@ -1420,9 +1429,7 @@ impl StudioApp {
             panel.checking = None;
         }
         let mut check = GoLiveCheck::of(&v);
-        // `stream.start` leaves a running stream as it is, so a stream started since the button
-        // was drawn is not reported as started here.
-        if check.ready() && !self.stream_running() {
+        if check.ready() && self.studio.output(OutputKind::Streaming).is_none() {
             self.from_user = true;
             let started = self.engine_command(ctx, &craft_keymap::CommandRef::with_params("stream.start", json!({})));
             self.from_user = false;
@@ -1639,14 +1646,16 @@ impl StudioApp {
         self.sync_streaming_profile();
         // "The stream is starting" is shown while the stream starts, and goes once it runs, fails
         // or stops.
-        let starting = self.studio.output(OutputKind::Streaming).is_some_and(|o| !o.stopping && o.status == OutputStatus::Starting);
+        let output = self.studio.output(OutputKind::Streaming);
+        let starting = output.as_ref().is_some_and(|o| !o.stopping && o.status == OutputStatus::Starting);
+        let stopping = output.as_ref().is_some_and(|o| o.stopping);
         if let Some(panel) = &mut self.streaming
             && panel.golive.as_ref().is_some_and(|c| c.started)
             && !starting
         {
             panel.golive = None;
         }
-        let running = self.stream_running();
+        let running = output.is_some_and(|o| o.active);
         let live = self.live_destinations();
         let checks = self.destination_checks();
         // A check reports from its own thread, so the window looks again while one runs.
@@ -1660,8 +1669,17 @@ impl StudioApp {
             ui.ctx().request_repaint_after(PAUSE_REPAINT);
         }
         let held = |name: &str| studio.stream_key_held(name);
-        let view =
-            View { stream: &studio.profile().stream, running, live: &live, held: &held, checks: &checks, paused, paused_for: studio.paused_for_ms() };
+        let view = View {
+            stream: &studio.profile().stream,
+            running,
+            starting,
+            stopping,
+            live: &live,
+            held: &held,
+            checks: &checks,
+            paused,
+            paused_for: studio.paused_for_ms(),
+        };
         let mut open = true;
         if let Some(panel) = &mut self.streaming {
             let title = tid!("view.streaming", "Streaming");

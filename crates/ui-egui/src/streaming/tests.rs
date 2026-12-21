@@ -26,6 +26,8 @@ fn ids(a: &StudioApp) -> Vec<String> {
 struct Shown {
     stream: StreamSettings,
     running: bool,
+    starting: bool,
+    stopping: bool,
     live: Vec<DestinationState>,
     held: Vec<String>,
     checks: Vec<(String, CheckState)>,
@@ -35,7 +37,17 @@ struct Shown {
 
 impl Shown {
     fn of(stream: StreamSettings) -> Shown {
-        Shown { stream, running: false, live: Vec::new(), held: Vec::new(), checks: Vec::new(), paused: None, paused_for: None }
+        Shown {
+            stream,
+            running: false,
+            starting: false,
+            stopping: false,
+            live: Vec::new(),
+            held: Vec::new(),
+            checks: Vec::new(),
+            paused: None,
+            paused_for: None,
+        }
     }
 }
 
@@ -58,6 +70,8 @@ impl Window {
                 let view = View {
                     stream: &shown.stream,
                     running: shown.running,
+                    starting: shown.starting,
+                    stopping: shown.stopping,
                     live: &shown.live,
                     held: &held,
                     checks: &shown.checks,
@@ -1334,9 +1348,18 @@ fn go_live_to_n_counts_the_destinations_that_are_on_and_asks_for_the_check() {
     w.f.click(&button).frame(Vec::new());
     assert!(w.panel.borrow().go_live, "the click asks the window to run the check");
     assert!(w.acts.borrow().is_empty(), "the button runs no command from the drawing");
-    // The button is off while the stream runs and while no destination is on.
-    let running = Window::new(Shown { running: true, ..Shown::of(stream) }, StreamingPanel::default());
-    assert!(running.disabled("Go Live to 2"));
+    let busy_streams = [
+        Shown { starting: true, ..Shown::of(stream.clone()) },
+        Shown { running: true, ..Shown::of(stream.clone()) },
+        Shown { stopping: true, ..Shown::of(stream) },
+    ];
+    for busy in busy_streams {
+        let mut w = Window::new(busy, StreamingPanel::default());
+        assert!(w.disabled("Go Live to 2"));
+        let button = w.f.by_label("Go Live to 2").unwrap();
+        w.f.click(&button).frame(Vec::new());
+        assert!(!w.panel.borrow().go_live);
+    }
     let off = StreamSettings { destinations: vec![turned("a", false)], ..StreamSettings::default() };
     let mut w = Window::new(Shown::of(off), StreamingPanel::default());
     assert!(w.disabled("Go Live to 0"));

@@ -102,11 +102,17 @@ impl StudioApp {
             "studio.toggle" => on(engine.studio_mode()),
             "studio.transition" => enabled(engine.studio_mode()),
             "app.command_palette" => enabled(!self.modal_open()),
-            "replay.toggle" => on(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
+            "replay.toggle" => {
+                let replay = self.studio.output(OutputKind::Replay);
+                on(replay.as_ref().is_some_and(|s| s.active)).enabled(!replay.is_some_and(|s| s.stopping))
+            }
             "replay.save" => enabled(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
             "record.marker" => enabled(self.studio.output(OutputKind::Recording).is_some_and(|s| s.active)),
             "marker.add" => enabled(self.studio.output(OutputKind::Recording).is_some_and(|s| s.active) || self.studio.audio_tracks_running()),
-            "captions.toggle" => on(matches!(self.studio.captions_state(), CaptionState::Loading | CaptionState::Running)),
+            "captions.toggle" => {
+                let state = self.studio.captions_state();
+                on(matches!(state, CaptionState::Loading | CaptionState::Running)).enabled(!matches!(state, CaptionState::Stopping))
+            }
             "pause.toggle" => on(self.studio.paused().is_some()),
             "pause.start" => enabled(self.studio.paused().is_none()),
             "pause.stop" => enabled(self.studio.paused().is_some()),
