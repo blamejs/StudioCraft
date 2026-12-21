@@ -45,8 +45,8 @@ use craft_host::{AppInfo, Host};
 use craft_i18n::{I18n, Words};
 use craft_keymap::{CommandRef, Keymap, Overrides};
 use craft_menu::{LanguageChoice, MenuBar};
+use craft_theme::Variant;
 use craft_theme::variant::Tone;
-use craft_theme::{ControlSize, Variant};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::PlacementKind;
@@ -2382,16 +2382,13 @@ impl StudioApp {
             acts.push(Act::run("studio.transition", json!({})));
         }
         col.add_space(6.0);
-        col.columns(2, |columns| {
-            for (column, (label, tip, params)) in columns.iter_mut().zip([
-                (tl!("Cut"), tl!("Switch at once"), json!({"kind": "cut"})),
-                (tl!("Fade"), tl!("Fade over 300 ms"), json!({"kind": "fade", "ms": 300})),
-            ]) {
-                if Button::new(label).size(ControlSize::Sm).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(column).clicked() {
-                    acts.push(Act::run("studio.transition", params));
-                }
+        for (label, tip, params) in
+            [(tl!("Cut"), tl!("Switch at once"), json!({"kind": "cut"})), (tl!("Fade"), tl!("Fade over 300 ms"), json!({"kind": "fade", "ms": 300}))]
+        {
+            if Button::new(label).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(&mut col).clicked() {
+                acts.push(Act::run("studio.transition", params));
             }
-        });
+        }
     }
 
     /// The docks in the left and right columns, the columns' widths, and how wide the columns with
