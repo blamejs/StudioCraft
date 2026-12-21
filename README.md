@@ -23,8 +23,8 @@
 <br>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/blamejs/StudioCraft/main/docs/images/main-window.png" alt="The StudioCraft main window: a scene with a looping fractal video above a caption bar fills the preview, with the video selected. Below it, the Scenes dock lists four scenes, the Sources dock lists the scene's four sources, and the Audio Mixer dock shows meters and faders for three audio sources" width="100%">
-  <br><sub><b>The main window</b>: the preview above, and the Scenes, Sources and Audio Mixer docks below</sub>
+  <img src="docs/images/setup-layout.png" alt="StudioCraft Set up layout with Scenes and Sources on the left, the selected artwork on the central canvas, Audio Mixer below, and Getting started, Go-live check and Inspector on the right" width="100%">
+  <br><sub>The Set up layout shows the canvas, the selected source, and stream readiness.</sub>
 </p>
 
 <p align="center">

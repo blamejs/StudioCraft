@@ -1838,9 +1838,9 @@ fn the_built_in_layouts_put_docks_beside_the_canvas_and_classic_is_the_reset_str
     assert!((scenes.height() - sources.height()).abs() < 0.01 && (sources.top() - scenes.bottom() - 1.0).abs() < 0.01, "{scenes:?} {sources:?}");
     assert_eq!((scenes.top(), sources.bottom()), (column.top(), column.bottom()), "the column runs from the output bar to the status bar");
     let strip = rect_of(&v["dock_strip"]["rect"]);
-    assert_eq!((strip.left(), strip.right(), strip.height()), (257.0, 1280.0, 200.0), "the strip is under the canvas, beside the column");
+    assert_eq!((strip.left(), strip.right(), strip.height()), (257.0, size.x - 296.0, 200.0), "the mixer spans the canvas between the side panels");
     let preview = rect_of(&v["preview"]["rect"]);
-    assert!(preview.left() >= column.right() && preview.bottom() <= strip.top() + 0.5, "the canvas {preview:?}");
+    assert!(preview.left() >= column.right() && preview.right() <= strip.right() && preview.bottom() <= strip.top() + 0.5, "the canvas {preview:?}");
 
     run(&mut a, &ctx, "dock.layout_apply", json!({"name": "Live"})).unwrap();
     frame_at(&mut a, &ctx, size);

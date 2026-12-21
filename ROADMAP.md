@@ -62,6 +62,7 @@ description in [docs/features.md](docs/features.md).
 - The window shows the Craft apps' suite theme in dark mode with the Compact size set ([Theme](docs/features.md#theme)).
 - The output controls sit on the menu row and adapt to a narrow window ([Menu row and output controls](docs/features.md#menu-row-and-output-controls)).
 - The Scenes, Sources and Audio Mixer docks can be resized, reordered, undocked and saved as named layouts ([Docks](docs/features.md#docks)).
+- Wide Set up windows show Getting started, Go-live check and Inspector beside the canvas ([Menu row and output controls](docs/features.md#menu-row-and-output-controls)).
 - The interface fonts come from `craft-ui`'s font stack ([Fonts](docs/features.md#fonts)).
 - Nineteen interface languages are built in, View › Language switches between them, and Arabic and Hebrew run right to left ([Languages](docs/features.md#languages)).
 - Profiles and scene collections can be switched, and Scene Collection › Import… and Export… read and write collection files ([Profiles and scene collections](docs/features.md#profiles-and-scene-collections)).

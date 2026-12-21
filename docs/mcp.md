@@ -231,6 +231,9 @@ the wrong type or out of range is error -32602 (a string `x`, for example, is no
 The earlier `studio_state`, `studio_commands` and `studio_run` tools have been removed. Use
 `doc_inspect`, `command_list` and `command_run` instead.
 
+Use `command_run` with `view.side` and `{"side":"set_up"}` to open Set up. In a wide window,
+`ui_screenshot` includes the Go-live check and source inspector beside the canvas.
+
 | Tool | Arguments | What it does |
 | --- | --- | --- |
 | `ui_inspect` | none | Runs `ui.inspect` and returns the window's size, dialogs, docks, preview rectangle, menus, selection and status messages. |
