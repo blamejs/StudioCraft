@@ -2381,20 +2381,22 @@ impl StudioApp {
         let controls_height = 3.0 * button_height + 3.0 * col.spacing().item_spacing.y + 6.0;
         col.add_space((middle.height() * 0.35).min((middle.height() - controls_height).max(0.0)));
         let can_transition = self.item_state("studio.transition").enabled;
+        let size = egui::vec2(col.available_width(), button_height);
+        let (rect, _) = col.allocate_exact_size(size, egui::Sense::hover());
         if Button::new(tl!("Transition"))
             .id_salt("transition")
             .variant(Variant::PRIMARY)
-            .sizing(Sizing::FillWidth)
             .enabled(can_transition)
             .tooltip(tl!("Send the preview to the program"))
-            .show(&mut col)
+            .show_at(&mut col, rect)
             .clicked()
         {
             acts.push(Act::run("studio.transition", json!({})));
         }
         col.add_space(6.0);
         for (label, tip, kind) in [(tl!("Cut"), tl!("Switch at once"), "cut"), (tl!("Fade"), tl!("Fade over 300 ms"), "fade")] {
-            if Button::new(label).id_salt(kind).sizing(Sizing::FillWidth).enabled(can_transition).tooltip(tip).show(&mut col).clicked() {
+            let (rect, _) = col.allocate_exact_size(size, egui::Sense::hover());
+            if Button::new(label).id_salt(kind).enabled(can_transition).tooltip(tip).show_at(&mut col, rect).clicked() {
                 let params = if kind == "fade" { json!({"kind": kind, "ms": 300}) } else { json!({"kind": kind}) };
                 acts.push(Act::run("studio.transition", params));
             }
