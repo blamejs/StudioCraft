@@ -354,6 +354,17 @@ fn item(id: &str, label: &str) -> Node {
     Node::Item(Item::new(CommandRef::new(id), crate::i18n::command_label(id, label)))
 }
 
+const PREVIEW_TOOLS: [(&str, &str); 4] = [
+    ("preview.voice_changer", "Voice Changer…"),
+    ("preview.soundboard", "Soundboard"),
+    ("preview.avatar", "Avatar Setup…"),
+    ("preview.remote_camera", "Remote Camera Setup…"),
+];
+
+pub(crate) fn is_preview_tool(id: &str) -> bool {
+    PREVIEW_TOOLS.iter().any(|(command, _)| *command == id)
+}
+
 /// A menu or submenu title in the interface language.
 fn title(text: &str) -> &str {
     tlc!("menu", text)
@@ -549,16 +560,20 @@ pub fn menu_bar(s: &MenuState) -> MenuBar {
         Node::Separator,
     ];
     collection.extend(list("collection.switch", s.collections, s.collection));
-    let tools = Menu::new(
-        title("Tools"),
-        vec![
-            Node::Item(Item::new(CommandRef::new("captions.toggle"), crate::i18n::command_label("captions.toggle", "Live Captions")).check(false)),
-            item("captions.download", "Download Speech Model"),
-            Node::Separator,
-            item("tools.encoders", "Available Encoders"),
-            item("hardware_encoders.retest", "Test Hardware Encoders Again"),
-        ],
+    let mut tools = vec![
+        Node::Item(Item::new(CommandRef::new("captions.toggle"), crate::i18n::command_label("captions.toggle", "Live Captions")).check(false)),
+        item("captions.download", "Download Speech Model"),
+        Node::Separator,
+        item("tools.encoders", "Available Encoders"),
+        item("hardware_encoders.retest", "Test Hardware Encoders Again"),
+        Node::Separator,
+    ];
+    tools.extend(
+        PREVIEW_TOOLS
+            .into_iter()
+            .map(|(id, label)| Node::Item(Item::new(CommandRef::new(id), title(label)).enabled(false).tooltip(tl!("Unavailable in this preview.")))),
     );
+    let tools = Menu::new(title("Tools"), tools);
     let community = COMMUNITY.iter().map(|(id, _, label)| item(id, label)).collect();
     let help = Menu::new(
         title("Help"),
@@ -636,7 +651,15 @@ mod tests {
         assert_eq!(titles, ["File", "Edit", "View", "Docks", "Profile", "Scene Collection", "Tools", "Help"]);
         for it in bar.items() {
             let id = it.command.id.as_str();
-            assert!(is_ui_command(id) || studiocraft_engine::specs().iter().any(|s| s.id == id), "{id}");
+            if is_preview_tool(id) {
+                assert!(!it.enabled, "{id}");
+            } else {
+                assert!(is_ui_command(id) || studiocraft_engine::specs().iter().any(|s| s.id == id), "{id}");
+            }
+        }
+        let tools = rows(&bar, "Tools", None);
+        for label in ["Voice Changer…", "Soundboard", "Avatar Setup…", "Remote Camera Setup…"] {
+            assert!(tools.iter().any(|(_, text, _, enabled, _)| text == label && !enabled), "{label} must be visible and disabled");
         }
     }
 

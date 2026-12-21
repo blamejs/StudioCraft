@@ -455,9 +455,15 @@ fn renamed<K: Clone>(edit: &EditEvent<craft_ui::contract::Rename<K>>) -> Option<
 /// The rows of the Add menu: every source type, and the sources already made that the scene does
 /// not hold, in a submenu.
 fn add_source_menu(ui: &mut Ui, studio: &Studio, scene: SceneId, acts: &mut Vec<Act>) {
-    for p in studio.registry().sources() {
+    let sources = studio.registry().sources();
+    for p in sources {
         if row(ui, tl!(p.name()), true) {
             acts.push(Act::AddSource { kind: p.id().to_string() });
+        }
+    }
+    for (name, label) in [("Avatar", tl!("Avatar")), ("Remote Camera", tl!("Remote Camera"))] {
+        if sources.iter().all(|plugin| plugin.name() != name) {
+            row(ui, label, false);
         }
     }
     let c = studio.collection();
