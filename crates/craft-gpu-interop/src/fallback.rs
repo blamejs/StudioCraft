@@ -37,8 +37,8 @@ pub enum Fallback {
     /// can share as a DMA-BUF in any memory layout.
     Modifier,
     /// The compositor's device stopped before a copy into a program frame was seen to finish, or
-    /// rejected the submission that held the copy, so the encoder cannot tell whether the frame is
-    /// complete.
+    /// rejected the submission that held the copy, or its count of finished copies could not be
+    /// read, so the encoder cannot tell whether the frame is complete.
     DeviceLost,
     /// The graphics device that holds the export ring, or the fences of a captured ring on the
     /// compositor's side, was removed or reset, so the fences no longer say which frames are done.
@@ -99,7 +99,7 @@ impl std::fmt::Display for Fallback {
             Fallback::Refused => "the system does not let this window be captured into textures",
             Fallback::Modifier => "the compositor's device cannot share the picture in a memory layout the other side reads",
             Fallback::DeviceLost => {
-                "the compositor's graphics device stopped, or refused the copy into a program frame, before the frame was finished"
+                "the compositor's graphics device stopped, refused the copy into a program frame, or did not report whether the copy finished"
             }
             Fallback::DeviceRemoved => "the graphics device that holds the shared frames was removed or reset",
         })

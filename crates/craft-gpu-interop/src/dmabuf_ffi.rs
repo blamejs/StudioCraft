@@ -977,7 +977,8 @@ mod export {
         }
 
         /// Copy the value the queue has signaled on the semaphore to the ring, without waiting, and
-        /// return it (`None` when it cannot be read).
+        /// return it. When it cannot be read, the ring records [`Fallback::DeviceLost`] and this
+        /// returns `None`.
         fn poll(&self) -> Option<u64> {
             self.ring.observe_counter(self)
         }

@@ -158,7 +158,8 @@ work, without waiting.
   records `Fallback::NoEncoder` and hands back none of the ring's buffers. A copy from planes
   that are not one and two bytes per texel (R8 and RG8 formats) is `Fallback::ImportFailed`. When the compositor's device stops before the last copy into a frame is
   seen to finish, the ring records `Fallback::DeviceLost`, and the frames after the last finished
-  copy never become ready.
+  copy never become ready. A failed read of the ready semaphore's value also records
+  `Fallback::DeviceLost`, and the frames already seen to finish stay ready.
 - On Vulkan a shared texture opens only when the driver reports that it imports a Direct3D 11
   texture as an image of that format and usage, and its memory goes in a device-local type that
   both the image and the texture's handle allow.

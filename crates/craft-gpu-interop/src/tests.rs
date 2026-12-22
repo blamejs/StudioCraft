@@ -926,10 +926,6 @@ fn a_ring_reads_its_counter_while_it_exists_and_keeps_the_last_value() {
     assert!(!late.is_ready(), "the copy is still running");
     counter.0.store(2, Ordering::Release);
     assert!(late.is_ready(), "the encoder side reads the counter without the compositor");
-    // A counter that cannot be read now leaves the value it last gave.
-    counter.1.store(false, Ordering::Release);
-    assert_eq!(ring.ready(), 2);
-    counter.1.store(true, Ordering::Release);
     counter.0.store(5, Ordering::Release);
     assert_eq!(ring.ready(), 5);
     ring.set_ready(4);
@@ -961,9 +957,29 @@ fn a_ring_keeps_the_counter_value_its_caller_compares() {
     let read = ring.observe_counter(&counter);
     assert_eq!(read, Some(ring.ready()), "the ring keeps the value that was compared");
     assert_eq!(read, Some(1), "the counter was read once");
-    let unreadable = Counter(9.into(), false.into());
-    assert_eq!(ring.observe_counter(&unreadable), None);
-    assert_eq!(ring.ready(), 1, "an unreadable counter leaves the value");
+}
+
+/// A counter that cannot be read records why later frames may never become ready, whichever side
+/// reads it, and leaves the value it last gave. A copy still running records nothing.
+#[test]
+fn a_counter_that_cannot_be_read_stops_the_export_and_keeps_its_last_value() {
+    use std::sync::atomic::Ordering;
+    let ring = ExportRing::detached(64, 2);
+    let counter = std::sync::Arc::new(Counter(2.into(), true.into()));
+    let weak: std::sync::Weak<Counter> = std::sync::Arc::downgrade(&counter);
+    ring.count_ready_with(weak);
+    let (done, late) = (exported(&ring, 0, 2), exported(&ring, 1, 3));
+    assert!(done.is_ready() && !late.is_ready());
+    assert_eq!(ring.fallback(), None, "the copy of the later frame is still running");
+    counter.1.store(false, Ordering::Release);
+    assert!(!late.is_ready());
+    assert_eq!(ring.fallback(), Some(Fallback::DeviceLost), "the encoder side's read failed");
+    assert!(done.is_ready(), "the frame seen to finish stays ready");
+
+    let ring = ExportRing::detached(64, 2);
+    ring.observe_ready(1);
+    assert_eq!(ring.observe_counter(&*counter), None);
+    assert_eq!((ring.ready(), ring.fallback()), (1, Some(Fallback::DeviceLost)), "the compositor side's read failed");
 }
 
 /// Only the compositor's device moves a Linux ring with DMA-BUFs to a new ready value.

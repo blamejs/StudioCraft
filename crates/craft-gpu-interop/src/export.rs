@@ -13,7 +13,8 @@ static NEXT_EXPORT: AtomicU64 = AtomicU64::new(1);
 /// The compositor's count of finished copies, which a ring without a shared ready fence reads
 /// without waiting: on Linux, a timeline semaphore of the compositor's device.
 pub(crate) trait ReadyCounter: Send + Sync {
-    /// The newest frame value whose copy has finished, or `None` when it cannot be read now.
+    /// The newest frame value whose copy has finished, or `None` when the read failed: the device
+    /// was lost or is out of memory.
     fn reached(&self) -> Option<u64>;
 }
 
@@ -344,14 +345,16 @@ impl ExportRing {
 
     /// The ready fence's value now, without waiting: the newest frame whose copy has finished.
     /// Once the device that holds the textures has been removed it is 0, and
-    /// [`Fallback::DeviceRemoved`] is recorded.
+    /// [`Fallback::DeviceRemoved`] is recorded. On Linux, when the value cannot be read from the
+    /// compositor's device, [`Fallback::DeviceLost`] is recorded and the newest value read before
+    /// it is returned.
     pub fn ready(&self) -> u64 {
         #[cfg(windows)]
         if let Some(nv12) = &self.nv12 {
             return self.completed(nv12.ready());
         }
-        if let Some(reached) = self.counter.get().and_then(Weak::upgrade).and_then(|c| c.reached()) {
-            return self.detached_ready.fetch_max(reached, Ordering::AcqRel).max(reached);
+        if let Some(counter) = self.counter.get().and_then(Weak::upgrade) {
+            self.observe_counter(&*counter);
         }
         self.detached_ready.load(Ordering::Acquire)
     }
@@ -390,13 +393,14 @@ impl ExportRing {
     }
 
     /// Read `counter` once and keep the value it gives as [`ExportRing::observe_ready`] does.
-    /// Returns that value, or `None` when it cannot be read now, so a caller compares the same
-    /// value the ring keeps.
-    #[cfg_attr(not(all(target_os = "linux", feature = "wgpu")), allow(dead_code))]
+    /// Returns that value, so a caller compares the same value the ring keeps. When it cannot be
+    /// read, the ring keeps its value, [`Fallback::DeviceLost`] is recorded, since the later
+    /// frames may never become ready, and `None` is returned.
     pub(crate) fn observe_counter(&self, counter: &dyn ReadyCounter) -> Option<u64> {
         let reached = counter.reached();
-        if let Some(done) = reached {
-            self.observe_ready(done);
+        match reached {
+            Some(done) => self.observe_ready(done),
+            None => self.refuse(Fallback::DeviceLost),
         }
         reached
     }
