@@ -2633,10 +2633,12 @@ fn the_copy_holds_the_pictures_and_sound_the_destination_got() {
     assert!(ms.iter().zip(&flv).all(|(a, b)| a.abs_diff(*b) <= 1), "{ms:?} {flv:?}");
 }
 
-/// A file whose first write waits until its gate's sender is dropped.
+/// A file whose first write waits until its gate's sender is dropped. It says when each write
+/// has returned, and dropping the file drops `wrote`.
 struct Gated {
     file: std::fs::File,
     gate: Option<mpsc::Receiver<()>>,
+    wrote: mpsc::Sender<()>,
 }
 
 impl Write for Gated {
@@ -2644,7 +2646,9 @@ impl Write for Gated {
         if let Some(gate) = self.gate.take() {
             let _ = gate.recv();
         }
-        self.file.write(buf)
+        let n = self.file.write(buf)?;
+        let _ = self.wrote.send(());
+        Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
@@ -2657,14 +2661,43 @@ impl std::io::Seek for Gated {
     }
 }
 
+/// Opens a [`Gated`] file at `path`. Returns that, the sender its first write waits for, and the
+/// receiver of what it says of its writes.
+fn gated(path: &Path) -> (copy::Open, mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let (release, gate) = mpsc::channel();
+    let (wrote, writes) = mpsc::channel();
+    let file = std::fs::File::create(path).unwrap();
+    let open: copy::Open = Box::new(move || Ok(Box::new(Gated { file, gate: Some(gate), wrote }) as Box<dyn copy::CopyFile>));
+    (open, release, writes)
+}
+
+/// Waits until a copy to a [`Gated`] file has written packets. Its first write is the file's
+/// header. Its second is the first cluster, written when a later keyframe starts the next one. A
+/// copy that ends before that drops its file, which ends the wait.
+fn until_a_cluster_is_written(writes: &mpsc::Receiver<()>) {
+    for part in ["header", "first cluster"] {
+        assert_eq!(writes.recv(), Ok(()), "the copy ended before it wrote its {part}");
+    }
+}
+
+/// Takes what `rx` sees until the stream has gone on for more than twice the span of a ring. A
+/// ring that nothing was taken from since the start has lost packets by then.
+fn past_two_ring_spans(rx: &mpsc::Receiver<Seen>) {
+    loop {
+        match next(rx) {
+            Seen::Media { timestamp, .. } if timestamp > 2 * RING_SECONDS * 1000 => return,
+            Seen::Closed => panic!("the destination's connection ended"),
+            _ => {}
+        }
+    }
+}
+
 #[test]
 fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() {
     let dir = TestDir::new("stream-copy-stall");
     let path = dir.file();
     let (url, seen) = server(vec![Plan::Accept]);
-    let (release, gate) = mpsc::channel::<()>();
-    let file = std::fs::File::create(&path).unwrap();
-    let open: copy::Open = Box::new(move || Ok(Box::new(Gated { file, gate: Some(gate) }) as Box<dyn copy::CopyFile>));
+    let (open, release, writes) = gated(&path);
     let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
     let mut out = Streaming::start_copying(&job, vec![target("a", &url, "k")], quick(), path.clone(), open).unwrap();
     let feed = Feed::new(&out);
@@ -2675,27 +2708,16 @@ fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() 
     assert_eq!((stalled.bytes, stalled.finished, stalled.failure.as_deref()), (0, false, None), "{stalled:?}");
     assert!(matches!(out.status(), OutputStatus::Running), "{:?}", out.status());
     // The packets the copy loses while its first write waits are counted before that write
-    // returns. GUARD only ends a test that would otherwise hang.
-    let waited = Instant::now();
-    loop {
-        let s = out.stream_copy().unwrap();
-        if s.lost_packets > 0 {
-            break;
-        }
-        assert!(waited.elapsed() < GUARD, "the stalled copy counted no lost packets: {s:?}");
-        std::thread::yield_now();
-    }
+    // returns.
+    past_two_ring_spans(&seen);
+    let stalled = out.stream_copy().unwrap();
+    assert!(stalled.lost_packets > 0 && stalled.bytes == 0, "the stalled copy counted no lost packets: {stalled:?}");
     drop(release);
     // The copy goes on only from the next keyframe after the packets it lost, so the feed runs
-    // until the copy has written a video frame, or its thread has ended without one.
-    loop {
-        let s = out.stream_copy().unwrap();
-        if s.last_video_ns.is_some() {
-            break;
-        }
-        assert!(out.copy.as_ref().is_some_and(StreamCopy::subscribed), "the copy ended before it wrote a video frame: {s:?}");
-        std::thread::yield_now();
-    }
+    // until the copy has written packets again.
+    until_a_cluster_is_written(&writes);
+    let resumed = out.stream_copy().unwrap();
+    assert!(resumed.last_video_ns.is_some(), "the copy wrote no video frame: {resumed:?}");
     drop(feed);
     out.stop().unwrap();
     until_closed(&seen);
@@ -2710,36 +2732,19 @@ fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() 
 fn a_copy_whose_disk_stalls_before_its_first_packet_says_where_in_the_stream_its_file_starts() {
     let path = temp_file("stream-copy-late");
     let (url, seen) = server(vec![Plan::Accept]);
-    let (release, gate) = mpsc::channel::<()>();
-    let file = std::fs::File::create(&path).unwrap();
-    let open: copy::Open = Box::new(move || Ok(Box::new(Gated { file, gate: Some(gate) }) as Box<dyn copy::CopyFile>));
+    let (open, release, writes) = gated(&path);
     let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
     let mut out = Streaming::start_copying(&job, vec![target("a", &url, "k")], quick(), path.clone(), open).unwrap();
     let feed = Feed::new(&out);
     assert_eq!(next(&seen), Seen::Publish("k".into()));
     // The copy's first write waits until its ring is full and the destination has gone on past
     // the ring's span, so the first packets the ring holds are stale once the write returns.
-    let waited = Instant::now();
-    while out.stream_copy().unwrap().lost_packets == 0 {
-        assert!(waited.elapsed() < GUARD, "the stalled copy counted no lost packets");
-        std::thread::yield_now();
-    }
-    let span = u64::from(RING_SECONDS) * 1000;
-    loop {
-        match next(&seen) {
-            Seen::Media { timestamp, .. } if u64::from(timestamp) > 2 * span => break,
-            Seen::Closed => panic!("the destination's connection ended"),
-            _ => {}
-        }
-    }
+    past_two_ring_spans(&seen);
+    let stalled = out.stream_copy().unwrap();
+    assert!(stalled.lost_packets > 0, "the stalled copy counted no lost packets: {stalled:?}");
     drop(release);
-    // The stream goes on while the copy writes again. GUARD only ends a test that would otherwise
-    // hang.
-    let waited = Instant::now();
-    while out.stream_copy().unwrap().start_ns == 0 {
-        assert!(waited.elapsed() < GUARD, "the copy never wrote a packet: {:?}", out.stream_copy());
-        std::thread::yield_now();
-    }
+    // The stream goes on until the copy has written packets again.
+    until_a_cluster_is_written(&writes);
     drop(feed);
     out.stop().unwrap();
     until_closed(&seen);
@@ -2748,9 +2753,16 @@ fn a_copy_whose_disk_stalls_before_its_first_packet_says_where_in_the_stream_its
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
     assert!(state.finished && state.failure.is_none(), "{state:?}");
     // The file starts at a keyframe after the opening the copy lost, at its own time 0.
-    assert!(state.start_ns >= span * 1_000_000 && state.start_ns.is_multiple_of(1_000_000_000), "{state:?}");
+    assert!(state.start_ns >= u64::from(RING_SECONDS) * 1_000_000_000 && state.start_ns.is_multiple_of(1_000_000_000), "{state:?}");
     let (_, [video, _]) = packets(&bytes);
     assert!(video.first().is_some_and(|v| v.1 && v.0 == 0), "{:?}", video.first());
+}
+
+/// Waits until the thread of `copy` has ended.
+fn until_the_copy_ended(copy: &StreamCopy) {
+    while copy.subscribed() {
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -2762,16 +2774,9 @@ fn a_copy_that_cannot_be_written_stops_alone() {
     let feed = Feed::new(&out);
     assert_eq!(next(&seen), Seen::Publish("k".into()));
     media(&seen, 30);
-    // The copy fails on its own thread; GUARD only ends a test that would otherwise hang.
-    let waited = Instant::now();
-    let state = loop {
-        let s = out.stream_copy().unwrap();
-        if s.failure.is_some() {
-            break s;
-        }
-        assert!(waited.elapsed() < GUARD, "the copy never failed: {s:?}");
-        std::thread::yield_now();
-    };
+    // The copy fails on its own thread, which records why and then ends.
+    until_the_copy_ended(out.copy.as_ref().unwrap());
+    let state = out.stream_copy().unwrap();
     let failure = state.failure.unwrap_or_default();
     assert!(failure.contains("could not be written") && failure.contains("read-only"), "{failure}");
     assert!(!state.finished);
@@ -3087,9 +3092,7 @@ fn a_copy_whose_file_failed_leaves_its_place_to_a_destination() {
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&job, targets, slow, "/videos/Stream.mkv".into(), open).unwrap();
     // The copy's thread ends after its file fails to open, and its receiver goes with it.
-    while out.copy.as_ref().is_some_and(StreamCopy::subscribed) {
-        std::thread::yield_now();
-    }
+    until_the_copy_ended(out.copy.as_ref().unwrap());
     assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.contains("not opened")));
     assert_eq!(lock(&out.hub.dests).iter().filter(|d| d.running()).count(), MAX_SUBSCRIBERS - 1);
     assert!(out.start_destination_as(&setup("d0", "rtmp://127.0.0.1:1/live", "k")).unwrap());
