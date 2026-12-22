@@ -370,9 +370,7 @@ mod scene_thumbnails {
         let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
         let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(card, tx), "the card runs");
-        shown.recv().unwrap();
+        wait_shown(&s, card);
         assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
 
         busy.store(true, SeqCst);
@@ -408,18 +406,15 @@ mod scene_thumbnails {
         let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
         s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(card, tx), "the card runs");
-        shown.recv().unwrap();
+        wait_shown(&s, card);
         busy.store(true, SeqCst);
         s.tick();
         assert!(!s.view_settled(View::Program), "the filter still reads its picture");
 
         s.run("pause.start", &json!({"countdown_s": 0})).unwrap();
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.pause_layers.as_ref().is_some_and(|l| l.notify_background_shown(tx)), "the pause screen runs");
-        shown.recv().unwrap();
+        let Some(layers) = &s.pause_layers else { panic!("the pause screen runs") };
+        layers.wait_background_shown();
         assert!(s.view_settled(View::Program), "the pause screen is drawn, not the scene under it");
 
         s.run("pause.stop", &json!({})).unwrap();
@@ -528,8 +523,7 @@ fn play_transition(s: &mut Studio, elapsed: Duration) {
 }
 
 /// Ends a running program transition, waits until every visible source in `view` that draws has
-/// published its first content, and tells whether `view` is settled. A source that fails before
-/// it publishes anything keeps this waiting.
+/// published its first content or is failing, and tells whether `view` is settled.
 fn settle(s: &mut Studio, view: View) -> bool {
     if view == View::Program
         && let Some(t) = &s.transition
@@ -559,12 +553,28 @@ fn settle(s: &mut Studio, view: View) -> bool {
         })
         .unwrap_or_default();
     for id in drawn {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        if s.notify_source_shown(id, tx) {
+        wait_answered(s, id);
+    }
+    s.view_settled(view)
+}
+
+/// Waits until the running source `id` has published its first content or is failing, and tells
+/// whether it has published.
+fn wait_answered(s: &Studio, id: SourceId) -> bool {
+    let Some(io) = s.sources.io(id) else { return false };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if s.notify_source_shown(id, tx) {
+        // A source that failed and recovered in the meantime sends again.
+        while !io.video.published() && !io.video.failed() {
             rx.recv().unwrap();
         }
     }
-    s.view_settled(view)
+    io.video.published()
+}
+
+/// Waits until `source` has published its first content; a source that fails first fails the test.
+fn wait_shown(s: &Studio, source: SourceId) {
+    assert!(wait_answered(s, source), "the source shows nothing: {:?}", s.source_error(source));
 }
 
 /// Captures `view` at the compositor's next frame, however long that takes: with
@@ -1091,9 +1101,7 @@ fn a_filled_source_that_shows_nothing_at_a_canvas_change_fills_it_once_it_shows_
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     let fill = studiocraft_model::Transform::fill(native, (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
@@ -1174,9 +1182,7 @@ fn a_filled_source_flipped_while_it_waits_for_a_picture_still_fills_the_new_canv
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     s.run("item.transform", &json!({"item": item, "transform": studiocraft_model::Transform::fill(native, (1920, 1080)), "fit": "fill"})).unwrap();
     let video = Arc::clone(&s.sources.io(source).unwrap().video);
@@ -1212,9 +1218,7 @@ fn restoring_a_profile_also_takes_back_placements_of_items_that_waited() {
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
     s.seal_history();
@@ -1278,9 +1282,7 @@ fn an_undone_layout_places_no_waiting_item_that_it_left_in_place() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         added.push((item, Arc::clone(&s.sources.io(source).unwrap().video)));
     }
     let ((moved, _), (waiting, video)) = (added[0].clone(), added[1].clone());
@@ -1313,9 +1315,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
         s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
         s.seal_history();
@@ -1352,9 +1352,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
     s.tick();
     s.run("edit.undo", &json!({})).unwrap();
     let source = s.collection().scenes[0].item(b).unwrap().source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     s.sources.io(source).unwrap().video.publish(picture());
     s.tick();
     assert_eq!(at(&s, b), wide, "the item that came back was placed");

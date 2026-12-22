@@ -75,8 +75,10 @@ struct Status {
 }
 
 impl Status {
-    /// The outcome of a call into the instance: its note when it works, or the error.
-    fn set(&self, r: Result<Option<&'static str>, String>) {
+    /// The outcome of a call into the instance: its note when it works, or the error. Whoever
+    /// waits for the first content on `io` is told of an error once it can be read.
+    fn set(&self, io: &SourceIo, r: Result<Option<&'static str>, String>) {
+        let failed = r.is_err();
         let (notice, error) = match r {
             Ok(n) => (n, None),
             Err(e) => (None, Some(e)),
@@ -87,6 +89,7 @@ impl Status {
         if let Ok(mut n) = self.notice.lock() {
             *n = notice;
         }
+        io.video.set_failed(failed);
     }
 }
 
@@ -113,12 +116,12 @@ fn run(plugin: &dyn Source, mut settings: Settings, io: &SourceIo, rx: &Receiver
                     let r = guarded("source", || i.produce(io).map(|()| i.notice()));
                     failed = r.is_err();
                     retry_at = Instant::now() + RETRY;
-                    status.set(r);
+                    status.set(io, r);
                     instance = Some(i);
                     next = Instant::now();
                 }
                 Err(e) => {
-                    status.set(Err(e));
+                    status.set(io, Err(e));
                     retry_at = Instant::now() + RETRY;
                 }
             }
@@ -132,7 +135,7 @@ fn run(plugin: &dyn Source, mut settings: Settings, io: &SourceIo, rx: &Receiver
                         if let Err(e) = &r {
                             log::debug!("source produce failed: {e}");
                         }
-                        status.set(r);
+                        status.set(io, r);
                     }
                     // Late by more than a period: start counting again from now.
                     next = if now.duration_since(next) > period { now + period } else { next + period };
@@ -146,7 +149,7 @@ fn run(plugin: &dyn Source, mut settings: Settings, io: &SourceIo, rx: &Receiver
                     let r = guarded("source", || i.produce(io).map(|()| i.notice()));
                     failed = r.is_err();
                     retry_at = Instant::now() + RETRY;
-                    status.set(r);
+                    status.set(io, r);
                 }
                 if failed { retry_at.saturating_duration_since(Instant::now()) } else { Duration::from_millis(500) }
             }
@@ -160,7 +163,7 @@ fn run(plugin: &dyn Source, mut settings: Settings, io: &SourceIo, rx: &Receiver
                     let r = guarded("source settings", || i.update(&settings, io).and_then(|()| i.produce(io)).map(|()| i.notice()));
                     failed = r.is_err();
                     retry_at = Instant::now() + RETRY;
-                    status.set(r);
+                    status.set(io, r);
                 } else {
                     retry_at = Instant::now();
                 }
@@ -542,5 +545,26 @@ mod tests {
         assert_eq!(rx.recv().unwrap(), 1);
         assert_eq!(rx.recv().unwrap(), 2, "the failed produce is tried again");
         drop(handle);
+    }
+
+    #[test]
+    fn a_waiter_for_the_first_content_is_told_when_the_source_fails() {
+        // One source fails to start, and the other starts and fails each time it produces.
+        // Neither publishes anything.
+        let sources: [(Box<dyn Source>, &str); 2] =
+            [(Box::new(Failing(Mutex::default())), "the device is busy"), (Box::new(Noting(true)), "internal error in source")];
+        for (plugin, why) in sources {
+            // The stop is queued before the thread runs, so it ends at its first wait.
+            let (ctl, rx) = channel();
+            ctl.send(Msg::Stop).unwrap();
+            let status = Status { error: Arc::default(), notice: Arc::default() };
+            let io = SourceIo::new(MasterClock::new());
+            let (tx, told) = std::sync::mpsc::sync_channel(1);
+            assert!(io.video.notify_published(tx));
+            run(plugin.as_ref(), Settings::new(), &io, &rx, &status);
+            assert_eq!(told.try_recv(), Ok(()), "{why}");
+            assert!(!io.video.published(), "{why}");
+            assert_eq!(status.error.lock().unwrap().as_deref(), Some(why));
+        }
     }
 }
