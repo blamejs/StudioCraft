@@ -474,10 +474,14 @@ fn a_change_that_cant_be_saved_is_put_back_and_can_be_made_again() {
 fn a_new_destination_does_not_take_an_id_the_running_stream_uses() {
     let state = |id: &str| state(id, DestinationStatus::Stopped);
     let empty = StreamSettings { destinations: Vec::new(), ..StreamSettings::default() };
-    assert_eq!(new_id(&empty, &[]), "main");
-    assert_eq!(new_id(&empty, &[state("main")]), "destination-2", "`main` was removed while the stream runs");
+    assert_eq!(new_id(&empty, &[], None), "main");
+    assert_eq!(new_id(&empty, &[state("main")], None), "destination-2", "`main` was removed while the stream runs");
     let one = StreamSettings { destinations: vec![Destination { id: "main".into(), ..Destination::default() }], ..StreamSettings::default() };
-    assert_eq!(new_id(&one, &[state("main"), state("destination-2")]), "destination-3");
+    assert_eq!(new_id(&one, &[state("main"), state("destination-2")], None), "destination-3");
+    // Destinations left the stream's list since it started, the last of them `destination-5`.
+    assert_eq!(new_id(&one, &[state("main"), state("destination-6")], Some(5)), "destination-7");
+    assert_eq!(new_id(&one, &[state("main")], Some(usize::MAX)), "destination-2", "no number follows the highest");
+    assert_eq!(new_id(&empty, &[], Some(0)), "destination-2", "`main` may have left the list");
 }
 
 #[test]
@@ -487,7 +491,7 @@ fn a_new_destination_finds_a_free_id_while_the_running_stream_keeps_many_removed
     let live: Vec<_> = (2..=65).map(|n| state(&format!("destination-{n}"))).collect();
     let dest = |id: &str| Destination { id: id.into(), ..Destination::default() };
     let s = StreamSettings { destinations: vec![dest("main"), dest("destination"), dest("destination-66")], ..StreamSettings::default() };
-    let id = new_id(&s, &live);
+    let id = new_id(&s, &live, None);
     assert!(s.destination(&id).is_none() && !live.iter().any(|d| d.id == id), "`{id}` is in use");
     assert_eq!(id, "destination-67");
 }

@@ -815,8 +815,9 @@ when every address had no route.
 custom server; the error for an unknown `service` lists the ids. A service that documents one ingest
 server for every account fills in that server when `server` is left out. The first destination of a
 profile gets the id `main` and the profile's key; later ones get `destination-2`, `destination-3`
-and so on, and no key of their own unless `key` says otherwise. `enabled` is `true` when it is left
-out.
+and so on, and no key of their own unless `key` says otherwise. While a stream runs, a new
+destination does not get the id of one that stream holds, or held before an added one took its
+place. `enabled` is `true` when it is left out.
 
 `stream.destination_set` takes `{"id", "service"?, "name"?, "server"?, "enabled"?, "key"?,
 "held_name"?, "video_encoder"?, "video_bitrate_kbps"?}` and changes only the fields given; it returns `{"id", "changed"}`, and a call that

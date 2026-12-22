@@ -24,10 +24,10 @@ use studiocraft_media::video::{PixelFormat, PooledFrame};
 use studiocraft_model::{Destination, KeyRef, Profile, RecordingFormat, RecordingQuality, Settings};
 use studiocraft_outputs::encoders::HARDWARE;
 use studiocraft_outputs::replay::MAX_SAVES;
-use studiocraft_outputs::stream::diagnose;
+use studiocraft_outputs::stream::{MAX_DESTINATIONS, diagnose};
 use studiocraft_platform::ffmpeg;
 use studiocraft_plugin::{
-    Availability, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, OutputInstance,
+    Availability, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, OutputInstance,
     OutputJob, OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState, VideoFormat, VideoParams,
 };
 
@@ -320,6 +320,28 @@ pub(crate) struct Outputs {
     streams: u64,
     /// [`Outputs::video_held`] at the last poll.
     held_seen: usize,
+    /// The destinations whose own encoder failed as their stream stopped.
+    cut_ends: CutEnds,
+}
+
+/// The id and error of each destination whose own encoder failed as its stream stopped, from the
+/// thread that stopped the stream to the next [`Outputs::poll`].
+#[derive(Clone)]
+struct CutEnds(Arc<ArrayQueue<(String, String)>>);
+
+impl Default for CutEnds {
+    fn default() -> Self {
+        CutEnds(Arc::new(ArrayQueue::new(MAX_DESTINATIONS)))
+    }
+}
+
+/// The id and error of each destination of `instance` whose own encoder failed.
+fn encoder_failures(instance: &dyn OutputInstance) -> Vec<(String, String)> {
+    let failed = |d: DestinationState| match d.status {
+        DestinationStatus::Failed(f) if f.cause == Cause::Encoder => Some((d.id, f.detail)),
+        _ => None,
+    };
+    instance.destinations().into_iter().filter_map(failed).collect()
 }
 
 /// Where a stop thread puts the state of the stream's copy once the stream has ended: a queue
@@ -331,9 +353,14 @@ fn copy_slot() -> CopySlot {
     Arc::new(ArrayQueue::new(1))
 }
 
-/// Stop `instance`, then put the state of its stream's copy in `slot`.
-fn stop_instance(instance: &mut dyn OutputInstance, slot: Option<&CopySlot>) -> Result<(), PluginError> {
+/// Stop `instance`, then put the state of its stream's copy in `slot`, and its destinations whose
+/// own encoder failed during the stop in `cut`.
+fn stop_instance(instance: &mut dyn OutputInstance, slot: Option<&CopySlot>, cut: &CutEnds) -> Result<(), PluginError> {
+    let before = encoder_failures(instance);
     let r = instance.stop();
+    for end in encoder_failures(instance).into_iter().filter(|(id, _)| !before.iter().any(|(b, _)| b == id)) {
+        cut.0.force_push(end);
+    }
     if let Some((slot, state)) = slot.zip(instance.stream_copy()) {
         slot.force_push(state);
     }
@@ -602,8 +629,9 @@ impl Outputs {
         // can be started for it.
         let cell = Arc::new(Mutex::new(Some(a.instance)));
         let for_thread = Arc::clone(&cell);
+        let cut = self.cut_ends.clone();
         let handle = std::thread::Builder::new().name(format!("stop {}", kind.noun())).spawn(move || match for_thread.lock() {
-            Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot.as_ref())),
+            Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot.as_ref(), &cut)),
             Err(_) => Err(PluginError::Unavailable("the output was lost".into())),
         });
         match handle {
@@ -612,7 +640,7 @@ impl Outputs {
                 log::error!("no thread to finish the {}: {e}", kind.noun());
                 let slot = copy.as_ref().map(|(s, _, _)| s);
                 let r = match cell.lock() {
-                    Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot)),
+                    Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot, &self.cut_ends)),
                     Err(_) => Err(PluginError::Unavailable("the output was lost".into())),
                 };
                 self.note_finish(kind, &target, !failed && r.is_ok());
@@ -699,6 +727,13 @@ impl Outputs {
                 }
             }
             ev.notices.extend(self.take_copy(s.copy));
+        }
+        // Shown after the stream's own notice.
+        if !self.stopping.iter().any(|s| s.kind == OutputKind::Streaming) {
+            while let Some((id, error)) = self.cut_ends.0.pop() {
+                let args = vec![("destination", self.stream_destination_name(&id)), ("error", error)];
+                ev.notices.push(Notice::new("The end of the stream may not have reached {destination}: {error}", args, true));
+            }
         }
         // A copy that stops while its stream goes on is shown once.
         if !self.copy_noticed
@@ -1555,6 +1590,16 @@ impl Studio {
     /// Each destination of the running stream, in the profile's order; empty while no stream runs.
     pub fn stream_destinations(&self) -> Vec<DestinationState> {
         self.outputs.active.get(&OutputKind::Streaming).map(|a| a.instance.destinations()).unwrap_or_default()
+    }
+
+    /// The highest `N` of the `destination-N` ids of destinations the running stream no longer
+    /// lists, because an added one took their place; 0 when only other ids left it. `None` while
+    /// no stream of the profile in use runs or none left it.
+    pub fn stream_ids_left(&self) -> Option<usize> {
+        if self.stream_profile() != Some(self.profile.name.as_str()) {
+            return None;
+        }
+        self.outputs.reconnects.left(self.outputs.active.get(&OutputKind::Streaming).map(|a| a.id))
     }
 
     /// Starts a connection check of the profile's stream destination `id`
@@ -2992,6 +3037,63 @@ pub(crate) mod tests {
         assert!(o.poll().sinks_changed);
         assert_eq!(o.video_held(), 40);
         assert!(!o.poll().sinks_changed);
+    }
+
+    /// A stream whose destination `a` failed for its encoder while it ran, and whose destination
+    /// `b` fails for `cause` as it stops.
+    struct EndsShort {
+        cause: Cause,
+        stopped: bool,
+    }
+
+    impl OutputInstance for EndsShort {
+        fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn audio(&self) -> Arc<Fifo<PooledBlock>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn status(&self) -> OutputStatus {
+            OutputStatus::Running
+        }
+        fn target(&self) -> String {
+            String::new()
+        }
+        fn stop(&mut self) -> Result<(), PluginError> {
+            self.stopped = true;
+            Ok(())
+        }
+        fn destinations(&self) -> Vec<DestinationState> {
+            let failed = |cause, detail: &str| DestinationStatus::Failed(studiocraft_plugin::Failure::new(cause, detail.to_string()));
+            let dest = |id: &str, status| DestinationState {
+                id: id.into(),
+                target: String::new(),
+                status,
+                bytes: 0,
+                dropped: 0,
+                reconnects: 0,
+                next_try: None,
+                max_tries: 10,
+            };
+            let b = if self.stopped { failed(self.cause, "its video encoder stopped") } else { DestinationStatus::Live };
+            vec![dest("a", failed(Cause::Encoder, "it could not start")), dest("b", b)]
+        }
+    }
+
+    #[test]
+    fn a_destination_whose_encoder_fails_as_the_stream_stops_is_named_after_the_streams_notice() {
+        let ended = ("The stream ended".to_string(), false);
+        let cut = ("The end of the stream may not have reached Backup: its video encoder stopped".to_string(), true);
+        for (cause, want) in [(Cause::Encoder, vec![ended.clone(), cut]), (Cause::Lost, vec![ended])] {
+            let mut o = Outputs::default();
+            o.stream_names.insert("b".into(), "Backup".into());
+            let instance = Box::new(EndsShort { cause, stopped: false });
+            let stats = Arc::new(EncoderStats::default());
+            let active = Active { id: 1, instance, stats, started: Instant::now(), start: Tick(0), target: String::new(), hardware: None };
+            o.active.insert(OutputKind::Streaming, active);
+            assert!(o.stop(OutputKind::Streaming, false).is_some());
+            assert_eq!(notices_until_idle(&mut o), want, "{cause:?}");
+        }
     }
 
     /// The notices of `o` once its stopped outputs have finished, with nothing left running.

@@ -741,7 +741,7 @@ Hold keeps the typed key in memory for this session and Forget drops it. Remove 
 destination; one that is sending must be stopped first. Each change is saved in the profile; a change
 that cannot be saved is undone. When Settings is open, the changed destination is also changed in
 its Stream tab, and edits not yet applied there to other destinations stay. A new destination
-never takes the id of one the running stream still holds.
+never takes the id of one the running stream holds or held before an added one took its place.
 
 The `golive.check` command lists what would stop the stream from starting or spoil it. It has an
 item for each destination that is on, the stream's video encoder, the free space in the recording
@@ -771,8 +771,10 @@ hardware choice is available to a destination only through the stream's own enco
 The stream's encoder runs for as long as the stream does, and the copy of the stream holds what it
 makes. An encoder of a destination's own starts when the first destination that uses it starts, and
 runs until the stream stops or no destination uses it any more. One that cannot start, or that stops while the stream runs, fails its
-destinations with the encoder's error, and the stream and the other destinations go on. Starting
-such a destination again starts its encoder again. A destination the running stream does not have
+destinations with the encoder's error, and the stream and the other destinations go on. When one
+fails as the stream stops, a message names each destination that was live on it, because the end of
+the stream may not have reached that destination. Starting a destination whose encoder stopped while
+the stream runs starts its encoder again. A destination the running stream does not have
 yet is not added to it when its encoder cannot start: its Start fails with the encoder's error, and
 the destination stays "Not in this stream yet". A destination started while the stream runs
 shares the stream's encoder only when it names the encoder and bitrate the stream started with,

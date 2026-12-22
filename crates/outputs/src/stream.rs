@@ -73,7 +73,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -525,6 +525,9 @@ struct Dest {
     lost: AtomicBool,
     /// Times it went live again after a lost connection.
     recovered: AtomicU32,
+    /// Its own encoder failed as the stream stopped. [`Dest::state`] shows it, also while the
+    /// thread still closes the connection.
+    cut: OnceLock<Failure>,
     /// Its connection was checked after failures since it last went live or was started. Shared
     /// with a check that waits for a place, which clears it when it cannot run.
     checked: Arc<AtomicBool>,
@@ -583,6 +586,7 @@ impl Dest {
             net_up: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             recovered: AtomicU32::new(0),
+            cut: OnceLock::new(),
             checked: Arc::new(AtomicBool::new(false)),
             wanted: Mutex::new(Arc::new(Mutex::new(false))),
             next: AtomicU64::new(0),
@@ -857,9 +861,6 @@ impl Dest {
         }
     }
 
-    /// The thread gives up because the encoder `ended.0` it ran for itself ended, with `ended.1`,
-    /// unless it was started again since or given another encoder: then it goes on, and says so
-    /// with `false`. Asked to stop since, or with the stream of `hub` stopping, it ends as stopped.
     /// Lets go of the encoder whose packets it sent, for the stream's `main`, when its thread has
     /// ended, so an encoder of its own that no other destination holds can be dropped. Its next
     /// start gives it the encoder it sends with.
@@ -870,6 +871,9 @@ impl Dest {
         }
     }
 
+    /// The thread gives up because the encoder `ended.0` it ran for itself ended, with `ended.1`,
+    /// unless it was started again since or given another encoder: then it goes on, and says so
+    /// with `false`. Asked to stop since, or with the stream of `hub` stopping, it ends as stopped.
     fn fail_ended(&self, hub: &Hub, ended: (Arc<EncoderFeed>, Failure)) -> bool {
         let _slot = lock(&self.thread);
         let (feed, failure) = ended;
@@ -887,7 +891,7 @@ impl Dest {
     }
 
     fn state(&self, hub: &Hub) -> DestinationState {
-        let status = self.status();
+        let status = self.cut.get().map_or_else(|| self.status(), |cut| DestinationStatus::Failed(cut.clone()));
         // Read after the status, which is set after the next try, so a waiting status has its time.
         let next_try = match self.next_try() {
             NextTry::At(at) => Some(at.saturating_duration_since(Instant::now())),
@@ -1824,7 +1828,7 @@ fn run(hub: &Arc<Hub>, d: &Arc<Dest>) {
         }
         let started = Instant::now();
         let end = match feed.control.subscribe(feed.ring) {
-            Ok(mut rx) => send_all(d, &feed.headers, &mut publisher, &mut rx),
+            Ok(mut rx) => send_all(d, &feed, &mut publisher, &mut rx),
             Err(e) => End::Failed(Failure::new(Cause::Other, format!("no room for the destination's packets: {e}"))),
         };
         drop(feed);
@@ -1886,11 +1890,15 @@ fn lost(rx: &Receiver) -> u64 {
     s.dropped_packets.saturating_add(s.skipped_packets).saturating_add(s.discarded_packets)
 }
 
-/// Send the headers, then every packet `rx` delivers, until the destination is stopped, the
-/// stream ends or the connection fails. Stopped or given a new setup or encoder before the
-/// headers go out or before it is shown live, it sends nothing more and is not shown live.
-fn send_all(d: &Dest, h: &Headers, p: &mut Publisher, rx: &mut Receiver) -> End {
-    let changed = || d.stopping() || d.renew.load(Ordering::SeqCst);
+/// Send the headers of `feed`, then every packet `rx` delivers, until the destination is stopped,
+/// the stream ends or the connection fails. When it is stopped or given a new setup or encoder, or
+/// an encoder of its own in `feed` ended with no packet left to send, before the headers go out or
+/// before it is shown live, it sends nothing more and is not shown live.
+fn send_all(d: &Dest, feed: &EncoderFeed, p: &mut Publisher, rx: &mut Receiver) -> End {
+    let h = &feed.headers;
+    // The encoder's last packets are in the ring before the fan-out ends.
+    let nothing_left = || feed.own.is_some() && feed.control.is_ended() && rx.stats().queued_packets == 0;
+    let changed = || d.stopping() || d.renew.load(Ordering::SeqCst) || nothing_left();
     if changed() {
         return End::Done;
     }
@@ -2685,6 +2693,10 @@ impl OutputInstance for Streaming {
             _ => None,
         };
         self.stopped = true;
+        // Read before the stop changes the status of any of them. One already asked to stop is left
+        // out: it was not to send the end of the stream.
+        let on_air = |d: &&Arc<Dest>| d.status() == DestinationStatus::Live && !d.stopping();
+        let live: Vec<Arc<Dest>> = lock(&self.hub.dests).iter().filter(on_air).cloned().collect();
         self.hub.ending.store(true, Ordering::SeqCst);
         // The input queued so far goes to every encoder.
         if let Some(split) = &mut self.split {
@@ -2692,13 +2704,31 @@ impl OutputInstance for Streaming {
         }
         // The encoders finish, and the last packets go to the rings; then the fan-outs end. They
         // all end together and share one deadline, and the ones not finished by then share one
-        // grace. An encoder a destination runs for itself does not fail the stream.
+        // grace. An encoder a destination runs for itself does not fail the stream: its failure is
+        // that of the live destinations that send what it makes.
         let mut own = lock(&self.own);
         let deadline = Instant::now() + FINISH_TIMEOUT;
         let grace = deadline + END_GRACE;
         let mut all: Vec<&mut Native> = std::iter::once(&mut self.native).chain(own.iter_mut().map(|(_, native)| native)).collect();
-        let r = end_together(&mut all, deadline, grace, &SystemEnd).into_iter().next().unwrap_or(Ok(()));
+        let mut ends = end_together(&mut all, deadline, grace, &SystemEnd).into_iter();
         drop(all);
+        let r = ends.next().unwrap_or(Ok(()));
+        let ends: Vec<_> = own.iter().map(|(feed, _)| feed).zip(ends).collect();
+        for d in &live {
+            let feed = d.feed();
+            // `None` for an encoder that ended before the stop and is no longer in `own`, while
+            // its destination still sent what it had made.
+            let end = ends.iter().find(|(f, _)| Arc::ptr_eq(f, &feed)).map(|(_, end)| end);
+            if feed.own.is_none() || matches!(end, Some(Ok(()))) {
+                continue;
+            }
+            let detail = match feed.failure.get() {
+                Some(e) => format!("its video encoder stopped: {e}"),
+                None if end.is_some() => "its video encoder did not finish in time".to_string(),
+                None => "its video encoder stopped".to_string(),
+            };
+            let _ = d.cut.set(Failure::new(Cause::Encoder, detail));
+        }
         drop(own);
         // Encoders no destination used were asked to end already; the stop waits for them too.
         for (t, _) in lock(&self.ending).drain(..) {

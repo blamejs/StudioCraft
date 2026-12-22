@@ -9,7 +9,8 @@ use craft_rtmp::{ChunkReader, ChunkWriter, MAX_MESSAGE, Message, MessageHeader, 
 
 use studiocraft_media::pool::Pool;
 use studiocraft_media::video::VideoFrame;
-use studiocraft_model::Settings;
+use studiocraft_model::{Settings, SettingsSchema};
+use studiocraft_plugin::{Encoder, Packet, Plugin, VideoParams, VideoSession};
 
 use super::*;
 use crate::native::tests::{Feeder, decode, job, packets, temp_file};
@@ -27,6 +28,8 @@ const GUARD: Duration = Duration::from_secs(60);
 enum Plan {
     /// Take the stream and read it until the publisher closes it.
     Accept,
+    /// Take the stream once the test opens the hold, and read it until the publisher closes it.
+    AcceptWhenOpen(&'static Hold),
     /// Refuse the publish command.
     Refuse,
     /// Refuse the publish command once the test opens the hold.
@@ -182,7 +185,7 @@ impl Conn {
         }
         let name = self.serve_until_publish()?;
         let _ = seen.send(Seen::Publish(name));
-        if let Plan::RefuseWhenOpen(hold) = plan {
+        if let Plan::RefuseWhenOpen(hold) | Plan::AcceptWhenOpen(hold) = plan {
             hold.wait();
         }
         if let Plan::Refuse | Plan::RefuseWhenOpen(_) = plan {
@@ -850,7 +853,7 @@ fn a_connection_given_a_new_setup_before_it_sends_sends_nothing_and_is_not_live(
     let (_fanout, mut rx, _) = copy_feed();
     // A start gave it another setup or encoder after the connection was made.
     d.renew.store(true, Ordering::SeqCst);
-    assert!(matches!(send_all(&d, &main.headers, &mut p, &mut rx), End::Done));
+    assert!(matches!(send_all(&d, &main, &mut p, &mut rx), End::Done));
     let _ = p.close();
     assert_eq!(next(&seen_a), Seen::Closed, "headers went out on the old connection");
     assert_eq!(d.status(), DestinationStatus::Stopped, "it was shown live");
@@ -900,7 +903,7 @@ fn held_sender(d: &Dest) -> (mpsc::Receiver<Pause>, mpsc::Sender<()>) {
 fn sending(d: &Arc<Dest>, mut p: Publisher, mut rx: Receiver) -> std::thread::JoinHandle<(bool, Receiver)> {
     let (feed, d) = (d.feed(), Arc::clone(d));
     std::thread::spawn(move || {
-        let end = send_all(&d, &feed.headers, &mut p, &mut rx);
+        let end = send_all(&d, &feed, &mut p, &mut rx);
         let _ = p.close();
         (matches!(end, End::Done), rx)
     })
@@ -3554,6 +3557,133 @@ fn a_destination_whose_own_encoder_stops_while_it_connects_fails_for_the_encoder
     assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
     drop(feed);
     let _ = out.stop();
+    until_closed(&seen_b);
+}
+
+#[test]
+fn a_connection_made_after_its_own_encoder_stopped_sends_nothing_and_is_not_a_recovery() {
+    let hold = Hold::new();
+    let (b, seen_b) = server(vec![Plan::AcceptWhenOpen(hold)]);
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let mut out = Streaming::start_timed(&job, vec![with_own("b", &b, "kb", own(800, "speed"))], quick()).unwrap();
+    let feed = Feed::new(&out);
+    // The server has the publish command and has not answered it yet.
+    assert_eq!(next(&seen_b), Seen::Publish("kb".into()));
+    // Its last connection was lost, so going live would count as a recovery.
+    out.hub.find("b").unwrap().lost.store(true, Ordering::SeqCst);
+    stop_own_encoder(&out);
+    assert!(feed_of(&out, "b").control.is_ended(), "the encoder did not end");
+    hold.open();
+    let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
+    assert_eq!(f.cause, Cause::Encoder);
+    assert_eq!(next(&seen_b), Seen::Closed, "headers went out though nothing can follow them");
+    assert_eq!(out.recoveries(), 0, "it was shown live");
+    drop(feed);
+    let _ = out.stop();
+}
+
+/// The built-in encoder under another id, with a session that loses its last frames.
+struct LosesLastFrames(Arc<dyn Encoder>);
+
+struct LosingSession(Box<dyn VideoSession>);
+
+impl Plugin for LosesLastFrames {
+    fn id(&self) -> &'static str {
+        "loses_last_frames"
+    }
+    fn name(&self) -> &'static str {
+        "Loses Last Frames"
+    }
+    fn schema(&self) -> SettingsSchema {
+        self.0.schema()
+    }
+}
+
+impl Encoder for LosesLastFrames {
+    fn codec(&self) -> studiocraft_plugin::Codec {
+        self.0.codec()
+    }
+    fn open(&self, settings: &Settings, params: &VideoParams) -> Result<Box<dyn VideoSession>, PluginError> {
+        Ok(Box::new(LosingSession(self.0.open(settings, params)?)))
+    }
+}
+
+impl VideoSession for LosingSession {
+    fn codec_private(&self) -> Vec<u8> {
+        self.0.codec_private()
+    }
+    fn encode(&mut self, nv12: &[u8], pts: i64, out: &mut Vec<Packet>) -> Result<(), PluginError> {
+        self.0.encode(nv12, pts, out)
+    }
+    fn flush(&mut self, _: &mut Vec<Packet>) -> Result<(), PluginError> {
+        Err(PluginError::Failed("the encoder lost its last frames".into()))
+    }
+}
+
+#[test]
+fn a_destination_whose_own_encoder_fails_as_the_stream_stops_fails_alone() {
+    let (a, seen_a) = server(vec![Plan::Accept]);
+    let (b, seen_b) = server(vec![Plan::Accept]);
+    let mut job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    job.other_encoders = vec![Arc::new(LosesLastFrames(Arc::clone(&job.video_encoder)))];
+    let losing = OwnEncoder { encoder: "loses_last_frames".into(), ..own(800, "speed") };
+    let mut out = Streaming::start_timed(&job, vec![target("a", &a, "ka"), with_own("b", &b, "kb", losing)], quick()).unwrap();
+    let feed = Feed::new(&out);
+    for (seen, id) in [(&seen_a, "a"), (&seen_b, "b")] {
+        media(seen, 10);
+        until(&out, id, |d| d.status == DestinationStatus::Live);
+    }
+    drop(feed);
+    // The stream and the destination that sends what its encoder makes end cleanly.
+    out.stop().unwrap();
+    assert_eq!(until(&out, "a", |_| true).status, DestinationStatus::Stopped);
+    let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { panic!("b ended as if all of its video was sent") };
+    assert_eq!(f.cause, Cause::Encoder);
+    assert!(f.detail.contains("lost its last frames"), "{}", f.detail);
+    until_closed(&seen_a);
+    until_closed(&seen_b);
+}
+
+#[test]
+fn an_encoder_that_fails_as_the_stream_stops_is_reported_while_its_destination_still_closes() {
+    fails_while_its_destination_sends(false);
+}
+
+#[test]
+fn an_encoder_that_failed_just_before_the_stream_stops_is_reported_as_its_destination_still_sends() {
+    fails_while_its_destination_sends(true);
+}
+
+/// Stops a stream while the thread of its destination is held and the destination's own encoder
+/// fails: as the stream stops, or `before` it.
+fn fails_while_its_destination_sends(before: bool) {
+    let (b, seen_b) = server(vec![Plan::Accept]);
+    let mut job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    job.other_encoders = vec![Arc::new(LosesLastFrames(Arc::clone(&job.video_encoder)))];
+    let losing = OwnEncoder { encoder: "loses_last_frames".into(), ..own(800, "speed") };
+    // The stop does not wait for the destinations to close.
+    let timing = Timing { close: Duration::ZERO, ..quick() };
+    let mut out = Streaming::start_timed(&job, vec![with_own("b", &b, "kb", losing)], timing).unwrap();
+    let feed = Feed::new(&out);
+    media(&seen_b, 10);
+    until(&out, "b", |d| d.status == DestinationStatus::Live);
+    // The destination's thread does not end until the test lets it go on.
+    let dest = out.hub.find("b").unwrap();
+    let (paused, go) = held_sender(&dest);
+    paused.recv_timeout(GUARD).unwrap();
+    drop(feed);
+    if before {
+        let mut own = lock(&out.own);
+        let (_, native) = own.first_mut().unwrap();
+        out.split.as_ref().unwrap().retire(&native.video());
+        assert!(native.stop().is_err(), "the encoder kept its last frames");
+    }
+    out.stop().unwrap();
+    assert!(dest.running(), "the destination's thread ended while it was held");
+    let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { panic!("b's encoder failed and nothing says so") };
+    assert_eq!(f.cause, Cause::Encoder);
+    assert!(f.detail.contains("lost its last frames"), "{}", f.detail);
+    drop((paused, go));
     until_closed(&seen_b);
 }
 

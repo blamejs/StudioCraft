@@ -1059,6 +1059,12 @@ fn destinations_added_and_removed_while_the_stream_runs_leave_no_records_behind(
     assert!(counts.iter().all(|id| listed.iter().any(|l| l == id)), "counts of destinations no longer listed: {counts:?}");
     assert!(counts.contains(&"a") && counts.contains(&format!("added{}", ADDED - 1).as_str()), "{counts:?}");
     assert_eq!(s.outputs.gone_reconnect_counts(), ADDED + 1 - listed.len());
+    // Ids left the list, none of them a number, and only the stream's own profile avoids them.
+    assert_eq!(s.stream_ids_left(), Some(0));
+    let mut other = s.profile().clone();
+    other.name = "Other".into();
+    s.set_profile(other).unwrap();
+    assert_eq!(s.stream_ids_left(), None, "another profile's destinations did not leave the stream");
     drop(a_conn);
     s.stop_output(OutputKind::Streaming);
 }

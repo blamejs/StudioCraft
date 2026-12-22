@@ -724,6 +724,7 @@
 @msg	The stream could not be finished: {error}	The stream could not be finished: {error}
 @msg	The stream ended	The stream ended
 @msg	The stream stopped: {error}	The stream stopped: {error}
+@msg	The end of the stream may not have reached {destination}: {error}	The end of the stream may not have reached {destination}: {error}
 @msg	Stream copy saved to {path}	Stream copy saved to {path}
 @msg	Stream copy saved to {path}; {packets} packets were left out while the disk fell behind	Stream copy saved to {path}; {packets} packets were left out while the disk fell behind
 @msg	The stream's copy could not be finished: {error}	The stream's copy could not be finished: {error}

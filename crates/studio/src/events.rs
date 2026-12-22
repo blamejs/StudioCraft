@@ -146,6 +146,14 @@ pub(crate) struct ReconnectWatch {
     /// oldest first. The stream goes on from the count of one added again under its id while it
     /// is among them.
     gone: VecDeque<(String, u32)>,
+    /// `None` until a destination leaves the stream's list, then the highest `N` of the
+    /// `destination-N` ids that left it, 0 when none of them had such an id.
+    left: Option<usize>,
+}
+
+/// The `N` of a `destination-N` id; 0 for any other id, and for a number no id is given out with.
+fn destination_number(id: &str) -> usize {
+    id.strip_prefix("destination-").and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 impl ReconnectWatch {
@@ -158,6 +166,7 @@ impl ReconnectWatch {
             self.total = 0;
             self.seen.clear();
             self.gone.clear();
+            self.left = None;
         }
         if total == self.total {
             return Vec::new();
@@ -192,10 +201,17 @@ impl ReconnectWatch {
         for id in before.iter().filter(|id| !after.contains(id)) {
             let count = self.seen.remove(id).unwrap_or(0);
             self.gone.push_back((id.clone(), count));
+            self.left = self.left.max(Some(destination_number(id)));
         }
         while self.gone.len() > MAX_DESTINATIONS {
             self.gone.pop_front();
         }
+    }
+
+    /// The highest `N` of the `destination-N` ids that left the list of stream `stream`, 0 when
+    /// only other ids left it; `None` when none left.
+    pub(crate) fn left(&self, stream: Option<u64>) -> Option<usize> {
+        self.left.filter(|_| stream.is_some() && stream == self.stream)
     }
 
     /// Record `count` as destination `id`'s count of stream `stream`.
@@ -391,6 +407,28 @@ mod tests {
         assert_eq!(w.ids(), (Vec::new(), MAX_DESTINATIONS), "the record stays bounded");
         w.relist(&[format!("c{MAX_DESTINATIONS}")], &ids(&["a"]));
         assert_eq!(w.observe(Some(1), 4, || vec![dest("a", 1)]), [r("a", 1, 1)]);
+    }
+
+    #[test]
+    fn the_highest_number_that_left_a_streams_list_is_kept_until_the_next_stream() {
+        let mut w = ReconnectWatch::default();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let _ = w.observe(Some(1), 0, Vec::new);
+        w.relist(&ids(&["main"]), &ids(&["main", "destination-9"]));
+        assert_eq!(w.left(Some(1)), None, "none left yet");
+        w.relist(&ids(&["main"]), &[]);
+        assert_eq!(w.left(Some(1)), Some(0));
+        w.relist(&ids(&["destination-7", "destination-99999999999999999999"]), &[]);
+        // More leave than the counts are kept for.
+        for _ in 0..=MAX_DESTINATIONS {
+            w.relist(&ids(&["destination-3"]), &[]);
+        }
+        assert_eq!(w.left(Some(1)), Some(7));
+        w.relist(&ids(&["destination-1000001"]), &[]);
+        assert_eq!(w.left(Some(1)), Some(1_000_001));
+        assert_eq!((w.left(Some(2)), w.left(None)), (None, None), "another stream, and no stream");
+        let _ = w.observe(Some(2), 0, Vec::new);
+        assert_eq!(w.left(Some(2)), None);
     }
 
     #[test]

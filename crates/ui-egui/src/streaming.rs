@@ -1046,15 +1046,22 @@ fn listed_reconnect(r: &ReconnectSettings) -> Value {
 /// destination is never started as one that was removed: `main` for the first one, otherwise
 /// the first free `destination-N`. The running stream keeps destinations that were removed, up
 /// to its own limit, so the search covers one more name than the profile and the stream use
-/// together.
-fn new_id(s: &StreamSettings, live: &[DestinationState]) -> String {
+/// together. Once destinations left the stream's list, `left` is the highest number among them
+/// ([`Studio::stream_ids_left`]), and the search starts after it, so a control request for one
+/// that left does not reach the new one.
+///
+/// [`Studio::stream_ids_left`]: studiocraft_studio::Studio::stream_ids_left
+fn new_id(s: &StreamSettings, live: &[DestinationState], left: Option<usize>) -> String {
     let free = |id: &str| s.destination(id).is_none() && !live.iter().any(|d| d.id == id);
-    if s.destinations.is_empty() && free(PRIMARY_DESTINATION) {
+    if s.destinations.is_empty() && left.is_none() && free(PRIMARY_DESTINATION) {
         return PRIMARY_DESTINATION.to_string();
     }
     let used = s.destinations.len().saturating_add(live.len());
     let name = |n: usize| format!("destination-{n}");
-    (2..).take(used.saturating_add(1)).map(name).find(|id| free(id)).unwrap_or_else(|| name(used.saturating_add(2)))
+    let from = |first: usize| (0..=used).filter_map(|k| first.checked_add(k)).map(name).find(|id| free(id));
+    // Only an edited profile holds a number with none after it; the search then starts over.
+    let after = left.and_then(|n| n.checked_add(1)).unwrap_or(2).max(2);
+    from(after).or_else(|| from(2)).unwrap_or_else(|| name(used.saturating_add(2)))
 }
 
 /// A destination as `stream.destinations` lists it.
@@ -1339,7 +1346,7 @@ impl StudioApp {
                 let live = self.live_destinations();
                 let current = &self.studio.profile().stream;
                 check_destination_encoder(cmd, self.studio.registry(), video_encoder.as_deref(), &current.video_encoder)?;
-                let id = new_id(current, &live);
+                let id = new_id(current, &live, self.studio.stream_ids_left());
                 let first = current.destinations.is_empty();
                 let key_given = key_param(cmd, &id, None)?;
                 let key = key_given.clone().unwrap_or(if first { KeyRef::Profile } else { KeyRef::None });
