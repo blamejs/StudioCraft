@@ -1345,6 +1345,10 @@ fn paced(mut pacer: Pacer) -> impl FnMut(&AtomicBool) -> Option<Tick> + Send + '
 fn run(mut wait: impl FnMut(&AtomicBool) -> Option<Tick>, queues: Queues<'_>, settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
     while !stop.load(Ordering::Relaxed) {
         let Some(pts) = wait(stop) else { break };
+        // The mixer may have been dropped during the wait.
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         drain(queues, settings, &mut state);
         state.tick(pts);
     }
@@ -3031,12 +3035,13 @@ mod tests {
             assert_eq!(out.pop().map(|b| b.pts), Some(Tick(at)));
             assert_eq!(out.len(), 0, "one block for each time");
         }
-        // The thread is in its wait. It mixes the block that wait returns, then sees the stop and
-        // ends without waiting again.
+        // The thread is in its wait. It sees the stop when that wait returns, and ends without
+        // mixing a block or waiting again.
         drop(mixer);
         due.send(Tick(16)).unwrap();
         assert_eq!(waits.recv(), Err(std::sync::mpsc::RecvError), "the mixer thread waited again after the drop");
         thread.join().expect("the mixer thread ends without a panic");
+        assert_eq!(out.len(), 0, "a drop during the wait mixes no block");
     }
 
     /// The mixer's pacer has one tick per block. The mixer's wait returns the pacer's ticks until
