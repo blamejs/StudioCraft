@@ -48,8 +48,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use craft_audio_dsp::LoudnessMeter;
+use studiocraft_media::Tick;
 use studiocraft_media::audio::{AudioPool, BLOCK_FRAMES, BLOCK_SAMPLES, CHANNELS, PooledBlock, SAMPLE_RATE, block_pool, block_rate};
 use studiocraft_media::clock::{MasterClock, Pacer};
 use studiocraft_media::mix::{BlockLevels, Levels, clip, measure, mix_into, mix_into_tap, scale_into};
@@ -440,6 +442,13 @@ pub struct Mixer {
 impl Mixer {
     /// Start the mixer thread on `clock`.
     pub fn spawn(clock: MasterClock) -> std::io::Result<Mixer> {
+        Mixer::start(paced(block_pacer(clock))).map(|(m, _)| m)
+    }
+
+    /// Start the mixer thread, which mixes one block for each time `wait` returns. `wait` gets the
+    /// stop flag, which a drop of the mixer sets, and the thread ends once the flag is set or
+    /// `wait` returns `None`.
+    fn start(wait: impl FnMut(&AtomicBool) -> Option<Tick> + Send + 'static) -> std::io::Result<(Mixer, JoinHandle<()>)> {
         let m = Mixer::detached();
         m.stop.store(false, Ordering::Relaxed);
         let mut state = MixState::new(Arc::clone(&m.master));
@@ -453,11 +462,11 @@ impl Mixer {
         let committed = Arc::clone(&m.committed);
         let settings = Arc::clone(&m.settings);
         let s = Arc::clone(&m.stop);
-        std::thread::Builder::new().name("audio mixer".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("audio mixer".into()).spawn(move || {
             let queues = Queues { taps: &taps, outputs: &outputs, control: &control, gains: &gains, committed: &committed };
-            run(clock, queues, &settings, &s, state);
+            run(wait, queues, &settings, &s, state);
         })?;
-        Ok(m)
+        Ok((m, thread))
     }
 
     /// A mixer without a thread, for when no thread can be started: it takes commands and
@@ -974,7 +983,7 @@ impl MixState {
     }
 
     /// Mix one block stamped `pts`.
-    pub fn tick(&mut self, pts: studiocraft_media::Tick) {
+    pub fn tick(&mut self, pts: Tick) {
         self.mix.iter_mut().for_each(|s| *s = 0.0);
         let monitoring = self.monitor_out.is_some();
         if monitoring {
@@ -1200,7 +1209,7 @@ fn retire_fading(fading: &mut Vec<(usize, Box<dyn FilterInstance>)>, retired: &R
 /// A queue that stops being read would make the pool allocate a block every tick; its oldest
 /// unread block is dropped and reused instead. When `q` holds none, the oldest block of the
 /// output queue holding the most is reused.
-fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlock>, mix: &[f32], pts: studiocraft_media::Tick) {
+fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlock>, mix: &[f32], pts: Tick) {
     let reclaimed =
         if pool.exhausted() { q.reclaim().or_else(|| outputs.iter().max_by_key(|o| o.queue.len()).and_then(|o| o.queue.reclaim())) } else { None };
     let mut out = reclaimed.unwrap_or_else(|| pool.take());
@@ -1322,18 +1331,32 @@ struct Queues<'a> {
     committed: &'a AtomicU64,
 }
 
-fn run(clock: MasterClock, queues: Queues<'_>, settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
-    let mut pacer = Pacer::new(clock, block_rate());
+/// The pacer the mixer thread runs on: one tick per audio block on `clock`.
+fn block_pacer(clock: MasterClock) -> Pacer {
+    Pacer::new(clock, block_rate())
+}
+
+/// The wait of the mixer thread: it returns the time of `pacer`'s next tick once the tick is due,
+/// or `None` once the stop flag is set.
+fn paced(mut pacer: Pacer) -> impl FnMut(&AtomicBool) -> Option<Tick> + Send + 'static {
+    move |stop| pacer.wait_unless(stop).map(|t| t.pts)
+}
+
+fn run(mut wait: impl FnMut(&AtomicBool) -> Option<Tick>, queues: Queues<'_>, settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
     while !stop.load(Ordering::Relaxed) {
-        let t = pacer.wait();
+        let Some(pts) = wait(stop) else { break };
+        // The mixer may have been dropped during the wait.
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         drain(queues, settings, &mut state);
-        state.tick(t.pts);
+        state.tick(pts);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use studiocraft_media::Tick;
+    use studiocraft_media::FrameRate;
 
     use super::*;
 
@@ -2994,11 +3017,45 @@ mod tests {
 
     #[test]
     fn the_thread_runs_and_stops() {
-        let mut mixer = Mixer::spawn(MasterClock::new()).unwrap();
+        // The mixer thread reports each wait and then takes a block's time from the test. When the
+        // thread ends, by a panic too, `waits` disconnects, so no `recv` below can wait forever.
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let (due, times) = std::sync::mpsc::channel();
+        let (mut mixer, thread) = Mixer::start(move |_| {
+            waiting.send(()).ok()?;
+            times.recv().ok()
+        })
+        .unwrap();
+        waits.recv().expect("the mixer thread waits for its first block");
         let out = Arc::new(Fifo::new(64));
         mixer.send(MixerCmd::AddOutput { id: 7, queue: Arc::clone(&out) });
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(out.len() >= 3, "about 7 blocks in 150 ms, got {}", out.len());
+        for at in [10, 11, 15] {
+            due.send(Tick(at)).unwrap();
+            waits.recv().expect("the mixer thread waits for the next block");
+            assert_eq!(out.pop().map(|b| b.pts), Some(Tick(at)));
+            assert_eq!(out.len(), 0, "one block for each time");
+        }
+        // The thread is in its wait. It sees the stop when that wait returns, and ends without
+        // mixing a block or waiting again.
         drop(mixer);
+        due.send(Tick(16)).unwrap();
+        assert_eq!(waits.recv(), Err(std::sync::mpsc::RecvError), "the mixer thread waited again after the drop");
+        thread.join().expect("the mixer thread ends without a panic");
+        assert_eq!(out.len(), 0, "a drop during the wait mixes no block");
+    }
+
+    /// The mixer's pacer has one tick per block. The mixer's wait returns the pacer's ticks until
+    /// the stop flag is set.
+    #[test]
+    fn the_mixer_waits_on_the_pacer_at_the_block_rate() {
+        let pacer = block_pacer(MasterClock::new());
+        let next = pacer.peek();
+        assert_eq!(next.pts, Tick::from_units(next.index * BLOCK_FRAMES as i64, i64::from(SAMPLE_RATE)));
+        assert_eq!(paced(pacer)(&AtomicBool::new(true)), None, "a stopped wait returns no tick");
+        // A tick every microsecond, so the next one is due at once. The wait may skip ticks.
+        let fast = Pacer::new(MasterClock::new(), FrameRate::new(1_000_000, 1));
+        let first = fast.peek().pts;
+        let got = paced(fast)(&AtomicBool::new(false));
+        assert!(got >= Some(first), "{got:?} from a pacer whose next tick is {first:?}");
     }
 }
