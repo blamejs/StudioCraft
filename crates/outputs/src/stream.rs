@@ -1545,7 +1545,7 @@ fn connect(hub: &Hub, d: &Arc<Dest>, setup: &Setup) -> Result<Publisher, Missed>
         let mut kept = lock(&d.addrs);
         if d.setup.load().server == setup.server {
             kept.clone_from(&addrs);
-            d.fixed.store(c.endpoint.host().parse::<std::net::IpAddr>().is_ok(), Ordering::SeqCst);
+            d.fixed.store(ip_literal(c.endpoint.host(), c.endpoint.port()).is_some(), Ordering::SeqCst);
         }
     }
     // A stop, or a new setup, that came as the lookup answered does not wait for a TCP connect.
@@ -1560,6 +1560,18 @@ fn connect_config(d: &Dest, setup: &Setup) -> Result<Config, craft_rtmp::Error> 
     d.with(&setup.server, &setup.key).config()
 }
 
+/// `host` and `port` as a socket address when `host` is an IP address: IPv4, IPv6, or IPv6 with
+/// a numeric scope (`fe80::1%3`), which keeps its scope. `None` for a name.
+fn ip_literal(host: &str, port: u16) -> Option<std::net::SocketAddr> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Some(std::net::SocketAddr::new(ip, port));
+    }
+    let (ip, scope) = host.split_once('%')?;
+    let ip = ip.parse::<std::net::Ipv6Addr>().ok()?;
+    let scope = scope.parse::<u32>().ok()?;
+    Some(std::net::SocketAddrV6::new(ip, port, 0, scope).into())
+}
+
 /// Looks `host` up on a thread of its own and waits for the answer until the lookup time runs
 /// out, the destination is stopped or given a new setup, or the stream ends. The thread ends when
 /// the resolver returns, whether or not the try still waits; an answer nobody waits for is
@@ -1567,8 +1579,8 @@ fn connect_config(d: &Dest, setup: &Setup) -> Result<Config, craft_rtmp::Error> 
 /// it.
 fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Missed> {
     use std::sync::mpsc::{TryRecvError, sync_channel};
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    if let Some(addr) = ip_literal(host, port) {
+        return Ok(vec![addr]);
     }
     // Only this destination's thread adds lookups, so the count cannot pass the limit between the
     // check and the add. Lookups of other names, such as a server given before a stop and start,

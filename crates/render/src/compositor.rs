@@ -112,6 +112,10 @@ pub struct Capture {
 pub struct CaptureRequest {
     pub view: View,
     pub reply: SyncSender<Result<Capture, RenderError>>,
+    /// Nothing is sent on it. The frame that takes the request from [`RenderShared::captures`]
+    /// drops it, so a caller that stopped waiting for the picture, and dropped the receiver of
+    /// `reply`, can still wait for the request to free its place in the queue.
+    pub done: Option<SyncSender<()>>,
 }
 
 const READ_PENDING: u8 = 0;

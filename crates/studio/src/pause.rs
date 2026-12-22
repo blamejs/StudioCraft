@@ -364,10 +364,11 @@ impl Layers {
     }
 
     /// Whether each layer has published its first content or has failed. The media counts once it
-    /// has a size, as [`Layers::scene`] places it: a video publishes nothing before its first frame.
+    /// has a size, as [`Layers::scene`] places it, since a video publishes nothing before its first
+    /// frame, or once its video has ended, as for a file without video.
     pub fn settled(&self) -> bool {
         let shown = |h: &SourceHandle| h.io.video.published() || h.error().is_some();
-        let media = self.media.as_ref().is_none_or(|m| m.io.video.size().is_some() || m.error().is_some());
+        let media = self.media.as_ref().is_none_or(|m| m.io.video.size().is_some() || m.io.video.ended() || m.error().is_some());
         shown(&self.background) && media && self.text.as_ref().is_none_or(shown)
     }
 
@@ -653,9 +654,10 @@ mod tests {
     }
 
     /// A video source that publishes nothing at first, as a video does before its first frame, and
-    /// a frame once the test sends a word. It tells the test after each publish.
+    /// once the test sends a word, a frame for `true` or the end of its video for `false`, as a
+    /// file without video does. It tells the test after each step.
     struct SlowVideo {
-        gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        gate: std::sync::Mutex<std::sync::mpsc::Receiver<bool>>,
         told: std::sync::Mutex<std::sync::mpsc::Sender<&'static str>>,
     }
 
@@ -701,7 +703,11 @@ mod tests {
             use studiocraft_plugin::VideoContent;
             io.video.publish(VideoContent::Empty);
             let _ = self.0.told.lock().unwrap().send("empty");
-            let _ = self.0.gate.lock().unwrap().recv();
+            if self.0.gate.lock().unwrap().recv() == Ok(false) {
+                io.video.end();
+                let _ = self.0.told.lock().unwrap().send("ended");
+                return Ok(());
+            }
             io.video.publish(VideoContent::Solid { rgba: [255; 4], width: 2, height: 2 });
             let _ = self.0.told.lock().unwrap().send("frame");
             Ok(())
@@ -715,6 +721,28 @@ mod tests {
     /// it has a size, so the screen is not settled until the video has a frame.
     #[test]
     fn the_pause_screen_waits_for_the_first_frame_of_its_video() {
+        let (layers, go, heard) = slow_video_layers();
+        assert!(!layers.settled(), "the video has no frame yet");
+        go.send(true).unwrap();
+        assert_eq!(heard.recv().unwrap(), "frame");
+        assert!(layers.settled(), "the video's frame is drawn");
+    }
+
+    /// A file that holds sound only ends its video without a frame, and the screen is settled
+    /// then, without the media.
+    #[test]
+    fn the_pause_screen_is_settled_when_its_media_has_no_video() {
+        let (layers, go, heard) = slow_video_layers();
+        assert!(!layers.settled(), "the video has not ended yet");
+        go.send(false).unwrap();
+        assert_eq!(heard.recv().unwrap(), "ended");
+        assert!(layers.settled(), "no frame comes from a file without video");
+        assert_eq!(layers.sizes().0, None, "nothing of the media is placed");
+    }
+
+    /// The pause screen with a [`SlowVideo`] as its media, once the background shows and the video
+    /// has published nothing; the sender takes the video's next step and the receiver hears it.
+    fn slow_video_layers() -> (Layers, std::sync::mpsc::Sender<bool>, std::sync::mpsc::Receiver<&'static str>) {
         use std::sync::mpsc;
         let all = builtin_registry(&Arc::new(RwLock::new(String::new())), &Arc::new(CaptionBoard::new())).unwrap();
         let mut reg = Registry::new();
@@ -732,9 +760,6 @@ mod tests {
         assert!(layers.notify_background_shown(tx), "the background runs");
         shown.recv().unwrap();
         assert_eq!(heard.recv().unwrap(), "empty");
-        assert!(!layers.settled(), "the video has no frame yet");
-        go.send(()).unwrap();
-        assert_eq!(heard.recv().unwrap(), "frame");
-        assert!(layers.settled(), "the video's frame is drawn");
+        (layers, go, heard)
     }
 }
