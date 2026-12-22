@@ -213,6 +213,12 @@ impl Split {
         (t != NO_FRAME).then_some(Tick(t))
     }
 
+    /// Whether the thread runs.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
     /// Hand on what the queues hold and end the thread.
     pub(crate) fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);

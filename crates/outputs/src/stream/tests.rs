@@ -976,20 +976,12 @@ fn a_start_that_finds_its_thread_ending_takes_the_new_setup() {
     let applied = std::thread::scope(|s| {
         let start = s.spawn(|| out.start_destination_as(&setup("b", &c, "kc")));
         // The start waits for the slot before it decides whether the thread sends. A start that
-        // decides without the slot ends while `b` still shows as running. GUARD only ends a test
-        // that would otherwise hang. The slot is let go before a failure, so the start can end.
-        let waited = Instant::now();
+        // decides without the slot ends while `b` still shows as running. The slot is let go
+        // before a failure, so the start can end.
         while b.waits.load(Ordering::SeqCst) == 0 {
-            let fault = if start.is_finished() {
-                Some("the start decided while the thread held its slot")
-            } else if waited.elapsed() >= GUARD {
-                Some("the start never waited for the thread's slot")
-            } else {
-                None
-            };
-            if let Some(fault) = fault {
+            if start.is_finished() {
                 drop(slot);
-                panic!("{fault}");
+                panic!("the start decided while the thread held its slot");
             }
             std::thread::yield_now();
         }
@@ -1570,6 +1562,31 @@ fn a_new_setup_during_a_hung_lookup_is_used_at_once() {
     drop(feed);
     out.stop().unwrap();
     until_closed(&seen_c);
+}
+
+#[test]
+fn addresses_a_late_lookup_finds_are_not_those_of_the_server_given_since() {
+    let old = addr(&closed_url());
+    let (resolve, _asked) = scripted(vec![Answer::Now(Ok(vec![old])), Answer::Now(Ok(vec![old]))]);
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let seams = Seams { clock: TestClock::new(), resolve, route: switch(Route::None).0 };
+    // The stream's own destination has an IP address, so only the test's looks a name up.
+    let mut out = Streaming::start_with(&job, vec![target("x", &closed_url(), "k")], network_timing(), seams).unwrap();
+    let d = Arc::new(Dest::new(named("a"), Arc::new(Counts::default()), None, Arc::clone(&out.hub.main)));
+    let refused = Failure::new(Cause::Refused, "refused");
+    // Nothing listens at the address found, so each try ends after its lookup answered.
+    let first = d.setup();
+    assert!(matches!(connect(&out.hub, &d, &first), Err(Missed::Rtmp(craft_rtmp::Error::Connect(_)))));
+    // A new key keeps the server's addresses, which have no route.
+    assert!(set_up(&d, Given { key: Some("k2"), ..Given::default() }));
+    assert_eq!(d.setup().known.load().addrs, [old]);
+    assert_eq!(gate(&out.hub, &d, &refused), Gate::NoDefault);
+    // The old server's lookup answers after another server was given, which has no address yet:
+    // its next try is not held up for the old server's route.
+    assert!(set_up(&d, Given { server: Some(("rtmp://other.example.test/live", None)), ..Given::default() }));
+    assert!(matches!(connect(&out.hub, &d, &first), Err(Missed::Rtmp(craft_rtmp::Error::Connect(_)))));
+    assert_eq!(gate(&out.hub, &d, &refused), Gate::Open);
+    let _ = out.stop();
 }
 
 #[test]
@@ -2667,14 +2684,13 @@ fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() 
     }
     drop(release);
     // The copy goes on only from the next keyframe after the packets it lost, so the feed runs
-    // until the copy has written a video frame. GUARD only ends a test that would otherwise hang.
-    let resumed = Instant::now();
+    // until the copy has written a video frame, or its thread has ended without one.
     loop {
         let s = out.stream_copy().unwrap();
         if s.last_video_ns.is_some() {
             break;
         }
-        assert!(resumed.elapsed() < GUARD, "the copy wrote no video frame after its disk came back: {s:?}");
+        assert!(out.copy.as_ref().is_some_and(StreamCopy::subscribed), "the copy ended before it wrote a video frame: {s:?}");
         std::thread::yield_now();
     }
     drop(feed);
@@ -3067,11 +3083,8 @@ fn a_copy_whose_file_failed_leaves_its_place_to_a_destination() {
     let targets: Vec<Target> = (1..MAX_SUBSCRIBERS).map(|i| target(&format!("d{i}"), "rtmp://127.0.0.1:1/live", "k")).collect();
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&job, targets, slow, "/videos/Stream.mkv".into(), open).unwrap();
-    // The copy's thread ends after its file fails to open, and its receiver goes with it. GUARD
-    // only ends a test that would otherwise hang.
-    let waited = Instant::now();
+    // The copy's thread ends after its file fails to open, and its receiver goes with it.
     while out.copy.as_ref().is_some_and(StreamCopy::subscribed) {
-        assert!(waited.elapsed() < GUARD, "the copy still holds its subscription after its file failed: {:?}", out.stream_copy());
         std::thread::yield_now();
     }
     assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.contains("not opened")));
@@ -3499,12 +3512,21 @@ fn an_encoder_that_ended_is_dropped_without_another_start() {
     assert!(lock(&out.own).is_empty(), "the encoder that ended is dropped");
     // The feed no longer waits for it either.
     feed.pace(&out);
-    // So the split no longer hands it input: it holds the queue only while it hands on an item.
-    let dropped = Instant::now();
-    while queue.upgrade().is_some() {
-        assert!(dropped.elapsed() < GUARD, "the split still hands the encoder input");
+    // The encoder is dropped on a thread of its own, which lets go of its queues.
+    let ending: Vec<JoinHandle<()>> = lock(&out.ending).iter_mut().filter_map(|(t, _)| t.take()).collect();
+    assert_eq!(ending.len(), 1);
+    for t in ending {
+        t.join().unwrap();
+    }
+    // So the split no longer hands it input: it holds the queue only while it hands on a frame,
+    // and it has let go of it once it takes the next one.
+    let split = out.split.as_ref().unwrap();
+    let handed = split.newest();
+    while split.newest() == handed {
+        assert!(split.running(), "the split ended while the stream runs");
         std::thread::yield_now();
     }
+    assert!(queue.upgrade().is_none(), "the split still hands the encoder input");
     // Its destination keeps the failure.
     assert_eq!(until(&out, "b", |_| true).status, DestinationStatus::Failed(f));
     media(&seen_a, 10);
@@ -3523,11 +3545,8 @@ fn a_destination_whose_own_encoder_stops_while_it_connects_fails_for_the_encoder
     // The server has the publish command and has not answered it yet.
     assert_eq!(next(&seen_b), Seen::Publish("kb".into()));
     stop_own_encoder(&out);
-    let stopped = Instant::now();
-    while !feed_of(&out, "b").control.is_ended() {
-        assert!(stopped.elapsed() < GUARD, "the encoder did not end");
-        std::thread::yield_now();
-    }
+    // The stop waited for the encoder's threads, and its fan-out ended with them.
+    assert!(feed_of(&out, "b").control.is_ended(), "the encoder did not end");
     // The refusal that follows is not why it cannot send.
     hold.open();
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };

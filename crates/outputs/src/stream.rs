@@ -446,6 +446,19 @@ struct Setup {
     key: String,
     /// The streaming service it is set up for, for its automatic connection checks.
     service: Option<&'static Service>,
+    /// What the last lookup of `server` that answered gave, read without a lock and replaced
+    /// whole. The setups of one server share it, and another server starts with an empty one, so
+    /// a lookup that answers late never gives its addresses to the server that came after.
+    known: Arc<ArcSwap<Known>>,
+}
+
+/// The addresses of a server.
+#[derive(Default)]
+struct Known {
+    /// Empty before a lookup answered.
+    addrs: Vec<std::net::SocketAddr>,
+    /// The server is given as an IP address, so a lookup cannot give it another address.
+    fixed: bool,
 }
 
 /// When a destination's next try starts while it waits to try again.
@@ -506,10 +519,6 @@ struct Dest {
     /// A hash of the name of each lookup counted in `lookups`, one slot per lookup; 0 marks a free
     /// slot. A destination never has more lookups running than the process allows.
     looking_up: [AtomicU64; MAX_ALL_LOOKUPS as usize],
-    /// The server's addresses from the last lookup that answered; empty before one.
-    addrs: Mutex<Vec<std::net::SocketAddr>>,
-    /// The server is given as an IP address, so a lookup cannot give it another address.
-    fixed: AtomicBool,
     /// Set by the route thread when a route to the server returned while the destination waited.
     net_up: AtomicBool,
     /// The last connection was lost, and no connection has gone live since.
@@ -556,7 +565,7 @@ enum Pause {
 impl Dest {
     fn new(target: Target, counts: Arc<Counts>, service: Option<&'static Service>, feed: Arc<EncoderFeed>) -> Dest {
         Dest {
-            setup: ArcSwap::from_pointee(Setup { server: target.server.clone(), key: target.key.clone(), service }),
+            setup: ArcSwap::from_pointee(Setup { server: target.server.clone(), key: target.key.clone(), service, known: Arc::default() }),
             feed: ArcSwap::new(feed),
             own: Mutex::new(target.encoder.clone()),
             target,
@@ -571,8 +580,6 @@ impl Dest {
             renew: AtomicBool::new(false),
             lookups: AtomicU32::new(0),
             looking_up: std::array::from_fn(|_| AtomicU64::new(0)),
-            addrs: Mutex::new(Vec::new()),
-            fixed: AtomicBool::new(false),
             net_up: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             recovered: AtomicU32::new(0),
@@ -1161,7 +1168,6 @@ fn set_up(d: &Dest, given: Given<'_>) -> bool {
     let Given { key, server, feed } = given;
     let mut now = Setup::clone(&d.setup.load());
     let mut changed = false;
-    let mut moved = false;
     // Another encoder sends other sequence headers, so the connection starts again.
     if let Some(feed) = feed
         && !Arc::ptr_eq(&d.feed.load(), feed)
@@ -1176,20 +1182,14 @@ fn set_up(d: &Dest, given: Given<'_>) -> bool {
     if let Some((server, service)) = server {
         if now.server != server {
             now.server = server.to_string();
-            moved = true;
+            // The addresses of the server it sent to before are not this one's.
+            now.known = Arc::default();
+            changed = true;
         }
         now.service = service;
     }
     d.setup.store(Arc::new(now));
-    if moved {
-        // The addresses of the server it sent to before are not this one's. They are cleared
-        // after the new server is published, so a lookup of the old server that `connect` keeps
-        // either sees the new server and drops its addresses, or is cleared here.
-        let mut addrs = lock(&d.addrs);
-        addrs.clear();
-        d.fixed.store(false, Ordering::SeqCst);
-    }
-    changed | moved
+    changed
 }
 
 /// Errors that a try again cannot fix: the address, the key or a setting is not valid, the
@@ -1369,11 +1369,12 @@ fn network_cause(cause: Cause) -> bool {
 /// known addresses, and, when they have none or none is known after a failure of a
 /// [`network_cause`], to any address.
 fn gate(hub: &Hub, d: &Dest, last: &Failure) -> Gate {
-    let addrs = lock(&d.addrs).clone();
-    if !addrs.is_empty() && (hub.seams.route)(&addrs) != Route::None {
+    let known = d.setup.load().known.load_full();
+    let addrs = &known.addrs;
+    if !addrs.is_empty() && (hub.seams.route)(addrs) != Route::None {
         return Gate::Open;
     }
-    if !addrs.is_empty() && d.fixed.load(Ordering::SeqCst) {
+    if !addrs.is_empty() && known.fixed {
         return Gate::Closed;
     }
     // A lookup may give a named server an address that has a route, and a network may reach the
@@ -1493,10 +1494,10 @@ fn route_thread(hub: &Hub) {
             state.0.clone()
         };
         for d in waiting {
-            let addrs = lock(&d.addrs).clone();
+            let known = d.setup.load().known.load_full();
             // A named server is tried again once the system has any route, as `gate` decides.
-            let named = !d.fixed.load(Ordering::SeqCst) && !addrs.is_empty();
-            if (hub.seams.route)(&addrs) != Route::None || (named && (hub.seams.route)(&[]) != Route::None) {
+            let named = !known.fixed && !known.addrs.is_empty();
+            if (hub.seams.route)(&known.addrs) != Route::None || (named && (hub.seams.route)(&[]) != Route::None) {
                 d.net_up.store(true, Ordering::SeqCst);
                 d.wake();
             }
@@ -1537,17 +1538,9 @@ fn connect(hub: &Hub, d: &Arc<Dest>, setup: &Setup) -> Result<Publisher, Missed>
     c.setup_timeout = hub.timing.setup;
     c.stall_timeout = hub.timing.stall;
     let addrs = lookup(hub, d, c.endpoint.host(), c.endpoint.port())?;
-    {
-        // Kept only while the server is the one looked up: a server given during the lookup has
-        // its addresses cleared by `set_up`, and they stay clear until its own lookup. The server
-        // is read with the addresses locked, and `set_up` publishes a new one before it clears
-        // them with them locked, so a clearing is never undone here.
-        let mut kept = lock(&d.addrs);
-        if d.setup.load().server == setup.server {
-            kept.clone_from(&addrs);
-            d.fixed.store(ip_literal(c.endpoint.host(), c.endpoint.port()).is_some(), Ordering::SeqCst);
-        }
-    }
+    // Kept with the server that was looked up: one given during the lookup has its own.
+    let fixed = ip_literal(c.endpoint.host(), c.endpoint.port()).is_some();
+    setup.known.store(Arc::new(Known { addrs: addrs.clone(), fixed }));
     // A stop, or a new setup, that came as the lookup answered does not wait for a TCP connect.
     if d.stopping() || hub.control.is_ended() || d.renew.load(Ordering::SeqCst) {
         return Err(Missed::Stopped);
