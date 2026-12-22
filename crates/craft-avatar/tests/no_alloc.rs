@@ -1,13 +1,14 @@
-//! The pose step and the spring step neither allocate nor free memory once they run. This file
-//! holds one test, so no other test in the same process allocates while it counts.
+//! The pose step and the spring step neither allocate nor free memory once they run. The counter
+//! counts only this test's thread, so the test harness's own allocations on its main thread are
+//! not counted.
 
 use std::alloc::System;
 
+use alloc_count::{AllocCounter, AllocSnapshot};
 use craft_avatar::*;
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 fn model() -> Model {
     let mut m = Model::default();
@@ -58,10 +59,10 @@ fn the_steps_do_not_allocate() {
         m.world_into(&local, &mut world);
     };
     // Counted from the first step: ten seconds, with the face lost and found every 1.5 seconds.
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     for i in 0..600 {
         step(i);
     }
-    let stats = region.change();
-    assert_eq!((stats.allocations, stats.reallocations, stats.deallocations), (0, 0, 0), "{stats:?}");
+    let stats = snapshot.elapsed();
+    assert_eq!((stats.alloc_calls, stats.realloc_calls, stats.dealloc_calls), (0, 0, 0), "{stats:?}");
 }

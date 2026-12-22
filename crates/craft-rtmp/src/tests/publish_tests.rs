@@ -892,3 +892,35 @@ fn reach_completes_the_tls_handshake_without_rtmp_bytes() {
     assert!(matches!(failure.kind, TlsKind::UntrustedCertificate | TlsKind::CertificateNotAccepted), "{failure:?}");
     assert!(server.join().unwrap());
 }
+
+#[cfg(feature = "rtmps")]
+#[test]
+fn reach_ignores_bytes_that_are_not_tls_after_its_close_notify() {
+    // After the client's close_notify, the server sends a record with an unknown content type
+    // followed by zeros, and closes. The check already succeeded, so the client reads and drops the
+    // bytes without decoding them, up to the server's close. A client that passed them to TLS would
+    // fail on the record, and one that stopped reading early would not reach the close.
+    const JUNK: usize = 64 * 1024;
+    let (url, root, server) = spawn_tls(|mut c| {
+        let notify = c.s.read(&mut [0u8; 1]).map_err(|e| e.kind());
+        let mut junk = vec![0u8; JUNK];
+        junk[..6].copy_from_slice(&[0x99, 0x03, 0x03, 0x00, 0x01, 0x00]);
+        let sent = c.s.sock.write_all(&junk).and_then(|()| c.s.sock.shutdown(std::net::Shutdown::Write)).map_err(|e| e.kind());
+        (notify, sent)
+    });
+    let mut r = crate::Reach::new("127.0.0.1", true);
+    r.tls_roots = TlsRoots::Only(vec![root]);
+    // The socket clock stands 60 s in the past, so the wait for the server's close does not run out
+    // while the server thread is slow to send.
+    let now = Instant::now();
+    let past = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+    set_test_clock(Some(Box::new(move || past)));
+    let result = crate::reach(&r, addr_of(&url));
+    set_test_clock(None);
+    let ended = crate::publisher::LAST_TLS_END.take();
+    assert_eq!(server.join().unwrap(), (Ok(0), Ok(())));
+    result.unwrap();
+    // The session tickets, when the TLS handshake left them unread, are dropped too.
+    let dropped = ended.expect("the check ended its TLS session").unwrap();
+    assert!(dropped >= JUNK as u64, "the client dropped {dropped} bytes before the server's close");
+}

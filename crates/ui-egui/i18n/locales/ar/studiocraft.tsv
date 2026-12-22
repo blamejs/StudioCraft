@@ -466,7 +466,63 @@
 @msg	The stream could not be finished	تعذّر إنهاء البث
 @msg	The stream could not be finished: {error}	تعذّر إنهاء البث: {error}
 @msg	The stream ended	انتهى البث
+	Check Connection	التحقق من الاتصال
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	يسأل هذا الحاسوب هل لديه مسار إلى الخادم، ويبحث عن اسم الخادم، ويتصل بالخادم على منفذه وعلى المنفذ 443، باتصال آمن حيث يستخدمه العنوان. وفي الخدمة التي تنشرها، يقرأ التحقق أيضًا قائمة خوادم الاستقبال في الخدمة وملخص حالتها، ويتصل باثنين من خوادم الاستقبال الأخرى لديها. ولا يرسل أي مفتاح بث ولا أي جزء من العنوان بعد اسم الخادم. ويرى كل خادم يتصل به عنوانَ هذا الحاسوب، ويرسل الاتصال الآمن اسم الخادم دون تشفير.
+	Set a server for this destination first	عيّن خادمًا لهذه الوجهة أولًا
+	Checking the connection…	جارٍ التحقق من الاتصال…
+	Checked by itself after the destination failed	جرى التحقق تلقائيًا بعد فشل الوجهة
+	What the check found	ما وجده التحقق
+	Route to any address	مسار إلى أي عنوان
+	Route to	مسار إلى
+	Proxy variable	متغير الوكيل
+	Name lookup of	البحث عن اسم
+	Connection to	الاتصال مع
+	Secure connection to	الاتصال الآمن مع
+	Secure connection on port 443 to	الاتصال الآمن على المنفذ 443 مع
+	The service's list of ingest servers	قائمة خوادم الاستقبال في الخدمة
+	Secure connection to the service's ingest server	الاتصال الآمن مع خادم الاستقبال في الخدمة
+	The service's status summary	ملخص حالة الخدمة
+	works	يعمل
+	set	معيَّن
+	reports a problem	يُبلغ عن مشكلة
+	this computer could not say	لم يتمكن هذا الحاسوب من التحديد
+	not finished in time	لم يكتمل في الوقت المحدد
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	التحقق من الاتصال
+	Also check the service's server list and status page after a failure	التحقق أيضًا من قائمة خوادم الخدمة وصفحة حالتها بعد الفشل
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	عندما تفشل وجهة في ثلاث محاولات متتالية أو تتوقف عن المحاولة، يتحقق StudioCraft مرة واحدة من اسم خادمها ومساره ومنفذه. وعند تشغيل هذا الخيار، يقرأ ذلك التحقق أيضًا قائمة خوادم الاستقبال في الخدمة وملخص حالتها، ويتصل باثنين من خوادم الاستقبال الأخرى لديها، فترى تلك الخوادم عنوان هذا الحاسوب. ويتصل «التحقق من الاتصال» في نافذة Streaming بها دائمًا.
+	Check Stream Destination Connection	التحقق من اتصال وجهة البث
+	Change Connection Checks After a Failure	تغيير عمليات التحقق من الاتصال بعد الفشل
+@msg	This computer has no network route	ليس لدى هذا الحاسوب مسار شبكة
+@msg	The server name {host} does not exist; check the server address	اسم الخادم {host} غير موجود؛ تحقق من عنوان الخادم
+@msg	The DNS server did not answer for {host}	لم يستجب خادم DNS بشأن {host}
+@msg	The server name {host} could not be looked up: {detail}	تعذّر البحث عن اسم الخادم {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	رفض الخادم البث؛ تحقق من مفتاح البث وعنوان الخادم
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	لم يُقبل الاتصال الآمن مع {host} ({reason}). ربما يكون عنوان الخادم خاطئًا، أو شهادة الخادم معيبة، أو ساعة هذا الحاسوب غير صحيحة، أو يعترض شيء على هذه الشبكة الاتصالات الآمنة
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	يُبلغ {service} عن مشكلة في {component}: {status}. ربما يتأثر هذا الخادم أيضًا
+@msg	{host} cannot be reached from this network, but {other} can	لا يمكن الوصول إلى {host} من هذه الشبكة، لكن يمكن الوصول إلى {other}
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	يستجيب {host} على المنفذ 443 لكن ليس على المنفذ {port}. ربما تحظر هذه الشبكة أو الخادم المنفذ {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	رفض {host} الاتصال على المنفذ {port}؛ لا شيء على ذلك الخادم يقبل الاتصالات على ذلك المنفذ
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	لا يستجيب أي من خوادم {service} التي جُرّبت من هذه الشبكة. ربما تكون الخدمة متوقفة، أو يحظرها شيء بين هذه الشبكة والخدمة
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	لا يستجيب {host} على المنفذ {port}. ربما يكون الخادم متوقفًا، أو تحظره هذه الشبكة
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ينجح الاتصال الآمن مع {host} على المنفذ {port}؛ وقع الفشل بعد ذلك، أثناء إعداد البث أو إرساله: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ينجح الاتصال مع {host} على المنفذ {port}؛ وقع الفشل بعد ذلك، أثناء إعداد البث أو إرساله: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	ينجح الاتصال الآمن مع {host} على المنفذ {port}
+@msg	A connection to {host} on port {port} succeeds	ينجح الاتصال مع {host} على المنفذ {port}
+@msg	The cause could not be determined	تعذّر تحديد السبب
+@msg	the stream destination `{id}` has no server to check	ليس لوجهة البث `{id}` خادم للتحقق منه
 @msg	The stream stopped: {error}	توقف البث: {error}
+	Stream server handshake with	المصافحة مع خادم البث
+	answers, but not as a stream server	يستجيب، لكن ليس كخادم بث
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	يقبل {host} اتصالًا آمنًا على المنفذ {port}، لكنه لا يستجيب كخادم بث: {detail}. ربما يكون عنوان الخادم أو المنفذ خاطئًا، أو لا يعمل خادم البث الذي خلفه، أو يستجيب شيء على هذه الشبكة بدلًا منه
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	يقبل {host} اتصالًا على المنفذ {port}، لكنه لا يستجيب كخادم بث: {detail}. ربما يكون عنوان الخادم أو المنفذ خاطئًا، أو لا يعمل خادم البث الذي خلفه، أو يستجيب شيء على هذه الشبكة بدلًا منه
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	أول بايت من الخادم هو {byte}، بينما يرسل خادم RTMP في هذا الموضع إصداره، 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	أغلق الخادم الاتصال بعد {received} من {expected} بايت من مصافحته
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	أرسل الخادم {received} من {expected} بايت من مصافحته خلال {seconds} ثانية
+@msg	the handshake failed: {error}	فشلت المصافحة: {error}
 @msg	ffmpeg at {path} was not found	لم يُعثر على ffmpeg في {path}
 menu	Transform	التحويل
 	Record as its own track	التسجيل كمسار مستقل
@@ -549,6 +605,7 @@ menu	Transform	التحويل
 @msg	there is already a scene collection named `{name}`	توجد مجموعة مشاهد باسم `{name}` بالفعل
 @msg	the last scene collection can't be removed	لا يمكن إزالة آخر مجموعة مشاهد
 @msg	the last profile can't be removed	لا يمكن إزالة آخر ملف تعريف
+@msg	Resume before switching the profile	استأنف الإخراج النهائي قبل تبديل ملف التعريف
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	التحقق من التحديثات متوقف في هذه الجلسة (--no-prefs، أو تشغيل بنص برمجي، أو اختبار)
 @msg	there are already {count} dock layouts; remove one first	يوجد بالفعل {count} من تخطيطات اللوحات؛ أزل واحدًا أولًا
 @msg	a name needs 1 to 100 characters	يجب أن يتكوّن الاسم من 1 إلى 100 حرف
@@ -564,5 +621,67 @@ menu	Transform	التحويل
 	Custom	مخصص
 	Fill Screen	ملء الشاشة
 @msg	The scenes could not be laid out for the new canvas: {error}	تعذّر ترتيب المشاهد للوحة الجديدة: {error}
+	Pause Program	إيقاف الإخراج النهائي مؤقتًا
+	Resume Program	استئناف الإخراج النهائي
+	Pause or Resume Program	إيقاف الإخراج النهائي مؤقتًا أو استئنافه
+	Add Time to the Pause	إضافة وقت إلى الإيقاف المؤقت
+	Pause Status	حالة الإيقاف المؤقت
+	Add a Minute to the Pause	إضافة دقيقة إلى الإيقاف المؤقت
+	Pause screen	شاشة الإيقاف المؤقت
+	Picture or video	صورة أو فيديو
+	Pictures and videos	الصور ومقاطع الفيديو
+	Picture size	حجم الصورة
+	Fit inside the canvas	ملاءمة داخل اللوحة
+	Fill the canvas	ملء اللوحة
+	Stretch to the canvas	تمديد إلى حجم اللوحة
+	Countdown	العد التنازلي
+	0 shows no countdown	القيمة 0 لا تعرض عدًا تنازليًا
+	Countdown text	نص العد التنازلي
+	{time} shows the time left	يُعرض الوقت المتبقي مكان {time}
+	At zero	عند الصفر
+	Keep the pause screen	إبقاء شاشة الإيقاف المؤقت
+	Resume the program	استئناف الإخراج النهائي
+	Text at zero	النص عند الصفر
+	Text position	موضع النص
+	Top left	أعلى اليسار
+	Top center	أعلى الوسط
+	Top right	أعلى اليمين
+	Middle left	وسط اليسار
+	Middle right	وسط اليمين
+	Bottom left	أسفل اليسار
+	Bottom center	أسفل الوسط
+	Bottom right	أسفل اليمين
+	Text size	حجم النص
+	% of the canvas height	% من ارتفاع اللوحة
+	Text color	لون النص
+	Mute the program audio while paused	كتم صوت الإخراج النهائي أثناء الإيقاف المؤقت
+	PAUSED	متوقف مؤقتًا
+	Paused for {time}	متوقف مؤقتًا منذ {time}
+	Pause	إيقاف مؤقت
+	Resume	استئناف
+	Resume, {time} left	استئناف، يتبقى {time}
+	Resume, paused for {time}	استئناف، متوقف مؤقتًا منذ {time}
+	Pause options	خيارات الإيقاف المؤقت
+	Pause for 1 Minute	إيقاف مؤقت لمدة دقيقة واحدة
+	Pause for 2 Minutes	إيقاف مؤقت لمدة دقيقتين
+	Pause for 5 Minutes	إيقاف مؤقت لمدة 5 دقائق
+	Pause for 10 Minutes	إيقاف مؤقت لمدة 10 دقائق
+	Pause for 15 Minutes	إيقاف مؤقت لمدة 15 دقيقة
+	Pause Without a Countdown	إيقاف مؤقت بدون عد تنازلي
+	Pause Screen Settings…	إعدادات شاشة الإيقاف المؤقت…
+	+1 min	+1 دقيقة
+	Paused. Viewers see the pause screen.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت.
+	Paused. Viewers see the pause screen. Back in {time}.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت. العودة بعد {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	متوقف مؤقتًا. يرى المشاهدون شاشة الإيقاف المؤقت. انتهى العد التنازلي.
+	Paused for {time}. Viewers see the pause screen.	متوقف مؤقتًا منذ {time}. يرى المشاهدون شاشة الإيقاف المؤقت.
+	The program resumed	استُؤنف الإخراج النهائي
+@msg	The program is paused	الإخراج النهائي متوقف مؤقتًا
+@msg	The program resumed	استُؤنف الإخراج النهائي
+@msg	The countdown ended	انتهى العد التنازلي
+@msg	The pause screen's media could not be shown: {error}	تعذّر عرض وسائط شاشة الإيقاف المؤقت: {error}
+@msg	The pause screen's countdown could not be shown: {error}	تعذّر عرض العد التنازلي لشاشة الإيقاف المؤقت: {error}
+@msg	the countdown text needs {time} where the remaining time goes	يحتاج نص العد التنازلي إلى {time} في موضع الوقت المتبقي
+@msg	the countdown text holds {time} more than once	يحتوي نص العد التنازلي على {time} أكثر من مرة
+@msg	the countdown text is longer than 200 characters	نص العد التنازلي أطول من 200 حرف
 	Filter delay	تأخير المرشحات
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	تؤخر مرشحات الصوت في هذا المصدر صوته بمقدار {frames} عينة عند 48 كيلوهرتز

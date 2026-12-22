@@ -478,7 +478,63 @@
 @msg	The stream could not be finished	Vysílání nelze ukončit
 @msg	The stream could not be finished: {error}	Vysílání nelze ukončit: {error}
 @msg	The stream ended	Vysílání skončilo
+	Check Connection	Zkontrolovat připojení
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Zeptá se tohoto počítače, zda má trasu k serveru, vyhledá název serveru a připojí se k serveru na jeho portu a na portu 443, přes zabezpečené spojení tam, kde ho adresa používá. U služby, která je zveřejňuje, kontrola také načte seznam přijímacích serverů a souhrn stavu služby a připojí se ke dvěma dalším jejím přijímacím serverům. Neposílá žádný klíč vysílání ani nic z adresy za názvem serveru. Každý kontaktovaný server vidí adresu tohoto počítače a zabezpečené spojení posílá název serveru nešifrovaně.
+	Set a server for this destination first	Nejprve nastavte server pro tento cíl
+	Checking the connection…	Kontrola připojení…
+	Checked by itself after the destination failed	Zkontrolováno automaticky po selhání cíle
+	What the check found	Co kontrola zjistila
+	Route to any address	Trasa k libovolné adrese
+	Route to	Trasa k
+	Proxy variable	Proměnná proxy
+	Name lookup of	Vyhledání názvu
+	Connection to	Spojení s
+	Secure connection to	Zabezpečené spojení s
+	Secure connection on port 443 to	Zabezpečené spojení na portu 443 s
+	The service's list of ingest servers	Seznam přijímacích serverů služby
+	Secure connection to the service's ingest server	Zabezpečené spojení s přijímacím serverem služby
+	The service's status summary	Souhrn stavu služby
+	works	funguje
+	set	nastavena
+	reports a problem	hlásí problém
+	this computer could not say	tento počítač to nedokázal určit
+	not finished in time	nedokončeno včas
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Kontrola připojení
+	Also check the service's server list and status page after a failure	Po selhání zkontrolovat také seznam serverů a stavovou stránku služby
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Když cíl třikrát za sebou selže nebo to vzdá, StudioCraft jednou zkontroluje název, trasu a port jeho serveru. Když je tato volba zapnutá, kontrola také načte seznam přijímacích serverů a souhrn stavu služby a připojí se ke dvěma dalším jejím přijímacím serverům, takže tito hostitelé uvidí adresu tohoto počítače. „Zkontrolovat připojení“ v okně Streaming je kontaktuje vždy.
+	Check Stream Destination Connection	Zkontrolovat připojení cíle vysílání
+	Change Connection Checks After a Failure	Změnit kontroly připojení po selhání
+@msg	This computer has no network route	Tento počítač nemá žádnou síťovou trasu
+@msg	The server name {host} does not exist; check the server address	Název serveru {host} neexistuje; zkontrolujte adresu serveru
+@msg	The DNS server did not answer for {host}	Server DNS neodpověděl pro {host}
+@msg	The server name {host} could not be looked up: {detail}	Název serveru {host} se nepodařilo vyhledat: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Server vysílání odmítl; zkontrolujte klíč vysílání a adresu serveru
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Zabezpečené spojení s {host} nebylo přijato ({reason}). Adresa serveru může být chybná, certifikát serveru může být vadný, hodiny tohoto počítače mohou jít špatně, nebo může něco v této síti zachytávat zabezpečená spojení
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} hlásí problém s {component}: {status}. Tento server může být také postižen
+@msg	{host} cannot be reached from this network, but {other} can	{host} není z této sítě dosažitelný, ale {other} ano
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} odpovídá na portu 443, ale ne na portu {port}. Tato síť nebo server mohou port {port} blokovat
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} odmítl spojení na portu {port}; na tom serveru nic nepřijímá spojení na tomto portu
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Žádný z vyzkoušených serverů {service} z této sítě neodpovídá. Služba může být mimo provoz, nebo ji může blokovat něco mezi touto sítí a službou
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} neodpovídá na portu {port}. Server může být mimo provoz, nebo ho může blokovat tato síť
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Zabezpečené spojení s {host} na portu {port} funguje; selhání přišlo až potom, při nastavování nebo odesílání vysílání: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Spojení s {host} na portu {port} funguje; selhání přišlo až potom, při nastavování nebo odesílání vysílání: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Zabezpečené spojení s {host} na portu {port} funguje
+@msg	A connection to {host} on port {port} succeeds	Spojení s {host} na portu {port} funguje
+@msg	The cause could not be determined	Příčinu se nepodařilo určit
+@msg	the stream destination `{id}` has no server to check	cíl vysílání `{id}` nemá žádný server ke kontrole
 @msg	The stream stopped: {error}	Vysílání se zastavilo: {error}
+	Stream server handshake with	Handshake se serverem vysílání
+	answers, but not as a stream server	odpovídá, ale ne jako server vysílání
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} přijímá zabezpečené spojení na portu {port}, ale neodpovídá jako server vysílání: {detail}. Adresa nebo port serveru mohou být chybné, server vysílání za ním nemusí fungovat, nebo může na jeho místě odpovídat něco v této síti
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} přijímá spojení na portu {port}, ale neodpovídá jako server vysílání: {detail}. Adresa nebo port serveru mohou být chybné, server vysílání za ním nemusí fungovat, nebo může na jeho místě odpovídat něco v této síti
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	první bajt serveru je {byte}, kde server RTMP posílá svou verzi, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	server ukončil spojení po {received} z {expected} bajtů svého handshaku
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	server během {seconds} s poslal {received} z {expected} bajtů svého handshaku
+@msg	the handshake failed: {error}	handshake selhal: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg v umístění {path} nebyl nalezen
 menu	Transform	Transformace
 	Record as its own track	Nahrávat jako samostatnou stopu
@@ -561,6 +617,7 @@ menu	Transform	Transformace
 @msg	there is already a scene collection named `{name}`	kolekce scén s názvem `{name}` už existuje
 @msg	the last scene collection can't be removed	poslední kolekci scén nelze odebrat
 @msg	the last profile can't be removed	poslední profil nelze odebrat
+@msg	Resume before switching the profile	Před přepnutím profilu obnovte program
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	kontrola aktualizací je v této relaci vypnutá (--no-prefs, spuštění skriptem nebo test)
 @msg	there are already {count} dock layouts; remove one first	rozvržení panelů je už {count}; nejprve jedno odeberte
 @msg	a name needs 1 to 100 characters	název musí mít 1 až 100 znaků
@@ -577,5 +634,67 @@ menu	Transform	Transformace
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Vyplnit obrazovku
 @msg	The scenes could not be laid out for the new canvas: {error}	Scény nešlo rozmístit pro nové plátno: {error}
+	Pause Program	Pozastavit program
+	Resume Program	Obnovit program
+	Pause or Resume Program	Pozastavit nebo obnovit program
+	Add Time to the Pause	Prodloužit přestávku
+	Pause Status	Stav přestávky
+	Add a Minute to the Pause	Prodloužit přestávku o minutu
+	Pause screen	Obrazovka přestávky
+	Picture or video	Obrázek nebo video
+	Pictures and videos	Obrázky a videa
+	Picture size	Velikost obrázku
+	Fit inside the canvas	Přizpůsobit plátnu
+	Fill the canvas	Vyplnit plátno
+	Stretch to the canvas	Roztáhnout na plátno
+	Countdown	Odpočet
+	0 shows no countdown	0 nezobrazí odpočet
+	Countdown text	Text odpočtu
+	{time} shows the time left	{time} zobrazí zbývající čas
+	At zero	Při nule
+	Keep the pause screen	Ponechat obrazovku přestávky
+	Resume the program	Obnovit program
+	Text at zero	Text při nule
+	Text position	Umístění textu
+	Top left	Vlevo nahoře
+	Top center	Uprostřed nahoře
+	Top right	Vpravo nahoře
+	Middle left	Vlevo uprostřed
+	Middle right	Vpravo uprostřed
+	Bottom left	Vlevo dole
+	Bottom center	Uprostřed dole
+	Bottom right	Vpravo dole
+	Text size	Velikost textu
+	% of the canvas height	% výšky plátna
+	Text color	Barva textu
+	Mute the program audio while paused	Během přestávky ztlumit zvuk programu
+	PAUSED	POZASTAVENO
+	Paused for {time}	Pozastaveno {time}
+	Pause	Pozastavit
+	Resume	Obnovit
+	Resume, {time} left	Obnovit, zbývá {time}
+	Resume, paused for {time}	Obnovit, pozastaveno {time}
+	Pause options	Možnosti přestávky
+	Pause for 1 Minute	Přestávka na 1 minutu
+	Pause for 2 Minutes	Přestávka na 2 minuty
+	Pause for 5 Minutes	Přestávka na 5 minut
+	Pause for 10 Minutes	Přestávka na 10 minut
+	Pause for 15 Minutes	Přestávka na 15 minut
+	Pause Without a Countdown	Přestávka bez odpočtu
+	Pause Screen Settings…	Nastavení obrazovky přestávky…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Pozastaveno. Diváci vidí obrazovku přestávky.
+	Paused. Viewers see the pause screen. Back in {time}.	Pozastaveno. Diváci vidí obrazovku přestávky. Zpět za {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pozastaveno. Diváci vidí obrazovku přestávky. Odpočet skončil.
+	Paused for {time}. Viewers see the pause screen.	Pozastaveno {time}. Diváci vidí obrazovku přestávky.
+	The program resumed	Program byl obnoven
+@msg	The program is paused	Program je pozastaven
+@msg	The program resumed	Program byl obnoven
+@msg	The countdown ended	Odpočet skončil
+@msg	The pause screen's media could not be shown: {error}	Média obrazovky přestávky nelze zobrazit: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Odpočet obrazovky přestávky nelze zobrazit: {error}
+@msg	the countdown text needs {time} where the remaining time goes	text odpočtu potřebuje {time} v místě zbývajícího času
+@msg	the countdown text holds {time} more than once	text odpočtu obsahuje {time} víckrát
+@msg	the countdown text is longer than 200 characters	text odpočtu je delší než 200 znaků
 	Filter delay	Zpoždění filtrů
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Zvukové filtry tohoto zdroje zpožďují jeho zvuk o {frames} vzorků při 48 kHz

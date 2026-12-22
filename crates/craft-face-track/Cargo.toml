@@ -17,7 +17,7 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-stats_alloc = { workspace = true }
+alloc_count = { workspace = true }
 criterion = { workspace = true }
 
 [[bench]]

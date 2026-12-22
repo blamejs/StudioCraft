@@ -459,7 +459,63 @@
 @msg	The stream could not be finished	לא ניתן לסיים את השידור
 @msg	The stream could not be finished: {error}	לא ניתן לסיים את השידור: {error}
 @msg	The stream ended	השידור הסתיים
+	Check Connection	בדיקת חיבור
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	שואלת את המחשב הזה אם יש לו נתיב לשרת, מחפשת את שם השרת ומתחברת לשרת ביציאה שלו וביציאה 443, בחיבור מאובטח כשהכתובת משתמשת בחיבור כזה. בשירות שמפרסם אותם, הבדיקה קוראת גם את רשימת שרתי הקליטה של השירות ואת סיכום המצב שלו, ומתחברת לשניים משרתי הקליטה האחרים שלו. היא לא שולחת מפתח שידור ושום חלק מהכתובת שאחרי שם השרת. כל שרת שהיא פונה אליו רואה את הכתובת של המחשב הזה, וחיבור מאובטח שולח את שם השרת ללא הצפנה.
+	Set a server for this destination first	יש להגדיר תחילה שרת ליעד הזה
+	Checking the connection…	בודק את החיבור…
+	Checked by itself after the destination failed	נבדק אוטומטית לאחר כשל היעד
+	What the check found	מה הבדיקה מצאה
+	Route to any address	נתיב לכתובת כלשהי
+	Route to	נתיב אל
+	Proxy variable	משתנה פרוקסי
+	Name lookup of	חיפוש השם
+	Connection to	חיבור אל
+	Secure connection to	חיבור מאובטח אל
+	Secure connection on port 443 to	חיבור מאובטח ביציאה 443 אל
+	The service's list of ingest servers	רשימת שרתי הקליטה של השירות
+	Secure connection to the service's ingest server	חיבור מאובטח אל שרת הקליטה של השירות
+	The service's status summary	סיכום המצב של השירות
+	works	עובד
+	set	מוגדר
+	reports a problem	מדווח על בעיה
+	this computer could not say	המחשב הזה לא הצליח לקבוע
+	not finished in time	לא הסתיים בזמן
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	בדיקת חיבור
+	Also check the service's server list and status page after a failure	לאחר כשל, לבדוק גם את רשימת השרתים ואת דף המצב של השירות
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	כשיעד נכשל שלושה ניסיונות ברצף או מוותר, StudioCraft בודק פעם אחת את השם, הנתיב והיציאה של השרת שלו. כשהאפשרות הזו מופעלת, הבדיקה הזו קוראת גם את רשימת שרתי הקליטה של השירות ואת סיכום המצב שלו, ומתחברת לשניים משרתי הקליטה האחרים שלו, כך שהשרתים האלה רואים את הכתובת של המחשב הזה. "בדיקת חיבור" בחלון Streaming פונה אליהם תמיד.
+	Check Stream Destination Connection	בדיקת החיבור של יעד השידור
+	Change Connection Checks After a Failure	שינוי בדיקות החיבור לאחר כשל
+@msg	This computer has no network route	למחשב הזה אין נתיב רשת
+@msg	The server name {host} does not exist; check the server address	שם השרת {host} לא קיים; יש לבדוק את כתובת השרת
+@msg	The DNS server did not answer for {host}	שרת ה-DNS לא ענה עבור {host}
+@msg	The server name {host} could not be looked up: {detail}	לא ניתן היה לחפש את שם השרת {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	השרת דחה את השידור; יש לבדוק את מפתח השידור ואת כתובת השרת
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	החיבור המאובטח אל {host} לא התקבל ({reason}). ייתכן שכתובת השרת שגויה, שהאישור של השרת פגום, שהשעון של המחשב הזה שגוי, או שמשהו ברשת הזו מיירט חיבורים מאובטחים
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} מדווח על בעיה ב-{component}: {status}. ייתכן שגם השרת הזה מושפע
+@msg	{host} cannot be reached from this network, but {other} can	אי אפשר להגיע אל {host} מהרשת הזו, אבל אפשר להגיע אל {other}
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} עונה ביציאה 443 אבל לא ביציאה {port}. ייתכן שהרשת הזו או השרת חוסמים את יציאה {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} דחה את החיבור ביציאה {port}; שום דבר בשרת הזה לא מקבל חיבורים ביציאה הזו
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	אף אחד מהשרתים של {service} שנוסו לא עונה מהרשת הזו. ייתכן שהשירות מושבת, או שמשהו בין הרשת הזו לשירות חוסם אותו
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} לא עונה ביציאה {port}. ייתכן שהשרת מושבת, או שהרשת הזו חוסמת אותו
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	חיבור מאובטח אל {host} ביציאה {port} מצליח; הכשל קרה אחר כך, בזמן הכנת השידור או שליחתו: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	חיבור אל {host} ביציאה {port} מצליח; הכשל קרה אחר כך, בזמן הכנת השידור או שליחתו: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	חיבור מאובטח אל {host} ביציאה {port} מצליח
+@msg	A connection to {host} on port {port} succeeds	חיבור אל {host} ביציאה {port} מצליח
+@msg	The cause could not be determined	לא ניתן היה לקבוע את הסיבה
+@msg	the stream destination `{id}` has no server to check	ליעד השידור `{id}` אין שרת לבדיקה
 @msg	The stream stopped: {error}	השידור נעצר: {error}
+	Stream server handshake with	לחיצת יד עם שרת השידור
+	answers, but not as a stream server	עונה, אך לא כשרת שידור
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} מקבל חיבור מאובטח ביציאה {port}, אך אינו עונה כשרת שידור: {detail}. ייתכן שכתובת השרת או היציאה שגויות, ששרת השידור שמאחוריו אינו פועל, או שמשהו ברשת הזו עונה במקומו
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} מקבל חיבור ביציאה {port}, אך אינו עונה כשרת שידור: {detail}. ייתכן שכתובת השרת או היציאה שגויות, ששרת השידור שמאחוריו אינו פועל, או שמשהו ברשת הזו עונה במקומו
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	הבייט הראשון של השרת הוא {byte}, ובמקום הזה שרת RTMP שולח את הגרסה שלו, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	השרת סגר את החיבור אחרי {received} מתוך {expected} הבייטים של לחיצת היד שלו
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	השרת שלח {received} מתוך {expected} הבייטים של לחיצת היד שלו תוך {seconds} שניות
+@msg	the handshake failed: {error}	לחיצת היד נכשלה: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg לא נמצא ב־{path}
 menu	Transform	שינוי צורה
 	Record as its own track	הקלטה כרצועה נפרדת
@@ -542,6 +598,7 @@ menu	Transform	שינוי צורה
 @msg	there is already a scene collection named `{name}`	כבר יש אוסף סצנות בשם `{name}`
 @msg	the last scene collection can't be removed	לא ניתן להסיר את אוסף הסצנות האחרון
 @msg	the last profile can't be removed	לא ניתן להסיר את הפרופיל האחרון
+@msg	Resume before switching the profile	יש לחדש את הפלט הסופי לפני החלפת הפרופיל
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	בדיקת העדכונים כבויה בהפעלה זו (--no-prefs, הרצה מתוך סקריפט או בדיקה)
 @msg	there are already {count} dock layouts; remove one first	כבר יש {count} פריסות חלוניות; יש להסיר אחת תחילה
 @msg	a name needs 1 to 100 characters	שם צריך להכיל 1 עד 100 תווים
@@ -557,5 +614,67 @@ menu	Transform	שינוי צורה
 	Custom	מותאם אישית
 	Fill Screen	מילוי המסך
 @msg	The scenes could not be laid out for the new canvas: {error}	לא ניתן היה לסדר את הסצנות למשטח החדש: {error}
+	Pause Program	השהיית הפלט הסופי
+	Resume Program	חידוש הפלט הסופי
+	Pause or Resume Program	השהיה או חידוש של הפלט הסופי
+	Add Time to the Pause	הוספת זמן להשהיה
+	Pause Status	מצב ההשהיה
+	Add a Minute to the Pause	הוספת דקה להשהיה
+	Pause screen	מסך השהיה
+	Picture or video	תמונה או וידאו
+	Pictures and videos	תמונות וסרטוני וידאו
+	Picture size	גודל התמונה
+	Fit inside the canvas	התאמה לתוך המשטח
+	Fill the canvas	מילוי המשטח
+	Stretch to the canvas	מתיחה לגודל המשטח
+	Countdown	ספירה לאחור
+	0 shows no countdown	0 מבטל את הספירה לאחור
+	Countdown text	טקסט הספירה לאחור
+	{time} shows the time left	הזמן שנותר יוצג במקום {time}
+	At zero	באפס
+	Keep the pause screen	השארת מסך ההשהיה
+	Resume the program	חידוש הפלט הסופי
+	Text at zero	טקסט באפס
+	Text position	מיקום הטקסט
+	Top left	למעלה משמאל
+	Top center	למעלה במרכז
+	Top right	למעלה מימין
+	Middle left	באמצע משמאל
+	Middle right	באמצע מימין
+	Bottom left	למטה משמאל
+	Bottom center	למטה במרכז
+	Bottom right	למטה מימין
+	Text size	גודל הטקסט
+	% of the canvas height	% מגובה המשטח
+	Text color	צבע הטקסט
+	Mute the program audio while paused	השתקת השמע של הפלט הסופי בזמן ההשהיה
+	PAUSED	מושהה
+	Paused for {time}	מושהה כבר {time}
+	Pause	השהיה
+	Resume	חידוש
+	Resume, {time} left	חידוש, נותרו {time}
+	Resume, paused for {time}	חידוש, מושהה כבר {time}
+	Pause options	אפשרויות השהיה
+	Pause for 1 Minute	השהיה לדקה אחת
+	Pause for 2 Minutes	השהיה לשתי דקות
+	Pause for 5 Minutes	השהיה ל־5 דקות
+	Pause for 10 Minutes	השהיה ל־10 דקות
+	Pause for 15 Minutes	השהיה ל־15 דקות
+	Pause Without a Countdown	השהיה ללא ספירה לאחור
+	Pause Screen Settings…	הגדרות מסך ההשהיה…
+	+1 min	+1 דקה
+	Paused. Viewers see the pause screen.	מושהה. הצופים רואים את מסך ההשהיה.
+	Paused. Viewers see the pause screen. Back in {time}.	מושהה. הצופים רואים את מסך ההשהיה. חוזרים בעוד {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	מושהה. הצופים רואים את מסך ההשהיה. הספירה לאחור הסתיימה.
+	Paused for {time}. Viewers see the pause screen.	מושהה כבר {time}. הצופים רואים את מסך ההשהיה.
+	The program resumed	הפלט הסופי חודש
+@msg	The program is paused	הפלט הסופי מושהה
+@msg	The program resumed	הפלט הסופי חודש
+@msg	The countdown ended	הספירה לאחור הסתיימה
+@msg	The pause screen's media could not be shown: {error}	לא ניתן להציג את המדיה של מסך ההשהיה: {error}
+@msg	The pause screen's countdown could not be shown: {error}	לא ניתן להציג את הספירה לאחור של מסך ההשהיה: {error}
+@msg	the countdown text needs {time} where the remaining time goes	טקסט הספירה לאחור צריך לכלול את {time} במקום שבו מופיע הזמן שנותר
+@msg	the countdown text holds {time} more than once	טקסט הספירה לאחור כולל את {time} יותר מפעם אחת
+@msg	the countdown text is longer than 200 characters	טקסט הספירה לאחור ארוך מ־200 תווים
 	Filter delay	השהיית המסננים
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	מסנני השמע של מקור זה משהים את הצליל שלו ב-{frames} דגימות ב-48 קילוהרץ
