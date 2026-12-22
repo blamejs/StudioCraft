@@ -58,13 +58,19 @@ impl Source for MediaSource {
         SourceCaps { video: true, audio: true }
     }
     fn create(&self, settings: &Settings, io: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
+        Ok(Box::new(self.open(settings, io)?))
+    }
+}
+
+impl MediaSource {
+    fn open(&self, settings: &Settings, io: &SourceIo) -> Result<Instance, PluginError> {
         let configured = self.ffmpeg.read().map(|s| s.clone()).unwrap_or_default();
         // An Ogg Vorbis file plays without ffmpeg, so a missing ffmpeg is reported only for the
         // files that need it.
         let program = ffmpeg::locate(&configured).map_err(|e| e.to_string());
         let mut i = Instance::new(program);
         i.restart(settings, io)?;
-        Ok(Box::new(i))
+        Ok(i)
     }
 }
 
@@ -837,19 +843,14 @@ mod tests {
         assert!(made.success());
         let io = SourceIo::new(MasterClock::new());
         let src = MediaSource::new(FfmpegSetting::default());
-        let i = src.create(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io).unwrap();
-        let mut seen = (false, false);
-        for _ in 0..100 {
-            std::thread::sleep(Duration::from_millis(20));
-            seen.0 |= io.video.size() == Some((64, 48));
-            seen.1 |= io.audio.queued() > 0;
-            if seen == (true, true) {
-                break;
-            }
-        }
+        let mut i = src.open(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io).unwrap();
+        // The file does not loop, so both readers end with it. What they published stays.
+        let readers: Vec<_> = i.readers.drain(..).map(JoinHandle::join).collect();
         drop(i);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(seen, (true, true));
+        assert!(readers.len() == 2 && readers.iter().all(Result::is_ok), "{readers:?}");
+        assert_eq!(io.video.size(), Some((64, 48)));
+        assert!(io.audio.queued() > 0, "the file's sound was published");
     }
 
     /// `true` stands in for an ffmpeg that starts and writes no pictures, as for a file without
