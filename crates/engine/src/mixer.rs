@@ -31,6 +31,10 @@
 //! old one's audio to the new one's. The source's other filters keep running with their state,
 //! and the old instance goes back to the sending thread to be freed.
 //!
+//! Whether an input is heard in the program also changes on its own ([`MixerCmd::Active`]): the
+//! input fades in or out over the scene-change fade, and its filters keep running with the audio
+//! they hold.
+//!
 //! The clipped mix also feeds a loudness meter (ITU-R BS.1770-4, EBU R 128), whose readings are
 //! published after every block in [`Loudness`].
 //!
@@ -44,8 +48,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use craft_audio_dsp::LoudnessMeter;
+use studiocraft_media::Tick;
 use studiocraft_media::audio::{AudioPool, BLOCK_FRAMES, BLOCK_SAMPLES, CHANNELS, PooledBlock, SAMPLE_RATE, block_pool, block_rate};
 use studiocraft_media::clock::{MasterClock, Pacer};
 use studiocraft_media::mix::{BlockLevels, Levels, clip, measure, mix_into, mix_into_tap, scale_into};
@@ -139,7 +145,7 @@ impl TapSet {
 
 /// Messages to the mixer thread.
 pub enum MixerCmd {
-    /// Replace the inputs (sources, filters or the program scene changed).
+    /// Replace the inputs (the sources or their filters changed).
     Inputs(Vec<MixInput>),
     /// A fader or mute button moved.
     Gain {
@@ -177,6 +183,13 @@ pub enum MixerCmd {
         source: SourceId,
         balance: f32,
         mono: bool,
+    },
+    /// Whether a source is heard in the program changed: the program scene switched, or the
+    /// source joined or left the global audio. The input fades in or out over the scene-change
+    /// fade, and its filters keep running with the audio they hold.
+    Active {
+        source: SourceId,
+        active: bool,
     },
     /// Where the monitoring mix goes, or `None` to stop making it.
     MonitorOutput(Option<Arc<Fifo<PooledBlock>>>),
@@ -239,6 +252,18 @@ impl From<MixerCmd> for Cmd {
 
 /// Commands numbered in the order they were sent.
 type CmdQueue = Fifo<(u64, Cmd)>;
+
+/// A command in the control queue.
+struct ControlCmd {
+    /// Its place among the control commands, counted from 1. A command whose place does not follow
+    /// the one before it comes after commands a full queue dropped.
+    place: u64,
+    /// Its number among all commands, as in [`CmdQueue`].
+    sent: u64,
+    cmd: Cmd,
+}
+
+type ControlQueue = Fifo<ControlCmd>;
 
 /// An input's balance and mono in one atomic word: the balance's bits, and the mono bit above
 /// them.
@@ -376,17 +401,21 @@ impl Loudness {
 
 /// The mixer thread's handle.
 pub struct Mixer {
-    /// Fader moves. A full queue drops the oldest: a later move of the same fader follows.
+    /// Fader moves. A full queue drops the oldest, which may be the last move of its fader, and the
+    /// sender follows a drop ([`Mixer::gains_dropped`]) with the current gain of every input.
     gains: Arc<CmdQueue>,
     /// Each input's balance and mono, by source, for every input list not yet freed. A balance or
     /// mono change is stored straight into the inputs' words, which the mixer reads every block,
     /// so no queue can drop it. Only the sending thread uses the list itself.
     channels: Mutex<Vec<(SourceId, Arc<AtomicU64>)>>,
-    /// Input lists, sync offsets, monitoring modes, mix tracks and filter replacements: the
-    /// commands an input list also carries. A full queue drops the oldest, and the sender follows
-    /// a drop ([`Mixer::control_dropped`]) with a whole input list. None is dropped for a burst of
-    /// fader moves or balance changes.
-    control: Arc<CmdQueue>,
+    /// Input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
+    /// replacements: the commands an input list also carries. A full queue drops the oldest, and
+    /// the sender follows a drop ([`Mixer::control_dropped`]) with a whole input list, until which
+    /// the mixer plays on as it was ([`Control`]). None is dropped for a burst of fader moves or
+    /// balance changes.
+    control: Arc<ControlQueue>,
+    /// The place of the last command pushed to `control`.
+    control_place: u64,
     /// Outputs added and removed, and where the monitoring mix goes. These are few, and a burst
     /// of input commands, fader moves or balance changes cannot drop one.
     outputs: Arc<CmdQueue>,
@@ -402,6 +431,9 @@ pub struct Mixer {
     retired_filters: Arc<RetiredFilters>,
     taps_applied: Arc<AtomicU64>,
     sent: AtomicU64,
+    /// The number of the last command the mixer may take ([`Mixer::commit`]). The mixer leaves
+    /// a queued command with a higher number for the next block.
+    committed: Arc<AtomicU64>,
     master: Arc<Levels>,
     loudness: Arc<Loudness>,
     stop: Arc<AtomicBool>,
@@ -410,6 +442,13 @@ pub struct Mixer {
 impl Mixer {
     /// Start the mixer thread on `clock`.
     pub fn spawn(clock: MasterClock) -> std::io::Result<Mixer> {
+        Mixer::start(paced(block_pacer(clock))).map(|(m, _)| m)
+    }
+
+    /// Start the mixer thread, which mixes one block for each time `wait` returns. `wait` gets the
+    /// stop flag, which a drop of the mixer sets, and the thread ends once the flag is set or
+    /// `wait` returns `None`.
+    fn start(wait: impl FnMut(&AtomicBool) -> Option<Tick> + Send + 'static) -> std::io::Result<(Mixer, JoinHandle<()>)> {
         let m = Mixer::detached();
         m.stop.store(false, Ordering::Relaxed);
         let mut state = MixState::new(Arc::clone(&m.master));
@@ -418,11 +457,16 @@ impl Mixer {
         state.retired_filters = Arc::clone(&m.retired_filters);
         state.taps_applied = Arc::clone(&m.taps_applied);
         state.loudness = Arc::clone(&m.loudness);
-        let queues = m.queues().map(Arc::clone);
+        let (taps, outputs) = (Arc::clone(&m.taps), Arc::clone(&m.outputs));
+        let (control, gains) = (Arc::clone(&m.control), Arc::clone(&m.gains));
+        let committed = Arc::clone(&m.committed);
         let settings = Arc::clone(&m.settings);
         let s = Arc::clone(&m.stop);
-        std::thread::Builder::new().name("audio mixer".into()).spawn(move || run(clock, queues, &settings, &s, state))?;
-        Ok(m)
+        let thread = std::thread::Builder::new().name("audio mixer".into()).spawn(move || {
+            let queues = Queues { taps: &taps, outputs: &outputs, control: &control, gains: &gains, committed: &committed };
+            run(wait, queues, &settings, &s, state);
+        })?;
+        Ok((m, thread))
     }
 
     /// A mixer without a thread, for when no thread can be started: it takes commands and
@@ -432,6 +476,7 @@ impl Mixer {
             gains: Arc::new(Fifo::new(256)),
             channels: Mutex::new(Vec::new()),
             control: Arc::new(Fifo::new(CONTROL_QUEUE)),
+            control_place: 0,
             outputs: Arc::new(Fifo::new(CONTROL_QUEUE)),
             settings: Arc::new(AtomicU64::new(pack_settings(0, SCENE_FADE_MS, false))),
             taps: Arc::new(Fifo::new(1)),
@@ -440,6 +485,7 @@ impl Mixer {
             retired_filters: Arc::new(Fifo::new(RETIRED_FILTERS)),
             taps_applied: Arc::new(AtomicU64::new(0)),
             sent: AtomicU64::new(0),
+            committed: Arc::new(AtomicU64::new(0)),
             master: Arc::new(Levels::default()),
             loudness: Arc::new(Loudness::default()),
             stop: Arc::new(AtomicBool::new(true)),
@@ -450,6 +496,23 @@ impl Mixer {
     /// that one sender at a time pushes, which bounds what the mixer can retire between two frees
     /// ([`RETIRED_LISTS`], [`RETIRED_FILTERS`]).
     pub fn send(&mut self, cmd: MixerCmd) {
+        self.push(cmd);
+        self.commit();
+    }
+
+    /// Let the mixer take every command pushed so far ([`Mixer::push`]). The mixer takes the queued
+    /// commands of one commit before the same block, so a scene switch pushed whole never plays a
+    /// block with one source faded and another not yet.
+    pub fn commit(&self) {
+        self.committed.store(self.sent.load(Ordering::Relaxed), Ordering::Release);
+    }
+
+    /// Queue `cmd` for the mixer thread, which takes it once [`Mixer::commit`] follows. Balance and
+    /// mono changes, fade times and holds take effect as each is pushed. A sender that finds a push
+    /// dropped a queued command ([`Mixer::control_dropped`]) pushes a whole input list before the
+    /// commit. The mixer takes no control command past a drop until that list, so it never plays a
+    /// block with only part of the dropped change.
+    pub fn push(&mut self, cmd: MixerCmd) {
         self.free_retired();
         let n = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
         match cmd {
@@ -475,14 +538,20 @@ impl Mixer {
                     channels.retain(|(_, word)| Arc::strong_count(word) > 1);
                     channels.extend(list.iter().map(|i| (i.cfg.source, Arc::clone(&i.channels))));
                 }
-                self.control.push((n, cmd));
+                self.push_control(n, cmd);
             }
             _ if is_output(&cmd) => self.outputs.push((n, cmd.into())),
             // A value the mixer has not read yet is replaced.
             MixerCmd::FadeMs(ms) => self.store_settings(Some(ms), None),
             MixerCmd::Hold(on) => self.store_settings(None, Some(on)),
-            _ => self.control.push((n, cmd.into())),
+            _ => self.push_control(n, cmd.into()),
         }
+    }
+
+    /// Queue the control command numbered `sent`, with the next place in the control queue.
+    fn push_control(&mut self, sent: u64, cmd: Cmd) {
+        self.control_place = self.control_place.wrapping_add(1);
+        self.control.push(ControlCmd { place: self.control_place, sent, cmd });
     }
 
     /// Store a new fade time or hold, keeping the other value. Only this thread writes the word.
@@ -491,9 +560,11 @@ impl Mixer {
         self.settings.store(pack_settings(count.wrapping_add(1), fade.unwrap_or(ms), hold.unwrap_or(held)), Ordering::Release);
     }
 
-    /// The queues in the order the mixer thread takes them ([`drain`]).
-    fn queues(&self) -> [&Arc<CmdQueue>; 4] {
-        [&self.taps, &self.outputs, &self.control, &self.gains]
+    /// The queues the mixer thread takes ([`drain`]), with the number of the last command it may
+    /// take, for a test that drains them by hand.
+    #[cfg(test)]
+    fn queues(&self) -> Queues<'_> {
+        Queues { taps: &self.taps, outputs: &self.outputs, control: &self.control, gains: &self.gains, committed: &self.committed }
     }
 
     /// Free the input lists, tap sets and filter instances the mixer handed back, on this thread.
@@ -509,11 +580,19 @@ impl Mixer {
         }
     }
 
-    /// How many input lists, sync offsets, monitoring modes, mix tracks and filter replacements a
-    /// full queue has dropped since the mixer started. A dropped command never reaches the mixer;
-    /// a whole input list carries what it carried.
+    /// How many input lists, sync offsets, monitoring modes, mix tracks, heard flags and filter
+    /// replacements a full queue has dropped since the mixer started. A dropped command never
+    /// reaches the mixer; a whole input list carries what it carried. The mixer applies none of
+    /// these commands past a drop until a whole input list ([`MixerCmd::Inputs`]) follows it.
     pub fn control_dropped(&self) -> u64 {
         self.control.dropped()
+    }
+
+    /// How many fader moves a full queue has dropped since the mixer started. A dropped move never
+    /// reaches the mixer, and a fader keeps the gain it had until a [`MixerCmd::Gain`] or an input
+    /// list carries the current one.
+    pub fn gains_dropped(&self) -> u64 {
+        self.gains.dropped()
     }
 
     /// Whether `cmds`, sent one after another, all stay in their queues until the mixer takes
@@ -609,11 +688,15 @@ fn unpack_settings(word: u64) -> (u32, u32, bool) {
 
 /// Replaced input lists and tap sets held for the sending thread to free. The sender frees them
 /// before each command it sends, and each command retires at most one of each. Between two frees
-/// the mixer can apply the command it took before the first free, the commands the control queue
-/// held then, and the one the sender pushes after it, so no more can wait than that and none is
-/// freed on the mixer thread. [`Mixer::send`] takes `&mut self`, so sends cannot overlap and push
-/// more.
-const RETIRED_LISTS: usize = CONTROL_QUEUE + 2;
+/// the mixer can apply the commands it took from the control queue before the first free
+/// ([`TAKEN_COMMANDS`] and the one waiting for a commit), the commands the queue held then, and the
+/// one the sender pushes after it, so no more can wait than that and none is freed on the mixer
+/// thread. [`Mixer::send`] takes `&mut self`, so sends cannot overlap and push more.
+const RETIRED_LISTS: usize = TAKEN_COMMANDS + 1 + CONTROL_QUEUE + 1;
+
+/// Control commands the mixer takes before one block: the one that waited for a commit, and a full
+/// queue. A command pushed after the mixer read the commit waits for the next block.
+const TAKEN_COMMANDS: usize = CONTROL_QUEUE + 1;
 
 /// Replaced filters the inputs hold to crossfade from, all inputs together. A filter replaced
 /// while this many wait goes back at once, without a crossfade.
@@ -668,6 +751,11 @@ pub struct MixState {
     /// The number of the input list in use: a fader move sent before it is older than the
     /// gains the list carries.
     inputs_sent: u64,
+    /// For the tap, output and fader queues, a command taken from it that was sent after the last
+    /// commit the mixer read, which it applies once a later commit covers it ([`drain`]).
+    waiting: [Option<(u64, Cmd)>; 3],
+    /// The commands taken from the control queue.
+    control: Control,
     /// The taps of the take of audio tracks in progress.
     taps: Option<Arc<TapSet>>,
     retired_taps: Arc<RetiredTaps>,
@@ -700,6 +788,8 @@ impl MixState {
             settings_read: 0,
             hold: 1.0,
             inputs_sent: 0,
+            waiting: [None, None, None],
+            control: Control::new(),
         };
         s.set_fade_ms(SCENE_FADE_MS);
         s
@@ -728,6 +818,46 @@ impl MixState {
 
     pub fn apply(&mut self, cmd: MixerCmd) {
         self.apply_sent(self.inputs_sent, cmd.into());
+    }
+
+    /// Apply the control commands taken since the last call. Where a full queue dropped some, the
+    /// ones before the next whole input list go back to the sending thread without being applied:
+    /// a change may be missing its other half, and the list carries all of them.
+    fn apply_control(&mut self) {
+        let mut taken = std::mem::take(&mut self.control.taken);
+        let from = self.control.whole_from.unwrap_or(taken.len());
+        for (i, (sent, cmd)) in taken.drain(..).enumerate() {
+            if i >= from {
+                self.apply_sent(sent, cmd);
+            } else {
+                self.retire(cmd);
+            }
+        }
+        self.control.taken = taken;
+        self.control.whole_from = self.control.whole_from.map(|_| 0);
+    }
+
+    /// Hand a control command or a tap set that does not apply back to the sending thread to free.
+    fn retire(&self, cmd: Cmd) {
+        match cmd {
+            Cmd::Inputs(list) => self.retired.push(list),
+            Cmd::Mix(MixerCmd::ReplaceFilter { instance, .. }) => self.retired_filters.push(instance),
+            Cmd::Mix(MixerCmd::Taps { set: Some(set), .. }) => self.retired_taps.push(set),
+            // The other control commands hold nothing to free.
+            Cmd::Mix(_) => {}
+        }
+    }
+
+    /// The latest tap set sent: the newest in `q`, or else `waiting`. The ones it replaces go back
+    /// to the sending thread.
+    fn newest_taps(&self, q: &CmdQueue, waiting: Option<(u64, Cmd)>) -> Option<(u64, Cmd)> {
+        let mut newest = waiting;
+        while let Some(next) = q.pop() {
+            if let Some((_, old)) = newest.replace(next) {
+                self.retire(old);
+            }
+        }
+        newest
     }
 
     /// Apply the command numbered `sent` by [`Mixer::send`].
@@ -812,6 +942,11 @@ impl MixState {
                     i.channels.store(pack_channels(balance, mono), Ordering::Relaxed);
                 }
             }
+            MixerCmd::Active { source, active } => {
+                for i in self.inputs.iter_mut().filter(|i| i.cfg.source == source) {
+                    i.cfg.active = active;
+                }
+            }
             MixerCmd::AddOutput { id, queue } => {
                 self.outputs.retain(|o| !(o.id == id && o.track.is_none()));
                 self.outputs.push(OutputQueue { id, track: None, queue });
@@ -831,9 +966,13 @@ impl MixState {
             }
             MixerCmd::Taps { set, generation } => {
                 // The inputs let go of their slots first; the old set still holds them, and it
-                // goes back to the sending thread, so no slot is freed here.
+                // goes back to the sending thread, so no slot is freed here. After a drop in the
+                // control queue the set may be for an input list the mixer does not have yet, so
+                // an input keeps a slot it already records to and gets no other until that list.
+                let cut = self.control.whole_from.is_none();
                 for i in &mut self.inputs {
-                    i.tap = set.as_ref().and_then(|t| t.input(i.cfg.source)).cloned();
+                    let slot = set.as_ref().and_then(|t| t.input(i.cfg.source));
+                    i.tap = slot.filter(|s| !cut || i.tap.as_ref().is_some_and(|t| Arc::ptr_eq(s, t))).cloned();
                 }
                 if let Some(old) = std::mem::replace(&mut self.taps, set) {
                     self.retired_taps.push(old);
@@ -844,7 +983,7 @@ impl MixState {
     }
 
     /// Mix one block stamped `pts`.
-    pub fn tick(&mut self, pts: studiocraft_media::Tick) {
+    pub fn tick(&mut self, pts: Tick) {
         self.mix.iter_mut().for_each(|s| *s = 0.0);
         let monitoring = self.monitor_out.is_some();
         if monitoring {
@@ -1070,7 +1209,7 @@ fn retire_fading(fading: &mut Vec<(usize, Box<dyn FilterInstance>)>, retired: &R
 /// A queue that stops being read would make the pool allocate a block every tick; its oldest
 /// unread block is dropped and reused instead. When `q` holds none, the oldest block of the
 /// output queue holding the most is reused.
-fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlock>, mix: &[f32], pts: studiocraft_media::Tick) {
+fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlock>, mix: &[f32], pts: Tick) {
     let reclaimed =
         if pool.exhausted() { q.reclaim().or_else(|| outputs.iter().max_by_key(|o| o.queue.len()).and_then(|o| o.queue.reclaim())) } else { None };
     let mut out = reclaimed.unwrap_or_else(|| pool.take());
@@ -1080,33 +1219,144 @@ fn send_block(pool: &Arc<AudioPool>, outputs: &[OutputQueue], q: &Fifo<PooledBlo
     q.push(out);
 }
 
-/// Apply the waiting commands in the order of `queues` ([`Mixer::queues`]): the latest tap set,
-/// the output commands, the input commands, then the fader moves, skipping the moves older than
-/// the input list in use. Then take the latest fade time and hold from `settings`, after the
-/// queues, so every command popped comes with the fade time and hold sent before it. All of them
-/// apply before the next block, so a tap set applied ahead of an input list sent before it still
-/// reaches that list.
-fn drain(queues: [&Arc<CmdQueue>; 4], settings: &AtomicU64, state: &mut MixState) {
-    for q in queues {
-        while let Some((n, c)) = q.pop() {
+/// The control commands the mixer thread has taken from their queue. It takes every committed one
+/// before it applies any, so a push that fills the queue meanwhile can never drop the rest of a
+/// change that has begun to apply.
+struct Control {
+    /// The commands taken for the next block, numbered as sent, with room for
+    /// [`TAKEN_COMMANDS`].
+    taken: Vec<(u64, Cmd)>,
+    /// A command sent after the last commit the mixer read.
+    waiting: Option<ControlCmd>,
+    /// The place of the last command taken from the queue.
+    place: u64,
+    /// The first of `taken` that may apply: 0 while no command is missing, and after a drop the
+    /// whole input list that follows it, or `None` until that list is taken.
+    whole_from: Option<usize>,
+}
+
+impl Control {
+    fn new() -> Control {
+        Control { taken: Vec::with_capacity(TAKEN_COMMANDS), waiting: None, place: 0, whole_from: Some(0) }
+    }
+
+    /// Take the commands of `q` numbered up to `committed`.
+    fn take(&mut self, q: &ControlQueue, committed: u64) {
+        let mut next = self.waiting.take().or_else(|| self.pop(q));
+        while let Some(c) = next {
+            if c.sent > committed {
+                self.waiting = Some(c);
+                return;
+            }
+            if self.whole_from.is_none() && matches!(c.cmd, Cmd::Inputs(_)) {
+                self.whole_from = Some(self.taken.len());
+            }
+            self.taken.push((c.sent, c.cmd));
+            next = self.pop(q);
+        }
+    }
+
+    /// The oldest command in `q`. When the queue dropped commands before it, what was taken so far
+    /// waits for a whole input list. A drop always leaves newer commands in the queue, so an empty
+    /// queue means nothing is missing.
+    fn pop(&mut self, q: &ControlQueue) -> Option<ControlCmd> {
+        let c = q.pop()?;
+        if c.place != self.place.wrapping_add(1) {
+            self.whole_from = None;
+        }
+        self.place = c.place;
+        Some(c)
+    }
+}
+
+/// Apply the waiting commands queue by queue: the output commands, the latest tap set, the input
+/// commands, then the fader moves, skipping the moves older than the input list in use. Then take
+/// the latest fade time and hold from `settings`, after the queues, so every command popped comes
+/// with the fade time and hold sent before it. All of them apply before the next block, so a tap
+/// set applied ahead of an input list sent before it still reaches that list.
+///
+/// A tap set sent after the commit read here may have replaced one that the committed input
+/// commands rely on, such as the removal of the old taps before a new collection's input list.
+/// The input commands and fader moves then wait for the next block with it, and the mixer plays
+/// and records on as it was. The tap queue is read before the control queue, so a set taken here is
+/// no older than the input commands that apply with it.
+///
+/// Only commands the sender has committed apply ([`Mixer::commit`]). The first command a queue
+/// gives that was sent after the commit read here waits in the state, and the rest of that queue
+/// waits behind it, until a later drain reads a commit that covers it.
+///
+/// The input commands apply whole or not at all: when a full queue dropped some, the mixer keeps
+/// the inputs it has until a whole input list follows ([`Control`]). The fader moves stay queued
+/// until then too, since one change can hold both.
+fn drain(queues: Queues<'_>, settings: &AtomicU64, state: &mut MixState) {
+    let committed = queues.committed.load(Ordering::Acquire);
+    let [taps, outputs, gains] = std::mem::take(&mut state.waiting);
+    let outputs = apply_queue(queues.outputs, outputs, committed, state);
+    let taps = state.newest_taps(queues.taps, taps);
+    if taps.as_ref().is_some_and(|(n, _)| *n > committed) {
+        state.waiting = [taps, outputs, gains];
+    } else {
+        state.control.take(queues.control, committed);
+        if let Some((n, c)) = taps {
             state.apply_sent(n, c);
         }
+        state.apply_control();
+        let gains = if state.control.whole_from.is_some() { apply_queue(queues.gains, gains, committed, state) } else { gains };
+        state.waiting = [None, outputs, gains];
     }
     state.read_settings(settings.load(Ordering::Acquire));
 }
 
-fn run(clock: MasterClock, queues: [Arc<CmdQueue>; 4], settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
-    let mut pacer = Pacer::new(clock, block_rate());
+/// Apply `waiting`, then the commands of `q`, up to the one numbered `committed`. Returns the first
+/// command past it, if the queue gave one.
+fn apply_queue(q: &CmdQueue, waiting: Option<(u64, Cmd)>, committed: u64, state: &mut MixState) -> Option<(u64, Cmd)> {
+    let mut next = waiting.or_else(|| q.pop());
+    while let Some((n, c)) = next {
+        if n > committed {
+            return Some((n, c));
+        }
+        state.apply_sent(n, c);
+        next = q.pop();
+    }
+    None
+}
+
+/// The mixer's command queues, and the number of the last command the sender committed.
+#[derive(Clone, Copy)]
+struct Queues<'a> {
+    taps: &'a CmdQueue,
+    outputs: &'a CmdQueue,
+    control: &'a ControlQueue,
+    gains: &'a CmdQueue,
+    committed: &'a AtomicU64,
+}
+
+/// The pacer the mixer thread runs on: one tick per audio block on `clock`.
+fn block_pacer(clock: MasterClock) -> Pacer {
+    Pacer::new(clock, block_rate())
+}
+
+/// The wait of the mixer thread: it returns the time of `pacer`'s next tick once the tick is due,
+/// or `None` once the stop flag is set.
+fn paced(mut pacer: Pacer) -> impl FnMut(&AtomicBool) -> Option<Tick> + Send + 'static {
+    move |stop| pacer.wait_unless(stop).map(|t| t.pts)
+}
+
+fn run(mut wait: impl FnMut(&AtomicBool) -> Option<Tick>, queues: Queues<'_>, settings: &AtomicU64, stop: &AtomicBool, mut state: MixState) {
     while !stop.load(Ordering::Relaxed) {
-        let t = pacer.wait();
-        drain(queues.each_ref(), settings, &mut state);
-        state.tick(t.pts);
+        let Some(pts) = wait(stop) else { break };
+        // The mixer may have been dropped during the wait.
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        drain(queues, settings, &mut state);
+        state.tick(pts);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use studiocraft_media::Tick;
+    use studiocraft_media::FrameRate;
 
     use super::*;
 
@@ -1766,6 +2016,137 @@ mod tests {
         assert!(tail.iter().all(|s| (s - 0.3).abs() < 1e-6), "the echo's tail plays: {:?}", tail.first());
     }
 
+    /// A source that leaves the program and comes back fades out and in with its filters still
+    /// running: the tail an echo holds plays on into the fade, where a new input list would have
+    /// started the echo silent.
+    #[test]
+    fn a_source_leaving_the_program_fades_out_and_keeps_the_tails_of_its_filters() {
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        m.apply(MixerCmd::FadeMs(100));
+        let a = Arc::new(AudioOut::default());
+        let (mut ia, _) = input(1, &a, 1.0, true);
+        ia.filters.push(Box::new(Echo(vec![0.0; BLOCK_SAMPLES])));
+        m.apply(MixerCmd::Inputs(vec![ia]));
+        let out = Arc::new(Fifo::new(64));
+        m.apply(MixerCmd::AddOutput { id: 1, queue: Arc::clone(&out) });
+        feed(&a, 0.6);
+        m.tick(Tick(0));
+        assert!(mixed(&out).iter().all(|s| *s == 0.0), "the echo holds the first block");
+        m.apply(MixerCmd::Active { source: SourceId(1), active: false });
+        m.apply(MixerCmd::Active { source: SourceId(2), active: true });
+        feed(&a, 0.0);
+        m.tick(Tick(1));
+        let tail = mixed(&out);
+        let first = tail.first().copied().unwrap_or_default();
+        assert!(first > 0.0 && first < 0.6, "the echo's tail plays, fading: {first}");
+        assert!(tail.iter().all(|s| *s == first), "one fade step per block");
+        let last = |out: &Fifo<PooledBlock>| std::iter::from_fn(|| out.pop()).last().map(|b| b.samples.to_vec()).unwrap_or_default();
+        for i in 2..8 {
+            feed(&a, 0.6);
+            m.tick(Tick(i));
+        }
+        assert!(last(&out).iter().all(|s| *s == 0.0), "faded out");
+        m.apply(MixerCmd::Active { source: SourceId(1), active: true });
+        for i in 8..16 {
+            feed(&a, 0.6);
+            m.tick(Tick(i));
+        }
+        assert!(last(&out).iter().all(|s| (s - 0.6).abs() < 1e-6), "faded back in");
+    }
+
+    /// A scene switch sent as one change applies whole: a block the mixer starts while the sender
+    /// is still pushing it keeps the old scene's sources as they were, so the program never has a
+    /// block with neither scene heard.
+    #[test]
+    fn a_scene_switch_applies_whole_even_when_a_block_starts_partway_through_sending_it() {
+        let mut mixer = Mixer::detached();
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        let (a, b) = (Arc::new(AudioOut::default()), Arc::new(AudioOut::default()));
+        let out = Arc::new(Fifo::new(8));
+        mixer.send(MixerCmd::FadeMs(0));
+        mixer.send(MixerCmd::AddOutput { id: 1, queue: Arc::clone(&out) });
+        mixer.send(MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0, input(2, &b, 1.0, false).0]));
+        let block = |m: &mut MixState, mixer: &Mixer, t: i64| {
+            drain(mixer.queues(), &mixer.settings, m);
+            feed(&a, 0.5);
+            feed(&b, 0.25);
+            m.tick(Tick(t));
+            mixed(&out).first().copied()
+        };
+        assert_eq!(block(&mut m, &mixer, 0), Some(0.5), "the first scene plays");
+        // The mixer starts a block after the first half of the switch is queued.
+        mixer.push(MixerCmd::Active { source: SourceId(1), active: false });
+        assert_eq!(block(&mut m, &mixer, 1), Some(0.5), "the half-sent switch waits");
+        mixer.push(MixerCmd::Active { source: SourceId(2), active: true });
+        mixer.commit();
+        assert_eq!(block(&mut m, &mixer, 2), Some(0.25), "the whole switch applies in one block");
+        // A command sent on its own after the switch applies at the next block.
+        mixer.send(MixerCmd::Gain { source: SourceId(2), gain: 2.0, muted: false });
+        assert_eq!(block(&mut m, &mixer, 3), Some(0.5));
+        assert!(m.waiting.iter().all(Option::is_none) && m.control.waiting.is_none(), "nothing is left waiting");
+    }
+
+    /// A scene switch stays whole when later commands fill the control queue while the mixer takes
+    /// it: whether the queue drops the switch's first command or, with the first already taken, its
+    /// second, the block keeps the old scene, and the input list that follows the drop brings the
+    /// new one.
+    #[test]
+    fn a_scene_switch_the_full_queue_cuts_short_waits_for_the_input_list_after_it() {
+        for first_taken in [false, true] {
+            let mut mixer = Mixer::detached();
+            let mut m = MixState::new(Arc::new(Levels::default()));
+            m.retired = Arc::clone(&mixer.retired);
+            m.retired_filters = Arc::clone(&mixer.retired_filters);
+            let (a, b) = (Arc::new(AudioOut::default()), Arc::new(AudioOut::default()));
+            let out = Arc::new(Fifo::new(8));
+            mixer.send(MixerCmd::FadeMs(0));
+            mixer.send(MixerCmd::AddOutput { id: 1, queue: Arc::clone(&out) });
+            mixer.send(MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0, input(2, &b, 1.0, false).0]));
+            drain(mixer.queues(), &mixer.settings, &mut m);
+            mixer.push(MixerCmd::Active { source: SourceId(1), active: false });
+            mixer.push(MixerCmd::Active { source: SourceId(2), active: true });
+            mixer.push(MixerCmd::Gain { source: SourceId(1), gain: 0.5, muted: false });
+            mixer.commit();
+            // The mixer reads the commit, and the sender fills the queue before it has taken the
+            // switch.
+            let read = AtomicU64::new(mixer.committed.load(Ordering::Relaxed));
+            if first_taken {
+                m.control.waiting = m.control.pop(mixer.queues().control);
+            }
+            let (filter, freed) = Scale::boxed(1.0);
+            mixer.push(MixerCmd::ReplaceFilter { source: SourceId(1), index: 0, instance: filter });
+            while mixer.control.len() < CONTROL_QUEUE {
+                mixer.push(MixerCmd::SyncOffset { source: SourceId(1), ms: 0 });
+            }
+            mixer.push(MixerCmd::Inputs(vec![input(1, &a, 0.5, false).0, input(2, &b, 1.0, true).0]));
+            assert_eq!(mixer.control_dropped(), 1, "the queue dropped one half of the switch");
+            mixer.commit();
+            let mut block = |queues: Queues<'_>, t: i64| {
+                drain(queues, &mixer.settings, &mut m);
+                feed(&a, 0.5);
+                feed(&b, 0.25);
+                m.tick(Tick(t));
+                mixed(&out).first().copied()
+            };
+            let midway = Queues { committed: &read, ..mixer.queues() };
+            assert_eq!(block(midway, 0), Some(0.5), "the old scene plays on, first taken: {first_taken}");
+            assert_eq!(block(mixer.queues(), 1), Some(0.25), "the new scene plays, first taken: {first_taken}");
+            assert!(!freed.load(Ordering::Relaxed), "the mixer thread freed a command's filter");
+            mixer.free_retired();
+            assert!(freed.load(Ordering::Relaxed), "the sender frees it");
+            // Commands after the input list apply on their own again.
+            mixer.send(MixerCmd::Active { source: SourceId(1), active: true });
+            let mut block = |t: i64| {
+                drain(mixer.queues(), &mixer.settings, &mut m);
+                feed(&a, 0.5);
+                feed(&b, 0.25);
+                m.tick(Tick(t));
+                mixed(&out).first().copied()
+            };
+            assert_eq!(block(2), Some(0.5), "a later command applies, first taken: {first_taken}");
+        }
+    }
+
     #[test]
     fn replaced_filters_are_freed_by_the_sender_and_unknown_places_send_the_filter_back() {
         let mut mixer = Mixer::detached();
@@ -1865,21 +2246,39 @@ mod tests {
         assert!(dropped.load(Ordering::Relaxed), "the sender frees them");
     }
 
-    /// The most commands that can retire something between two frees by the sender: one the mixer
-    /// took before the free and applies after it, a full control queue, and the sender's own
-    /// command, which finds room because the mixer took one more between the free and the push.
-    fn race_a_send(mixer: &Mixer, m: &mut MixState, mut cmd: impl FnMut() -> MixerCmd) {
-        let taken = Cmd::from(cmd());
-        for _ in 0..CONTROL_QUEUE {
-            mixer.control.push((0, cmd().into()));
-        }
-        mixer.free_retired();
-        if let Some((n, c)) = mixer.control.pop() {
-            m.apply_sent(n, c);
-        }
-        mixer.control.push((0, cmd().into()));
-        m.apply_sent(0, taken);
+    /// The most commands that can retire something between two frees by the sender: the ones the
+    /// mixer took before the free and applies after it (one that waited for a commit, a full
+    /// control queue, and one past the commit), a full control queue again, and the sender's own
+    /// command, which finds room because the mixer took the queue between the free and the push.
+    fn race_a_send(mixer: &mut Mixer, m: &mut MixState, mut cmd: impl FnMut() -> MixerCmd) {
+        let room = m.control.taken.capacity();
+        mixer.push(cmd());
         drain(mixer.queues(), &mixer.settings, m);
+        assert!(m.control.waiting.is_some(), "a command waits for its commit");
+        for _ in 0..CONTROL_QUEUE {
+            mixer.push(cmd());
+        }
+        mixer.commit();
+        let committed = mixer.committed.load(Ordering::Relaxed);
+        m.control.take(mixer.queues().control, committed);
+        assert_eq!(m.control.taken.len(), TAKEN_COMMANDS);
+        mixer.push(cmd());
+        m.control.take(mixer.queues().control, committed);
+        assert!(m.control.waiting.is_some(), "a command past the commit waits");
+        for _ in 0..CONTROL_QUEUE {
+            mixer.push(cmd());
+        }
+        mixer.commit();
+        // The last free before the mixer applies what it took.
+        mixer.free_retired();
+        m.apply_control();
+        m.control.take(mixer.queues().control, mixer.committed.load(Ordering::Relaxed));
+        // The sender freed before the mixer applied anything, so its push frees nothing more.
+        mixer.push_control(0, cmd().into());
+        m.apply_control();
+        drain(mixer.queues(), &mixer.settings, m);
+        assert_eq!(mixer.control_dropped(), 0);
+        assert_eq!(m.control.taken.capacity(), room, "the mixer thread made room for commands");
     }
 
     /// With the most filters waiting to crossfade, the replacements a send that races the mixer
@@ -1901,7 +2300,7 @@ mod tests {
             drain(mixer.queues(), &mixer.settings, &mut m);
         }
         assert_eq!(m.inputs[0].fading.len(), FADING_FILTERS);
-        race_a_send(&mixer, &mut m, || MixerCmd::ReplaceFilter { source: SourceId(1), index: 0, instance: scale() });
+        race_a_send(&mut mixer, &mut m, || MixerCmd::ReplaceFilter { source: SourceId(1), index: 0, instance: scale() });
         dropped.store(false, Ordering::Relaxed);
         feed(&a, 0.5);
         m.tick(Tick(0));
@@ -1943,11 +2342,11 @@ mod tests {
     /// The input lists a send that races the mixer leaves behind all go back to the sending thread.
     #[test]
     fn input_lists_retired_while_a_send_races_the_mixer_go_back_to_the_sender() {
-        let mixer = Mixer::detached();
+        let mut mixer = Mixer::detached();
         let mut m = MixState::new(Arc::new(Levels::default()));
         m.retired = Arc::clone(&mixer.retired);
         let a = Arc::new(AudioOut::default());
-        race_a_send(&mixer, &mut m, || MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0]));
+        race_a_send(&mut mixer, &mut m, || MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0]));
         assert_eq!(mixer.retired.dropped(), 0, "the queue of retired input lists overflowed");
     }
 
@@ -2542,13 +2941,121 @@ mod tests {
         drop(stems);
     }
 
+    /// A collection is replaced while audio tracks are recorded: the old taps are removed, the new
+    /// input list follows, and then the new taps. When the mixer read the commit of the input list
+    /// before the new taps replaced the removal in their queue, it plays and records the old
+    /// collection for one more block, so a new source with an old one's id never records into the
+    /// old file, and its own file starts with the first block the program plays of it.
+    #[test]
+    fn a_new_collection_s_inputs_wait_for_the_taps_that_replaced_the_removal_of_the_old_ones() {
+        let mut mixer = Mixer::detached();
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        m.retired_taps = Arc::clone(&mixer.retired_taps);
+        m.taps_applied = Arc::clone(&mixer.taps_applied);
+        let audio: [Arc<AudioOut>; 3] = std::array::from_fn(|_| Arc::new(AudioOut::default()));
+        let sets: [_; 3] = std::array::from_fn(|_| tapped(&[1]));
+        let stem = |n: usize| sets[n].1[0].pop().map(|b| b.samples[0]);
+        let block = |m: &mut MixState, queues: Queues<'_>, settings: &AtomicU64, t: i64| {
+            drain(queues, settings, m);
+            for (a, v) in audio.iter().zip([0.5, 0.25, 0.125]) {
+                feed(a, v);
+            }
+            m.tick(Tick(t));
+        };
+        mixer.send(MixerCmd::Inputs(vec![input(1, &audio[0], 1.0, true).0]));
+        mixer.send(MixerCmd::Taps { set: Some(Arc::clone(&sets[0].0)), generation: 1 });
+        block(&mut m, mixer.queues(), &mixer.settings, 0);
+        assert_eq!(stem(0), Some(0.5), "the first collection records");
+        for (n, t) in [(1, 1), (2, 2)] {
+            mixer.send(MixerCmd::Taps { set: None, generation: 2 * t });
+            mixer.send(MixerCmd::Inputs(vec![input(1, &audio[n], 1.0, true).0]));
+            // The mixer reads the commit, and the new taps arrive before it reads their queue.
+            let read = AtomicU64::new(mixer.committed.load(Ordering::Relaxed));
+            mixer.send(MixerCmd::Taps { set: Some(Arc::clone(&sets[n].0)), generation: 2 * t + 1 });
+            block(&mut m, Queues { committed: &read, ..mixer.queues() }, &mixer.settings, t as i64);
+            assert_eq!([stem(0), stem(1), stem(2)], [Some(0.5), None, None], "the first collection records on, replaced {n} times");
+            assert_eq!(mixer.taps_applied(), 1);
+        }
+        assert_eq!(mixer.retired_taps.len(), 1, "the sender frees the taps that were replaced while they waited");
+        block(&mut m, mixer.queues(), &mixer.settings, 3);
+        assert_eq!([stem(0), stem(1), stem(2)], [None, None, Some(0.125)], "the last collection records into its own file");
+        assert_eq!(mixer.taps_applied(), 5);
+    }
+
+    /// When the control queue dropped the new collection's input list, its taps do not record the
+    /// old sources the mixer still plays. A source whose tap stays the same records on.
+    #[test]
+    fn new_taps_wait_for_the_input_list_a_full_queue_dropped() {
+        let mut mixer = Mixer::detached();
+        let mut m = MixState::new(Arc::new(Levels::default()));
+        let (a, b, c) = (Arc::new(AudioOut::default()), Arc::new(AudioOut::default()), Arc::new(AudioOut::default()));
+        let (old, old_stems, _) = tapped(&[1, 2]);
+        let (_, new_stems, _) = tapped(&[1]);
+        let new = TapSet { program: None, inputs: vec![(SourceId(1), Arc::clone(&new_stems[0])), (SourceId(2), Arc::clone(&old_stems[1]))] };
+        mixer.send(MixerCmd::Inputs(vec![input(1, &a, 1.0, true).0, input(2, &b, 1.0, true).0]));
+        mixer.send(MixerCmd::Taps { set: Some(old), generation: 1 });
+        drain(mixer.queues(), &mixer.settings, &mut m);
+        let list = || MixerCmd::Inputs(vec![input(1, &c, 1.0, true).0, input(2, &b, 1.0, true).0]);
+        mixer.send(list());
+        for _ in 0..CONTROL_QUEUE {
+            mixer.send(MixerCmd::SyncOffset { source: SourceId(3), ms: 0 });
+        }
+        assert_eq!(mixer.control_dropped(), 1, "the queue dropped the input list");
+        mixer.send(MixerCmd::Taps { set: Some(Arc::new(new)), generation: 2 });
+        let mut block = |mixer: &Mixer, t: i64| {
+            drain(mixer.queues(), &mixer.settings, &mut m);
+            for (q, v) in [(&a, 0.5), (&b, 0.25), (&c, 0.125)] {
+                feed(q, v);
+            }
+            m.tick(Tick(t));
+            [&old_stems[0], &new_stems[0], &old_stems[1]].map(|s| s.pop().map(|b| b.samples[0]))
+        };
+        assert_eq!(block(&mixer, 0), [None, None, Some(0.25)], "the old source 1 is recorded nowhere");
+        mixer.send(list());
+        assert_eq!(block(&mixer, 1), [None, Some(0.125), Some(0.25)], "the new source 1 records into its own file");
+    }
+
     #[test]
     fn the_thread_runs_and_stops() {
-        let mut mixer = Mixer::spawn(MasterClock::new()).unwrap();
+        // The mixer thread reports each wait and then takes a block's time from the test. When the
+        // thread ends, by a panic too, `waits` disconnects, so no `recv` below can wait forever.
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let (due, times) = std::sync::mpsc::channel();
+        let (mut mixer, thread) = Mixer::start(move |_| {
+            waiting.send(()).ok()?;
+            times.recv().ok()
+        })
+        .unwrap();
+        waits.recv().expect("the mixer thread waits for its first block");
         let out = Arc::new(Fifo::new(64));
         mixer.send(MixerCmd::AddOutput { id: 7, queue: Arc::clone(&out) });
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(out.len() >= 3, "about 7 blocks in 150 ms, got {}", out.len());
+        for at in [10, 11, 15] {
+            due.send(Tick(at)).unwrap();
+            waits.recv().expect("the mixer thread waits for the next block");
+            assert_eq!(out.pop().map(|b| b.pts), Some(Tick(at)));
+            assert_eq!(out.len(), 0, "one block for each time");
+        }
+        // The thread is in its wait. It sees the stop when that wait returns, and ends without
+        // mixing a block or waiting again.
         drop(mixer);
+        due.send(Tick(16)).unwrap();
+        assert_eq!(waits.recv(), Err(std::sync::mpsc::RecvError), "the mixer thread waited again after the drop");
+        thread.join().expect("the mixer thread ends without a panic");
+        assert_eq!(out.len(), 0, "a drop during the wait mixes no block");
+    }
+
+    /// The mixer's pacer has one tick per block. The mixer's wait returns the pacer's ticks until
+    /// the stop flag is set.
+    #[test]
+    fn the_mixer_waits_on_the_pacer_at_the_block_rate() {
+        let pacer = block_pacer(MasterClock::new());
+        let next = pacer.peek();
+        assert_eq!(next.pts, Tick::from_units(next.index * BLOCK_FRAMES as i64, i64::from(SAMPLE_RATE)));
+        assert_eq!(paced(pacer)(&AtomicBool::new(true)), None, "a stopped wait returns no tick");
+        // A tick every microsecond, so the next one is due at once. The wait may skip ticks.
+        let fast = Pacer::new(MasterClock::new(), FrameRate::new(1_000_000, 1));
+        let first = fast.peek().pts;
+        let got = paced(fast)(&AtomicBool::new(false));
+        assert!(got >= Some(first), "{got:?} from a pacer whose next tick is {first:?}");
     }
 }

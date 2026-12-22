@@ -120,7 +120,9 @@ show PipeWire's devices by their descriptions, with the default device first.
 
 An Application audio capture source records what one application plays, and nothing else the
 computer plays. Its Properties list the running applications that have an audio session on any
-active playback device, sorted by name. The capture also records the processes the application
+active playback device, sorted by name. While the Properties window is open, the list shows an
+application that starts or quits as soon as the source lists the applications again, which it does
+about once a second. The capture also records the processes the application
 starts. The source names the application by its program file and folder, so it keeps capturing
 after the application quits and starts again, and after an update moves the program when no other
 program with that file name runs. Applications whose program files share a name are listed with
@@ -169,7 +171,7 @@ The camera source behaves as follows:
 | Situation | What happens |
 | --- | --- |
 | Format is Default | The camera opens at its largest picture up to 1920 × 1080 at 30 fps or more. |
-| A camera is plugged in or out while the Properties window is open | The lists update within about 3 seconds. |
+| A camera is plugged in or out while the Properties window is open | On Windows and Linux the lists update as soon as the system reports the change. On macOS they update within about 3 seconds. |
 | A saved camera is not plugged in | The camera shows as "(not connected)". |
 | The source's camera is unplugged on Windows or Linux | The source clears its picture at once, and the Properties window reports "the camera is not connected". The source does not try to open the camera while the system does not list it. |
 | The source's camera is plugged in on Windows or Linux | The source opens it at once. A camera unplugged and plugged in again so quickly that the system's list does not change is opened again as soon as its old stream fails. |
@@ -218,12 +220,12 @@ noise gate, compressor, limiter and a three-band equalizer.
 
 | Filter | What it does |
 | --- | --- |
-| Apply LUT | Changes a source's colors through a color lookup table, blended with the original colors by Amount (0 to 100%). The table comes from a `.cube` file (a 3D table of 2 to 90 colors a side, or a 1D table of up to 65536 entries, with its input range) or a `.png` picture (a row of n tiles of n x n pixels, or a square grid of tiles such as 512 x 512 pixels for 64 colors a side). Colors between the table's entries are blended from the nearest eight, and transparency is kept. A 1D table is read at up to 64 evenly spaced points per channel, blended from its two nearest entries, so detail in a longer table that falls between those points is not kept. Table values below 0 or above 1 are blended as they are, and only the result is clipped to 0 to 1. The file is read when the filter starts or its file changes; a file that could not be read is tried again at the next change to the scene collection. |
+| Apply LUT | Changes a source's colors through a color lookup table, blended with the original colors by Amount (0 to 100%). The table comes from a `.cube` file (a 3D table of 2 to 90 colors a side, or a 1D table of up to 65536 entries, with its input range) or a `.png` picture (a row of n tiles of n x n pixels, or a square grid of tiles such as 512 x 512 pixels for 64 colors a side). Colors between the table's entries are blended from the nearest eight, and transparency is kept. A 1D table is read at up to 64 evenly spaced points per channel, blended from its two nearest entries, so detail in a longer table that falls between those points is not kept. Table values below 0 or above 1 are blended as they are, and only the result is clipped to 0 to 1. The file is read on a thread of its own when the filter starts or its file changes, so the window keeps responding while a large file is read. Until a new file is read, the filter keeps drawing with the table it has; of the files chosen while one is read, only the last is read next. A file that cannot be read is reported, the filter keeps its table, and the file is tried again the next time the studio applies the filters' settings, which it does each time it sends the compositor a new plan: when the scene collection changes or another one is opened, when Safe Mode ends, when another filter finishes reading a file, when a transition ends, when the program is paused, its pause settings change or it resumes, when the pause screen's text or picture changes size, when the scenes or rate asked for with `scene.thumbnails` change, and when the video starts again after a change to the video settings or the graphics device. A read that stops on an internal error is reported the same way, and a later file is still read. |
 | Color correction | Sets gamma, contrast, brightness, saturation and opacity, and the white balance by temperature and tint. |
 | Chroma key | Makes the pixels near a key color transparent by their chroma distance from it, with key color spill reduction. |
 | Color key | Makes the pixels near a key color transparent by their RGB distance from it, with Similarity and Smoothness, and adjusts the rest by gamma, contrast, brightness and opacity. |
 | Crop and pad | Takes pixels off each edge of a source (a positive value), adds transparent pixels (a negative value), or shows one area of it. The source takes the new size in every scene. |
-| Image mask | Uses a picture file as an alpha mask (from its brightness or its alpha) or blends it with the source (multiply, add or subtract). The picture is stretched over the source or centered at its own size, and the filter then applies a color and an opacity. |
+| Image mask | Uses a picture file as an alpha mask (from its brightness or its alpha) or blends it with the source (multiply, add or subtract). The picture is stretched over the source or centered at its own size, and the filter then applies a color and an opacity. The picture is read on a thread of its own, so the window keeps responding while a large file is read. Until a new file is read, the filter keeps drawing the picture it has; of the files chosen while one is read, only the last is read next. A file that cannot be read is reported, the filter keeps its picture, and the file is tried again the next time the studio applies the filters' settings, which it does each time it sends the compositor a new plan: when the scene collection changes or another one is opened, when Safe Mode ends, when another filter finishes reading a file, when a transition ends, when the program is paused, its pause settings change or it resumes, when the pause screen's text or picture changes size, when the scenes or rate asked for with `scene.thumbnails` change, and when the video starts again after a change to the video settings or the graphics device. A read that stops on an internal error is reported the same way, and a later file is still read. |
 | Scroll | Moves a source's picture at a horizontal and a vertical speed in pixels per second. The picture repeats (Loop) or moves out once, in an area whose width and height can be limited. |
 | Sharpen | Makes edges crisper by a Sharpness from 0 to 1. |
 | Gain, noise gate, compressor, limiter and equalizer | Change the level and tone of a source's audio. The noise gate, compressor and limiter report how far they turn the audio down through [`filter.meter`](control-protocol.md#filtermeter). The limiter delays the audio by 248 samples (5.2 ms) at 48 kHz; the other four do not delay it. |
@@ -232,7 +234,9 @@ A change to an audio filter's settings replaces that filter alone. For one block
 21.3 ms at 48 kHz) the old and the new settings both process the audio, and the output crossfades
 from the old settings to the new ones. The source's other audio filters keep running, so the
 audio they still hold (a limiter's look-ahead, for example) plays on. When a running audio filter
-refuses new settings, it keeps its last settings and the error is shown.
+refuses new settings, it keeps its last settings and the error is shown. Switching the program
+scene does not start audio filters again either: a source that the new scene adds or removes
+fades in or out with its filters still running, so a compressor or limiter keeps its state.
 
 [MECHANICS.md](../MECHANICS.md#video) lists each filter's default values and limits.
 
@@ -289,13 +293,38 @@ counted. The MCP tool
 Monitored sources play on the device chosen in Settings › Audio. Monitoring works on Windows and
 macOS.
 
-Audio input capture and audio output capture stay in step with the mix when the device's clock
-runs a little fast or slow. Each of these sources keeps about 53 ms of audio waiting for the mixer
+Audio input capture, audio output capture and application audio capture stay in step with the mix
+when the device's clock runs a little fast or slow. Each of these sources keeps about 53 ms of audio waiting for the mixer
 (2.5 blocks of 1024 samples at 48 kHz). To hold that amount, it makes up to 0.1% more or fewer
 samples from the device's audio, and changes that amount by at most 20 parts per million per
 second. When the mixer starts reading the source, the source adds silence or drops its oldest
-audio to start at that amount. While the mixer does not read the source, the source keeps the
+audio to start at that amount. It does the same when the device sends audio again after more
+than a second without any. While the mixer does not read the source, the source keeps the
 rate it had.
+
+When the device runs more than 0.1% fast or slow, the rate alone cannot hold that amount. From 4
+seconds after the mixer starts reading, the source compares the samples it has made from the
+device with the samples the mixer reads in the same time, and checks whether they have gained or
+fallen behind by 0.2 blocks more than they would have with the rate at its 0.1% limit all along.
+The check does not depend on when the mixer reads, on the size of the device's buffers, or on the
+blocks the mixer drops from a full queue. A device 0.2% off is found about 9 seconds after the
+mixer starts reading, one 0.5% off or more about 5 to 6 seconds after, and one 0.11% off about 48
+seconds after; until then the mixer may still drop or miss blocks. Once the device is found, the
+source moves the rate to its limit, and while the amount waiting when the device's audio arrives
+is more than half a block away from 2.5 blocks, it drops or inserts 96 samples (2 ms) at the
+quietest point of the next block, at most once a block. An inserted run is a straight line
+between the samples on either side of it, at the quietest point that leaves room for the whole
+run before the end of the block. The runs keep up with a device up to 5% fast or slow
+with device buffers of up to 1024 samples, and up to 2% with buffers of 2048 samples. A device that loses or gains more than about 4 ms of
+audio at once also counts as past the limit for a few seconds, and gets runs until the amount
+waiting is back within half a block.
+
+Once runs have gone on for 30 seconds, the source's Properties window and the tooltip of its row
+in the Sources dock note that the device runs more than 0.1% fast and short quiet moments of its
+audio are dropped, or that it runs more than 0.1% slow and they are lengthened, from the latest
+runs. The note goes away five minutes after the last run. The note gives only the direction; the
+log records how many runs the source has dropped and inserted, at most once a minute. A device opened again starts both counts
+at zero.
 
 The mixer also makes six mix tracks, numbered 1 to 6. Each source with audio is assigned to any
 of them, and a new source goes to all six. A track holds the sources assigned to it at their
@@ -413,21 +442,37 @@ next free number up to 999, and the status bar names the file. A recording witho
 timeline file, and neither does a recording whose file could not be finished; the status bar says
 the markers could not be saved.
 
-The `marker.add` command marks the running recording and the running take of
-[audio tracks](#audio-tracks) at the same moment with one marker. Both outputs get the same name,
-"Marker N" for the session's Nth marker when none is given. A session lasts from the start of the
-first of the two outputs until both have stopped, and holds at most 10,000 markers (StudioCraft's
+Add Recording Marker also marks the [copy of the stream](#copy-of-the-stream) while a stream that
+saves one runs, and the menu item is available while a recording or such a stream runs. The copy
+numbers its own markers and holds at most 10,000 of them. When the stream stops, or the app closes
+during it, and the copy's file is finished, StudioCraft writes `<copy name>.otio` beside
+`Stream <date> <time>.mkv` by the same rules as for a recording: the clip is as long as the frames
+the stream's encoder was handed, a marker past the clip's end goes on its last frame, the time
+skipped while the computer was suspended is left out, and a file of that name is not replaced. When
+the disk fell behind before the copy got the stream's first packets, its file starts at a later
+keyframe: the timeline then leaves that opening out of the clip, places each marker in the file, and
+puts a marker from before the file's start on its first frame. When the disk fell behind near the
+stream's end and the file lost the stream's last packets, the clip ends at the file's last picture.
+A copy whose file could not be finished gets no timeline file, and a copy that fails while its stream
+runs takes no more markers. When a recording and a stream's copy
+both run, each gets the marker, and when one of them does not keep it, the other still does.
+
+The `marker.add` command marks the running recording, the running stream's copy and the running
+take of [audio tracks](#audio-tracks) at the same moment with one marker. Every output gets the same
+name, "Marker N" for the session's Nth marker when none is given. A session lasts from the start of
+the first of those outputs until all have stopped, and holds at most 10,000 markers (StudioCraft's
 own limit). When one output does not keep a marker, for example because 1,024 markers are waiting
-to be written to the take, the reply names the cause and the other output keeps it. `marker.list`
+to be written to the take, the reply names the cause and the others keep it. `marker.list`
 lists the session's markers, and after the session ends it lists that session's markers until the
 next session starts ([`marker.add` and `marker.list`](control-protocol.md#markeradd-and-markerlist)).
 
-The `marker.rename` command renames one of the session's markers in the recording and the take of
-audio tracks, while they run and after they have ended. While an output runs, the new name goes
-into the file it writes at its end: the recording's timeline, and the take's session file, which
+The `marker.rename` command renames one of the session's markers in the recording, the stream's
+copy and the take of audio tracks, while they run and after they have ended. While an output runs,
+the new name goes into the file it writes at its end: the timeline of the recording or the copy, and
+the take's session file, which
 repair after a crash writes with the new name too. After an output has ended, its timeline or
 session file is written again with the new name, through a temporary file and a rename. When one output cannot take the new name, for example because its file
-was changed in another app, the reply names the cause and the other output keeps the new name
+was changed in another app, the reply names the cause and the others keep the new name
 ([`marker.rename`](control-protocol.md#markerrename)).
 
 ### Replay buffer
@@ -714,6 +759,35 @@ not connected yet is unknown. Less than 10 GB free in the recording folder, a li
 chose, is a problem. Live captions that are off are a problem only when a Live Captions source is
 in the scene collection. The window does not show the check yet
 ([Control protocol](control-protocol.md#golivecheck)).
+
+### Copy of the stream
+
+With "Save a copy of the stream for posting as a video" checked in Settings › Stream, a stream also
+writes the same encoded pictures and sound it sends to an MKV file in the recording folder, named
+`Stream <date> <time>.mkv` after the time it started. The copy runs no encoder of its own. It
+starts at the stream's first keyframe, its times count from 0, and it keeps the stream's video and
+sound tracks. It is off by default, and a running stream keeps the setting it started with
+(`stream.save_copy_set`).
+
+For editing, turn on [Audio tracks](#audio-tracks) as well, with "Write them while" set to "The
+stream runs" or "A recording or the stream runs". A stream's take then keeps each source's sound in
+a WAV file of its own beside the copy, in `Stream <date> <time> Audio`, and `recordings.list` lists
+the take as the copy's. With "A recording runs", a stream alone writes no take. With "A recording
+or the stream runs", a recording that runs during the stream takes the take, and the take's files
+go beside the recording instead.
+
+The copy reads the stream's packets from a buffer of its own that holds up to 4 seconds, and the
+encoders and destinations do not wait for it. When the disk falls further behind than that, the
+copy leaves out packets up to the next keyframe and counts them. A file that cannot be made or
+written stops the copy, keeps what was written, and shows a notice once, and the stream goes on.
+When another file that holds data has taken the copy's name before the copy starts writing, the
+copy does not write to it and stops in the same way. When the stream stops, StudioCraft writes
+what the buffer holds and finishes the file, for up to 20 seconds. After that the copy stays
+unfinished, and the file may not play. A file that opens after those 20 seconds receives no data. A notice names the file when it is finished, with the packets left out when
+there were any. A stream with a copy can have at most 63 destinations.
+
+The copy needs a keyframe at least every 2 seconds, as a recording does. With a longer Keyframe
+interval in Settings › Stream, the stream starts without the copy and a notice says why.
 
 ### Pause screen
 
@@ -1048,7 +1122,7 @@ discards them.
 | General | Language, Check for updates at start, and Use system title bar (from the next start). |
 | Stream | Server, Stream key, Video bitrate, Audio bitrate, Video encoder and Keyframe interval, and the Pause screen section ([Pause screen](#pause-screen)). |
 | Output | Recording folder, Format, Quality, Video encoder and its settings, the `ffmpeg` program, Replay buffer length and Replay buffer memory limit. |
-| Audio | Monitoring device, the device monitored sources play on. |
+| Audio | Monitoring device, the device monitored sources play on. While the tab is shown, the list adds a device plugged in and drops a device unplugged within a few seconds. A chosen device that is unplugged stays chosen and is shown as not connected. |
 | Video | Canvas size (the presets include 1080 × 1920 for vertical video), Match display (sets the canvas size to the display the window is on or to a listed display. Once applied, the canvas follows that display when its resolution or scaling changes, until the canvas size is set another way. The display the window is on is followed only when no other listed display has its size), Output size, Output scale (100%, 75%, 66% or 50% of the canvas; an output size at one of these shares stays at that share when the canvas size changes) and Frames per second, and the Hardware acceleration section with Graphics adapter and Hardware encoder. Video settings can't change while recording, streaming or running the replay buffer or the virtual camera. |
 | Hotkeys | A shortcut for each command. |
 

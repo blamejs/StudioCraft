@@ -1,9 +1,177 @@
-//! Still pictures of the canvas as PNG files, for render previews.
+//! Still pictures of the canvas: asking the compositor for one, and PNG files of them for render
+//! previews.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
+use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
 
 use crate::{Capture, StudioError};
+
+/// Where the compositor's answer to one still capture request arrives.
+pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+
+/// Disconnects once the frame thread has taken a still capture request, whose caller stopped
+/// waiting for it, from the queue: [`CaptureRequest::done`]'s receiver.
+pub(crate) type Pending = Receiver<()>;
+
+/// One caller's series of still captures, each tried again after the one before it timed out.
+///
+/// A capture asked with [`crate::Studio::capture_try`] takes the answer to an earlier try of the
+/// same series, view, and compositor when that answer arrives within its wait. Use a new `Tries`
+/// for each picture. A series can return a picture drawn before the latest change to the canvas.
+/// Dropping the series frees the pictures held by its receivers.
+#[derive(Debug, Default)]
+pub struct Tries(Mutex<Vec<Kept>>);
+
+/// The receiver of a try that timed out, with the compositor mailbox and view it asked.
+#[derive(Debug)]
+struct Kept {
+    shared: Weak<RenderShared>,
+    view: View,
+    answer: Answer,
+}
+
+impl Tries {
+    /// A series no earlier capture belongs to.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drop receivers of compositors that no longer run and take the earliest one for `shared`
+    /// and `view`.
+    fn take(&self, shared: &Weak<RenderShared>, view: View) -> Option<Answer> {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|entry| entry.shared.strong_count() > 0);
+        let at = kept.iter().position(|entry| entry.shared.ptr_eq(shared) && entry.view == view)?;
+        Some(kept.remove(at).answer)
+    }
+
+    /// Keep the receiver of a try of `view` that timed out, ahead of later ones when `first`.
+    fn keep(&self, shared: &Weak<RenderShared>, view: View, answer: Answer, first: bool) {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = Kept { shared: shared.clone(), view, answer };
+        if first {
+            kept.insert(0, entry);
+        } else {
+            kept.push(entry);
+        }
+    }
+}
+
+/// Ask the compositor for a still picture of `view` after its next frame, and wait at most
+/// `timeout` for it.
+///
+/// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
+/// thread takes it. Its caller drops the receiver of the picture, so a picture that arrives late
+/// is freed at once, and keeps only the request's [`Pending`] in `given_up`. When the queue is
+/// full, the next call waits for the frame thread to take those requests before it asks again,
+/// so a caller that tries again after a timeout gets a picture drawn after its new request instead
+/// of [`StudioError::CaptureBusy`]. While the queue has room, it asks at once. Requests still in
+/// the queue when `timeout` ends stay in `given_up`. When a positive `timeout` has run out before
+/// the request is made, the call returns [`StudioError::CaptureTimeout`] without asking.
+pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Pending>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+    // A wait too long to add to the current time has no end.
+    ask_by(shared, given_up, view, timeout, Instant::now().checked_add(timeout))
+}
+
+/// [`ask`] with its end given as `deadline` (`None` for no end); `timeout` is the wait reported in
+/// [`StudioError::CaptureTimeout`].
+pub(crate) fn ask_by(
+    shared: &RenderShared,
+    given_up: &Mutex<Vec<Pending>>,
+    view: View,
+    timeout: Duration,
+    deadline: Option<Instant>,
+) -> Result<Capture, StudioError> {
+    ask_as(shared, given_up, view, timeout, deadline, None)
+}
+
+/// [`ask`] as a try of `tries`. A try that times out leaves the receiver of its picture in
+/// `tries`. When an earlier try of the same series, view, and compositor timed out, the next try
+/// waits within `timeout` for that answer.
+pub(crate) fn ask_again(
+    shared: &Arc<RenderShared>,
+    given_up: &Mutex<Vec<Pending>>,
+    view: View,
+    timeout: Duration,
+    tries: &Tries,
+) -> Result<Capture, StudioError> {
+    // A wait too long to add to the current time has no end.
+    ask_as(shared, given_up, view, timeout, Instant::now().checked_add(timeout), Some((tries, Arc::downgrade(shared))))
+}
+
+fn ask_as(
+    shared: &RenderShared,
+    given_up: &Mutex<Vec<Pending>>,
+    view: View,
+    timeout: Duration,
+    deadline: Option<Instant>,
+    tries: Option<(&Tries, Weak<RenderShared>)>,
+) -> Result<Capture, StudioError> {
+    let left = || deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+    if let Some((tries, shared)) = &tries
+        && let Some(answer) = tries.take(shared, view)
+    {
+        match answer.recv_timeout(left()) {
+            Ok(got) => return got.map_err(|e| StudioError::Gpu(e.to_string())),
+            Err(RecvTimeoutError::Timeout) => {
+                tries.keep(shared, view, answer, true);
+                return Err(StudioError::CaptureTimeout(timeout));
+            }
+            // Dropped unanswered because the frame thread stopped after taking it: ask again.
+            Err(RecvTimeoutError::Disconnected) => {}
+        }
+    }
+    let give_back = |mut rest: Vec<Pending>| given_up.lock().unwrap_or_else(|e| e.into_inner()).append(&mut rest);
+    // The lock is not held while waiting, so another caller is not kept waiting for this one.
+    let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
+    // Requests the frame thread has taken hold no place.
+    earlier.retain(|pending| matches!(pending.try_recv(), Err(TryRecvError::Empty)));
+    let (reply, answer) = sync_channel(1);
+    let (done, pending) = sync_channel(1);
+    let mut request = CaptureRequest { view, reply, done: Some(done) };
+    loop {
+        // A taken request is noticed even when no time is left, so the time is checked before
+        // each try: a request made now could not be waited for and would only hold a place in the
+        // queue. A zero `timeout` still asks.
+        if !timeout.is_zero() && left().is_zero() {
+            give_back(earlier);
+            return Err(StudioError::CaptureTimeout(timeout));
+        }
+        match shared.captures.push(request) {
+            Ok(()) => break,
+            Err(back) => request = back,
+        }
+        // The queue is full: wait for the frame thread to take a request given up earlier, which
+        // frees its place.
+        let Some(first) = earlier.first() else {
+            return Err(StudioError::CaptureBusy);
+        };
+        if let Err(RecvTimeoutError::Timeout) = first.recv_timeout(left()) {
+            give_back(earlier);
+            return Err(StudioError::CaptureTimeout(timeout));
+        }
+        earlier.remove(0);
+    }
+    give_back(earlier);
+    match answer.recv_timeout(left()) {
+        Ok(Ok(capture)) => Ok(capture),
+        Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
+        Err(RecvTimeoutError::Timeout) => {
+            given_up.lock().unwrap_or_else(|e| e.into_inner()).push(pending);
+            // A capture that is not a try drops the receiver, so a late picture is freed at once.
+            if let Some((tries, shared)) = &tries {
+                tries.keep(shared, view, answer, false);
+            }
+            Err(StudioError::CaptureTimeout(timeout))
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
+    }
+}
 
 /// Largest side of an encoded picture.
 pub const MAX_PNG_SIDE: u32 = 4096;

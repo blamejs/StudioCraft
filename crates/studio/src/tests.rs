@@ -1,5 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::json;
 use studiocraft_model::{Profile, SceneCollection};
@@ -55,14 +56,14 @@ fn switching_scenes_runs_the_transition() {
     assert!(s.transition_progress().is_none());
     s.run("scene.add", &json!({"name": "Second"})).unwrap();
     assert!(s.transition_progress().is_some(), "a new scene goes on the program");
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     assert!(s.transition_progress().is_none());
     s.run("scene.select", &json!({"scene": "Scene"})).unwrap();
     let p = s.transition_progress().expect("a fade runs");
     assert!((0.0..=1.0).contains(&p));
     assert_eq!(s.state_json()["transitioning"], json!(true));
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     assert!(s.transition_progress().is_none(), "the 300 ms fade has ended");
 }
@@ -109,6 +110,9 @@ fn a_cut_switches_at_once() {
 }
 
 mod scene_thumbnails {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
     use super::*;
 
     /// The source ids each requested scene picture draws, bottom to top, in slot order.
@@ -235,6 +239,188 @@ mod scene_thumbnails {
         s.run("scene.thumbnails", &json!({"scenes": ["Two"]})).unwrap();
         assert!(s.thumbnail_views().is_some());
     }
+
+    /// What a [`Later`] filter's work comes to at its next poll: its pass, or an error.
+    type Outcome = Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+
+    /// A video filter whose pass appears once the test finishes its work, as a filter that reads a
+    /// file on a thread of its own does. It counts the settings it takes, and is busy from when the
+    /// test sets `busy` until a poll takes the outcome.
+    struct Later {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+    }
+    impl studiocraft_plugin::Plugin for Later {
+        fn id(&self) -> &'static str {
+            "test_later"
+        }
+        fn name(&self) -> &'static str {
+            "Later"
+        }
+        fn schema(&self) -> studiocraft_plugin::SettingsSchema {
+            studiocraft_plugin::SettingsSchema::new(vec![])
+        }
+    }
+    impl studiocraft_plugin::Filter for Later {
+        fn target(&self) -> studiocraft_plugin::FilterTarget {
+            studiocraft_plugin::FilterTarget::Video
+        }
+        fn create(&self, _: &Settings) -> Result<Box<dyn studiocraft_plugin::FilterInstance>, PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(Box::new(LaterInstance {
+                outcome: Arc::clone(&self.outcome),
+                updates: Arc::clone(&self.updates),
+                busy: Arc::clone(&self.busy),
+                ready: false,
+            }))
+        }
+    }
+    struct LaterInstance {
+        outcome: Outcome,
+        updates: Arc<AtomicUsize>,
+        busy: Arc<AtomicBool>,
+        ready: bool,
+    }
+    impl studiocraft_plugin::FilterInstance for LaterInstance {
+        fn update(&mut self, _: &Settings) -> Result<(), PluginError> {
+            self.updates.fetch_add(1, SeqCst);
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<bool, PluginError> {
+            let outcome = self.outcome.lock().unwrap().take();
+            if outcome.is_some() {
+                self.busy.store(false, SeqCst);
+            }
+            match outcome {
+                None => Ok(false),
+                Some(Ok(())) => {
+                    self.ready = true;
+                    Ok(true)
+                }
+                Some(Err(e)) => Err(PluginError::Failed(e)),
+            }
+        }
+        fn busy(&self) -> bool {
+            self.busy.load(SeqCst)
+        }
+        fn video_effect(&self) -> Option<studiocraft_plugin::VideoEffect> {
+            let wgsl = "fn effect(color: vec4<f32>, uv: vec2<f32>, size: vec2<f32>, p0: vec4<f32>, p1: vec4<f32>) -> vec4<f32> { return color; }";
+            self.ready.then(|| studiocraft_plugin::VideoEffect::new("test_later", wgsl, [0.0; studiocraft_plugin::VIDEO_EFFECT_PARAMS]))
+        }
+    }
+
+    /// A studio that has the [`Later`] filter, with its outcome, its count of settings taken and
+    /// its busy flag.
+    fn later_studio() -> (Studio, Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let ffmpeg: FfmpegSetting = Arc::new(RwLock::new(String::new()));
+        let captions = Arc::new(CaptionBoard::new());
+        let mut registry = builtin_registry(&ffmpeg, &captions).unwrap();
+        let (outcome, updates, busy): (Outcome, Arc<AtomicUsize>, Arc<AtomicBool>) = Default::default();
+        let later = Later { outcome: Arc::clone(&outcome), updates: Arc::clone(&updates), busy: Arc::clone(&busy) };
+        registry.register_filter(Arc::new(later)).unwrap();
+        let s = Studio::new(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), small_profile(), Arc::new(registry), ffmpeg, captions);
+        (s, outcome, updates, busy)
+    }
+
+    /// A video filter whose pass changes after work it did off the interface thread reaches the
+    /// compositor at the next tick, without another change to the collection. Work that failed is
+    /// reported, and the filter takes its settings again at the next sync.
+    #[test]
+    fn a_filter_pass_finished_off_the_interface_thread_is_drawn_at_the_next_tick() {
+        let (mut s, outcome, updates, _) = later_studio();
+        s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        s.run("scene.thumbnails", &json!({"scenes": ["Scene"]})).unwrap();
+        s.tick();
+        let passes = |s: &Studio| {
+            let sent = s.video.as_ref().and_then(|v| v.thumbnails_sent.clone()).expect("the scene picture is asked for");
+            sent.scenes[0].items.iter().map(|i| i.effects.len()).sum::<usize>()
+        };
+        let sends = |s: &Studio| s.video.as_ref().map_or(0, |v| v.thumbnail_sends);
+        assert_eq!(passes(&s), 0, "the filter has no pass yet");
+        let before = sends(&s);
+        s.tick();
+        assert_eq!(sends(&s), before, "nothing changed");
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "the new pass is sent at once");
+        assert_eq!(passes(&s), 1);
+        s.take_notices();
+
+        let taken = updates.load(SeqCst);
+        *outcome.lock().unwrap() = Some(Err("the picture cannot be read".into()));
+        s.tick();
+        assert_eq!(sends(&s), before + 1, "a failure leaves the pass as it was");
+        let notices: Vec<String> = s.take_notices().iter().map(Notice::text).collect();
+        assert!(notices.iter().any(|n| n == "Later: the picture cannot be read"), "{notices:?}");
+        s.run("source.add", &json!({"kind": "color", "name": "Other"})).unwrap();
+        s.tick();
+        assert_eq!(updates.load(SeqCst), taken + 1, "the filter takes its settings again");
+    }
+
+    /// A picture taken while an enabled video filter of a shown source still reads its picture
+    /// would show the filter as it was, so the view is not settled until a poll takes the work.
+    #[test]
+    fn a_view_waits_for_a_shown_source_s_filter_to_finish_its_work() {
+        let (mut s, outcome, _, busy) = later_studio();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
+        s.tick();
+        wait_shown(&s, card);
+        assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
+
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+        let enable = |s: &mut Studio, enabled: bool| {
+            s.run("filter.enable", &json!({"source": "Card", "filter": filter, "enabled": enabled})).unwrap();
+            s.tick();
+        };
+        enable(&mut s, false);
+        assert!(s.view_settled(View::Program), "a disabled filter is not drawn");
+        enable(&mut s, true);
+        assert!(!s.view_settled(View::Program));
+        s.run("item.visible", &json!({"item": "Card", "visible": false})).unwrap();
+        s.tick();
+        assert!(s.view_settled(View::Program), "a hidden item is not drawn");
+        s.run("item.visible", &json!({"item": "Card", "visible": true})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program));
+
+        *outcome.lock().unwrap() = Some(Ok(()));
+        s.tick();
+        assert!(s.view_settled(View::Program), "the tick took the picture");
+    }
+
+    /// The pause screen is drawn in place of the program scene, so a filter of the scene under it
+    /// that still reads its file does not hold a picture of the program.
+    #[test]
+    fn a_paused_program_does_not_wait_for_a_filter_under_the_pause_screen() {
+        let (mut s, _, _, busy) = later_studio();
+        s.run("transition.set", &json!({"kind": "cut"})).unwrap();
+        let (out, _) = s.run("source.add", &json!({"kind": "color", "name": "Card"})).unwrap();
+        let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
+        s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
+        s.tick();
+        wait_shown(&s, card);
+        busy.store(true, SeqCst);
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the filter still reads its picture");
+
+        s.run("pause.start", &json!({"countdown_s": 0})).unwrap();
+        s.tick();
+        let Some(layers) = &s.pause_layers else { panic!("the pause screen runs") };
+        layers.wait_background_shown();
+        assert!(s.view_settled(View::Program), "the pause screen is drawn, not the scene under it");
+
+        s.run("pause.stop", &json!({})).unwrap();
+        s.tick();
+        assert!(!s.view_settled(View::Program), "the scene is drawn again and its filter still reads");
+    }
 }
 
 #[test]
@@ -284,7 +470,7 @@ fn session_events_list_scene_switches_pauses_and_resumes_in_order() {
 fn studio_mode_quick_transitions_apply_to_one_switch() {
     let mut s = headless();
     s.run("scene.add", &json!({"name": "Second"})).unwrap();
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     s.run("studio.toggle", &json!({})).unwrap();
     s.run("scene.select", &json!({"scene": "Scene"})).unwrap();
@@ -295,9 +481,8 @@ fn studio_mode_quick_transitions_apply_to_one_switch() {
     s.run("scene.select", &json!({"scene": "Second"})).unwrap();
     s.run("studio.transition", &json!({"ms": 1000})).unwrap();
     assert!(s.transition_progress().is_some(), "the collection's fade, for 1 s");
-    std::thread::sleep(Duration::from_millis(400));
-    s.tick();
-    assert!(s.transition_progress().is_some(), "still running after the usual 300 ms");
+    let Some(t) = &s.transition else { panic!("the collection's fade runs") };
+    assert_eq!(t.duration.0, tick_of(Duration::from_millis(1000)).0, "the requested 1 s, not the usual 300 ms");
 }
 
 #[test]
@@ -330,19 +515,72 @@ fn a_running_transition_unsettles_the_program_only() {
     assert!(s.view_settled(View::Preview), "the preview scene has no items and no transition");
 }
 
-/// Ticks `s` until `view` is settled, for at most five seconds.
+/// Moves the start of the running program transition back by `elapsed`, as though that much of
+/// it had played.
+fn play_transition(s: &mut Studio, elapsed: Duration) {
+    let Some(t) = &mut s.transition else { panic!("a transition runs") };
+    t.start = Tick(s.clock.now().0.saturating_sub(tick_of(elapsed).0));
+}
+
+/// Ends a running program transition, waits until every visible source in `view` that draws has
+/// published its first content or is failing, and tells whether `view` is settled.
 fn settle(s: &mut Studio, view: View) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        s.tick();
-        if s.view_settled(view) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if view == View::Program
+        && let Some(t) = &s.transition
+    {
+        let elapsed = duration_of(t.duration);
+        play_transition(s, elapsed);
     }
+    // The tick ends the transition and starts the sources of the scene the view shows.
+    s.tick();
+    let c = s.collection();
+    let scene = match view {
+        View::Program => c.program_scene,
+        View::Preview if s.engine.studio_mode() => c.edit_scene(true),
+        View::Preview => return s.view_settled(view),
+    };
+    let drawn: Vec<SourceId> = c
+        .scene(scene)
+        .map(|scene| {
+            scene
+                .items
+                .iter()
+                .filter(|i| {
+                    i.visible && c.source(i.source).and_then(|src| s.engine.registry().source(&src.kind).ok()).is_some_and(|p| p.caps().video)
+                })
+                .map(|i| i.source)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in drawn {
+        wait_answered(s, id);
+    }
+    s.view_settled(view)
+}
+
+/// Waits until the running source `id` has published its first content or is failing, and tells
+/// whether it has published.
+fn wait_answered(s: &Studio, id: SourceId) -> bool {
+    let Some(io) = s.sources.io(id) else { return false };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if s.notify_source_shown(id, tx) {
+        // A source that failed and recovered in the meantime sends again.
+        while !io.video.published() && !io.video.failed() {
+            rx.recv().unwrap();
+        }
+    }
+    io.video.published()
+}
+
+/// Waits until `source` has published its first content; a source that fails first fails the test.
+fn wait_shown(s: &Studio, source: SourceId) {
+    assert!(wait_answered(s, source), "the source shows nothing: {:?}", s.source_error(source));
+}
+
+/// Captures `view` at the compositor's next frame, however long that takes: with
+/// `Duration::MAX` the wait has no deadline.
+fn capture(s: &Studio, view: View) -> Result<Capture, StudioError> {
+    s.capture(view, Duration::MAX)
 }
 
 #[test]
@@ -449,6 +687,32 @@ fn a_dropped_mixer_command_is_followed_by_a_whole_input_list() {
     assert_eq!(s.mixer.control_dropped(), dropped + 3);
 }
 
+/// When the mixer's fader queue drops a move, the studio sends the gain of every source again: in
+/// the same refresh for a drop its own move causes, and on the next tick for one between
+/// refreshes. A mixer without a thread keeps its queue full, so each push drops one move.
+#[test]
+fn a_dropped_fader_move_is_followed_by_every_source_s_gain() {
+    use studiocraft_engine::mixer::{Mixer, MixerCmd};
+    let mut s = headless();
+    s.run("source.add", &json!({"kind": "audio_input", "name": "Mic"})).unwrap();
+    s.mixer = Mixer::detached();
+    s.run("source.volume", &json!({"source": "Mic", "gain": 0.5})).unwrap();
+    while s.mixer.gains_dropped() == 0 {
+        s.mixer.send(MixerCmd::Gain { source: SourceId(u64::MAX), gain: 1.0, muted: false });
+    }
+    let every = s.levels.len() as u64;
+    assert!(every > 0, "the studio mixes sources");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 1 + every, "the tick sent every gain");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 1 + every, "the gains brought the mixer in line");
+    s.run("source.volume", &json!({"source": "Mic", "gain": 0.25})).unwrap();
+    assert_eq!(s.mixer.gains_dropped(), 2 + 2 * every, "the move, then every gain");
+    s.tick();
+    assert_eq!(s.mixer.gains_dropped(), 2 + 2 * every);
+    assert_eq!(s.mixer.control_dropped(), 0, "no input list was needed");
+}
+
 #[test]
 fn interface_commands_come_back_as_actions() {
     let mut s = headless();
@@ -474,9 +738,9 @@ fn recording_needs_the_graphics_device() {
     assert!(s.output(OutputKind::Recording).is_none());
     assert_eq!(s.state_json()["recording"]["active"], json!(false));
     let e = s.run("record.marker", &json!({"name": "Goal"})).unwrap_err();
-    assert_eq!(e.to_string(), "no recording is running");
+    assert_eq!(e.to_string(), "neither a recording nor a stream's copy is running");
     let e = s.run("marker.add", &json!({"name": "Goal"})).unwrap_err();
-    assert_eq!(e.to_string(), "neither a recording nor a take of audio tracks is running");
+    assert_eq!(e.to_string(), "no recording, stream copy or take of audio tracks is running");
     let (v, _) = s.run("marker.list", &json!({})).unwrap();
     assert_eq!(v, json!({"running": false, "markers": []}));
     let e = s.run("marker.rename", &json!({"index": 1, "name": "Goal"})).unwrap_err();
@@ -563,25 +827,91 @@ fn the_golive_check_lists_each_item_and_changes_nothing() {
     assert!(s.run("golive.check", &json!({"fix": true})).is_err());
 }
 
-/// A thread that hands over each connection `listener` takes.
-fn connections(listener: std::net::TcpListener) -> std::sync::mpsc::Receiver<std::net::TcpStream> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for s in listener.incoming().flatten() {
-            if tx.send(s).is_err() {
-                return;
+/// The connections a stream's destination makes to `listener`, taken without blocking.
+fn connections(listener: std::net::TcpListener) -> Incoming {
+    listener.set_nonblocking(true).unwrap();
+    Incoming(listener)
+}
+
+/// A test's stream server. Each wait for a connection ends when one comes or when the studio side
+/// stops trying, so a test that loses its connection fails with a message.
+struct Incoming(std::net::TcpListener);
+
+impl Incoming {
+    /// The connection the running stream's destination `id` makes. Fails, with the destination's
+    /// state, when the destination stopped connecting without one.
+    #[track_caller]
+    fn from(&self, s: &Studio, id: &str) -> std::net::TcpStream {
+        use studiocraft_plugin::DestinationStatus;
+        self.wait(|| {
+            let status = s.stream_destinations().into_iter().find(|d| d.id == id).map(|d| d.status);
+            match status {
+                Some(DestinationStatus::Connecting | DestinationStatus::Live) => None,
+                other => Some(format!("destination `{id}` stopped connecting: {other:?}")),
             }
+        })
+    }
+
+    /// The connection of the automatic check of destination `id`, which starts, or waits for a
+    /// place among the process's checks, when the destination gives up. Fails when the
+    /// destination gave up and no check of it runs or waits.
+    #[track_caller]
+    fn check_of(&self, s: &Studio, id: &str) -> std::net::TcpStream {
+        use studiocraft_plugin::DestinationStatus;
+        self.wait(|| {
+            let status = s.stream_destinations().into_iter().find(|d| d.id == id).map(|d| d.status);
+            if matches!(status, Some(DestinationStatus::Connecting | DestinationStatus::Live)) {
+                return None;
+            }
+            // The check starts, or waits for a place, before the destination shows that it gave
+            // up. A waiting check, this one or another test's, may still start; one that starts
+            // is shown before it stops waiting, so the count is read first.
+            if diagnose::checks().waiting() > 0 {
+                return None;
+            }
+            match s.stream_destination_check(id) {
+                Some(diagnose::CheckState::Running { .. }) => None,
+                Some(diagnose::CheckState::Done(d)) => Some(format!("the latest check of `{id}` is done and none waits: {d:?}")),
+                None => Some(format!("destination `{id}` is {status:?} and no check of it runs")),
+            }
+        })
+    }
+
+    /// Takes connections until one comes, or until `stopped` gives the reason none will.
+    #[track_caller]
+    fn wait(&self, stopped: impl Fn() -> Option<String>) -> std::net::TcpStream {
+        loop {
+            if let Some(c) = self.accept() {
+                return c;
+            }
+            if let Some(why) = stopped() {
+                // A connection made before the other side stopped is already waiting to be taken.
+                match self.accept() {
+                    Some(c) => return c,
+                    None => panic!("{why}"),
+                }
+            }
+            std::thread::yield_now();
         }
-    });
-    rx
+    }
+
+    fn accept(&self) -> Option<std::net::TcpStream> {
+        match self.0.accept() {
+            Ok((c, _)) => {
+                // Some systems hand the listener's mode on to the connections it takes.
+                c.set_nonblocking(false).unwrap();
+                Some(c)
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => None,
+            Err(e) => panic!("the test server failed: {e}"),
+        }
+    }
 }
 
 #[test]
 fn a_running_streams_destinations_start_and_stop_one_at_a_time() {
     use studiocraft_model::{Destination, KeyRef};
     use studiocraft_plugin::DestinationStatus;
-    // Only a broken build waits this long for a connection that should come at once.
-    const GUARD: Duration = Duration::from_secs(60);
     let listen = || {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
@@ -600,7 +930,8 @@ fn a_running_streams_destinations_start_and_stop_one_at_a_time() {
     assert!(s.stream_destinations().is_empty());
     assert_eq!(s.stream_profile(), None);
     s.start_output(OutputKind::Streaming).unwrap();
-    let a_conn = a.recv_timeout(GUARD).expect("the destination that is on connects at the start");
+    // The destination that is on connects at the start.
+    let a_conn = a.from(&s, "a");
     let name = s.profile().name.clone();
     assert_eq!(s.stream_profile(), Some(name.as_str()), "the stream names the profile it started with");
     let status = |s: &Studio, id: &str| s.stream_destinations().into_iter().find(|d| d.id == id).map(|d| d.status);
@@ -616,7 +947,8 @@ fn a_running_streams_destinations_start_and_stop_one_at_a_time() {
     s.hold_stream_key("b", "late");
     assert!(s.stream_key_held("b") && !s.stream_key_held("late"));
     s.set_stream_destination("b", true).unwrap();
-    let b_conn = b.recv_timeout(GUARD).expect("the destination started connects");
+    // The destination started connects.
+    let b_conn = b.from(&s, "b");
     assert!(!matches!(status(&s, "b"), Some(DestinationStatus::Stopped | DestinationStatus::Failed(_))), "{:?}", status(&s, "b"));
     // Stopped while it connects; the outputs crate's tests follow the destination until it ends.
     s.set_stream_destination("b", false).unwrap();
@@ -654,8 +986,6 @@ fn a_running_streams_destinations_start_and_stop_one_at_a_time() {
 #[test]
 fn a_streams_automatic_check_follows_its_profile_and_ends_with_it() {
     use studiocraft_model::{Destination, KeyRef};
-    // Only a broken build waits this long for a connection that should come at once.
-    const GUARD: Duration = Duration::from_secs(60);
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
     let incoming = connections(l);
@@ -668,8 +998,8 @@ fn a_streams_automatic_check_follows_its_profile_and_ends_with_it() {
     s.start_output(OutputKind::Streaming).unwrap();
     // The stream's connection is closed, so the destination gives up and its connection is
     // checked: the check connects to the same port.
-    drop(incoming.recv_timeout(GUARD).expect("the stream connects"));
-    let _probe = incoming.recv_timeout(GUARD).expect("the check connects");
+    drop(incoming.from(&s, "a"));
+    let _probe = incoming.check_of(&s, "a");
     let automatic = |s: &Studio| match s.stream_destination_check("a") {
         Some(diagnose::CheckState::Running { automatic }) => Some(automatic),
         Some(diagnose::CheckState::Done(d)) => Some(d.automatic),
@@ -714,8 +1044,9 @@ fn a_streams_automatic_check_follows_its_profile_and_ends_with_it() {
         s.tick();
         std::thread::yield_now();
     }
-    drop(incoming.recv_timeout(GUARD).expect("the second stream connects"));
-    let _second_probe = incoming.recv_timeout(GUARD).expect("its check connects");
+    // The second stream connects, and so does its check.
+    drop(incoming.from(&s, "a"));
+    let _second_probe = incoming.check_of(&s, "a");
     assert_eq!(automatic(&s), Some(true));
     s.stop_output(OutputKind::Streaming);
     s.set_profile(first).unwrap();
@@ -770,9 +1101,7 @@ fn a_filled_source_that_shows_nothing_at_a_canvas_change_fills_it_once_it_shows_
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     let fill = studiocraft_model::Transform::fill(native, (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
@@ -853,9 +1182,7 @@ fn a_filled_source_flipped_while_it_waits_for_a_picture_still_fills_the_new_canv
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     s.run("item.transform", &json!({"item": item, "transform": studiocraft_model::Transform::fill(native, (1920, 1080)), "fit": "fill"})).unwrap();
     let video = Arc::clone(&s.sources.io(source).unwrap().video);
@@ -891,9 +1218,7 @@ fn restoring_a_profile_also_takes_back_placements_of_items_that_waited() {
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
     s.seal_history();
@@ -957,9 +1282,7 @@ fn an_undone_layout_places_no_waiting_item_that_it_left_in_place() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         added.push((item, Arc::clone(&s.sources.io(source).unwrap().video)));
     }
     let ((moved, _), (waiting, video)) = (added[0].clone(), added[1].clone());
@@ -992,9 +1315,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
         s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
         s.seal_history();
@@ -1031,9 +1352,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
     s.tick();
     s.run("edit.undo", &json!({})).unwrap();
     let source = s.collection().scenes[0].item(b).unwrap().source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     s.sources.io(source).unwrap().video.publish(picture());
     s.tick();
     assert_eq!(at(&s, b), wide, "the item that came back was placed");
@@ -1125,7 +1444,7 @@ fn captures_the_program_picture() {
     // The source thread publishes its first content shortly after it starts.
     let mut last = None;
     for _ in 0..200 {
-        let shot = s.capture(View::Program, Duration::from_secs(5)).unwrap();
+        let shot = capture(&s, View::Program).unwrap();
         assert_eq!((shot.width, shot.height, shot.rgba.len()), (320, 180, 320 * 180 * 4));
         let px = center(&shot);
         last = Some(px);
@@ -1161,7 +1480,7 @@ fn the_scope_feed_receives_small_copies_of_the_program() {
     // Each capture waits for a compositor frame, which also sends the scopes their copy.
     let mut got = None;
     for _ in 0..50 {
-        s.capture(View::Program, Duration::from_secs(5)).unwrap();
+        capture(&s, View::Program).unwrap();
         got = sink.pop();
         if got.is_some() {
             break;
@@ -1184,7 +1503,7 @@ fn a_settled_program_shows_the_new_scene_and_its_source() {
     s.run("source.add", &json!({"kind": "color", "scene": "Second", "name": "Red", "settings": {"color": "#ff0000", "width": 320, "height": 180}}))
         .unwrap();
     assert!(settle(&mut s, View::Program));
-    let shot = s.capture(View::Program, Duration::from_secs(5)).unwrap();
+    let shot = capture(&s, View::Program).unwrap();
     assert_eq!(center(&shot), [255, 0, 0, 255], "the fade has ended and the new source is drawn");
 }
 
@@ -1195,9 +1514,9 @@ fn captures_the_preview_in_studio_mode_only() {
         return;
     };
     let mut s = studio_with(Some(gpu), SceneCollection::new("Test", "Scene"), small_profile());
-    assert_eq!(s.capture(View::Preview, Duration::from_secs(5)), Err(StudioError::NoPreview));
+    assert_eq!(capture(&s, View::Preview), Err(StudioError::NoPreview));
     s.run("studio.toggle", &json!({})).unwrap();
-    let shot = s.capture(View::Preview, Duration::from_secs(5)).unwrap();
+    let shot = capture(&s, View::Preview).unwrap();
     assert_eq!((shot.width, shot.height), (320, 180));
 }
 
@@ -1206,6 +1525,197 @@ fn capturing_needs_the_graphics_device() {
     let s = headless();
     assert_eq!(s.capture(View::Program, Duration::from_millis(10)), Err(StudioError::NoGpu));
     assert_eq!(s.capture(View::Preview, Duration::from_millis(10)), Err(StudioError::NoGpu));
+}
+
+fn still(value: u8) -> Capture {
+    Capture { width: 1, height: 1, rgba: vec![value; 4] }
+}
+
+#[test]
+fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
+    // No frame thread runs: the test takes the requests and answers them itself.
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    let zero = || capture::ask(&shared, &given_up, View::Program, Duration::ZERO);
+    for _ in 0..=studiocraft_render::CAPTURE_SLOTS {
+        assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    }
+    assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
+    let asked_again = AtomicBool::new(false);
+    let got = std::thread::scope(|scope| {
+        let frame_thread = scope.spawn(|| {
+            // Every request is taken and answered, so the waiting call always returns.
+            let mut taken = 0;
+            while !asked_again.load(Ordering::Acquire) {
+                if let Some(request) = shared.captures.pop() {
+                    taken += 1;
+                    let _ = request.reply.send(Ok(still(taken)));
+                }
+                std::thread::yield_now();
+            }
+        });
+        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
+        asked_again.store(true, Ordering::Release);
+        frame_thread.join().unwrap();
+        got
+    });
+    // The frame thread takes requests in order, so the third one taken is the call's own.
+    assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
+    assert!(shared.captures.is_empty());
+    assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the requests taken are dropped and only the new one is kept");
+}
+
+#[test]
+fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let asked = shared.captures.pop().unwrap();
+    assert_eq!(asked.view, View::Preview);
+    assert!(asked.reply.send(Ok(still(3))).is_err(), "a picture that arrives after its caller gave up is not kept");
+    drop(asked);
+    assert_eq!(given_up.lock().unwrap().len(), 1);
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1);
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
+}
+
+#[test]
+fn a_capture_asks_at_once_while_the_queue_has_room() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The earlier request is still in the queue, which has room for one more.
+    assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 2, "the call asked without waiting for the earlier request");
+    assert_eq!(given_up.lock().unwrap().len(), 2);
+    // Once the frame thread has taken the earlier request, the next call drops it.
+    let mut reading = shared.captures.pop().unwrap();
+    assert_eq!(reading.view, View::Program);
+    reading.done = None;
+    drop(shared.captures.pop());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(given_up.lock().unwrap().len(), 1, "only the new request is kept");
+    drop(reading);
+}
+
+#[test]
+fn a_capture_whose_time_ran_out_does_not_ask() {
+    let shared = RenderShared::default();
+    let given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    // The frame thread has taken the earlier request, but the call's end has passed before it looks.
+    drop(shared.captures.pop().unwrap());
+    let timeout = Duration::from_secs(1);
+    let got = capture::ask_by(&shared, &given_up, View::Program, timeout, Some(Instant::now()));
+    assert_eq!(got, Err(StudioError::CaptureTimeout(timeout)));
+    assert!(shared.captures.is_empty(), "no request is left that nobody waits for");
+    assert!(given_up.lock().unwrap().is_empty(), "the request taken is dropped and no new one is kept");
+}
+
+#[test]
+fn a_try_takes_the_late_answer_to_an_earlier_try_of_its_series() {
+    // No frame thread runs: the test takes the request and answers it itself, after two tries
+    // have timed out, as when one frame round trip takes longer than a try's wait.
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    let first = shared.captures.pop().unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert!(shared.captures.is_empty(), "a try waiting for the earlier answer adds no request");
+    first.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert!(shared.captures.is_empty(), "the try that takes the earlier answer does not ask again");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert_eq!(shared.captures.len(), 1, "with the earlier answer taken, the next try asks");
+}
+
+#[test]
+fn a_try_returns_the_error_its_earlier_try_was_answered_with() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let error = studiocraft_render::RenderError::Device("the copy failed".into());
+    let expected = Err(StudioError::Gpu(error.to_string()));
+    shared.captures.pop().unwrap().reply.send(Err(error)).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), expected);
+    assert!(shared.captures.is_empty());
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    assert_eq!(shared.captures.len(), 1, "with the earlier answer taken, the next try asks");
+}
+
+#[test]
+fn a_try_drops_late_answers_that_are_not_its_own() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    // Each try below leaves the late answer before it alone, asks again and times out. Whether the
+    // late answer found a receiver that kept it:
+    let answer_late = |value| shared.captures.pop().unwrap().reply.send(Ok(still(value))).is_ok();
+    // An answer to a capture that is not a try of any series.
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    assert!(!answer_late(1), "a capture that is not a try keeps no picture");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of the same series for the other view.
+    assert!(answer_late(2), "a try keeps the receiver of its picture");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &tries), timed_out);
+    // An answer to a try of another series.
+    assert!(answer_late(3));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Preview, Duration::ZERO, &capture::Tries::new()), timed_out);
+    assert_eq!(shared.captures.len(), 1, "the last try asked again");
+    // The series still holds the answer to its try of the program.
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(2)));
+    assert_eq!(shared.captures.len(), 1);
+}
+
+#[test]
+fn a_late_picture_is_freed_once_its_series_is_dropped() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Err(StudioError::CaptureTimeout(Duration::ZERO)));
+    let request = shared.captures.pop().unwrap();
+    drop(tries);
+    assert!(request.reply.send(Ok(still(1))).is_err(), "no receiver is left to hold the picture");
+    assert_eq!(given_up.lock().unwrap().len(), 1, "the request still counts as given up");
+}
+
+#[test]
+fn a_try_does_not_take_an_answer_from_a_replaced_compositor() {
+    let original = Arc::new(RenderShared::default());
+    let original_given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&original, &original_given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    original.captures.pop().unwrap().reply.send(Ok(still(1))).unwrap();
+
+    let replacement = Arc::new(RenderShared::default());
+    let replacement_given_up = Mutex::new(Vec::new());
+    assert_eq!(capture::ask_again(&replacement, &replacement_given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    assert_eq!(replacement.captures.len(), 1);
+    // While the first compositor still exists, its answer stays with the series.
+    assert_eq!(capture::ask_again(&original, &original_given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+}
+
+#[test]
+fn a_try_takes_its_earlier_answer_after_another_capture_ran_in_between() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    // The frame thread has taken the try's request and is still reading the picture back.
+    let mut reading = shared.captures.pop().unwrap();
+    reading.done = None;
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    reading.reply.send(Ok(still(1))).unwrap();
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), Ok(still(1)));
+    assert_eq!(shared.captures.len(), 1, "only the capture in between asked");
 }
 
 #[test]
@@ -1260,27 +1770,22 @@ fn records_a_file() {
     assert!(state.target.ends_with(".mkv"), "{}", state.target);
     let (marker, _) = s.run("record.marker", &json!({"name": "Goal"})).unwrap();
     assert_eq!(marker["name"], json!("Goal"));
-    std::thread::sleep(Duration::from_millis(1500));
+    // Each capture waits for a compositor frame, which also sends the recording its frame: one
+    // second of frames at the profile's 30 frames a second.
+    for _ in 0..30 {
+        capture(&s, View::Program).unwrap();
+    }
     s.tick();
     s.run("record.stop", &json!({})).unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
-    let (mut saved, mut markers) = (None, None);
-    while Instant::now() < until && (saved.is_none() || markers.is_none()) {
-        s.tick();
-        for n in s.take_notices() {
-            if n.text().starts_with("Recording saved") {
-                saved = Some(n);
-            } else if n.text().starts_with("Markers saved") {
-                markers = Some(n);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let saved = saved.expect("the recording finishes");
-    assert!(!saved.error);
+    // Wait for the recording and its marker file to be finished, as the studio does when it closes.
+    s.outputs.stop_all_blocking();
+    assert!(!s.outputs.take_unfinished(OutputKind::Recording, &state.target), "the recording finishes cleanly");
+    let now = s.clock.now();
+    s.finish_recording_markers_blocking(now);
     let size = std::fs::metadata(&state.target).map(|m| m.len()).unwrap_or(0);
     assert!(size > 1000, "{} is {size} bytes", state.target);
-    assert!(markers.is_some_and(|n| !n.error), "the marker file is written");
+    let notices = s.take_notices();
+    assert!(notices.iter().any(|n| n.text().starts_with("Markers saved") && !n.error), "the marker file is written");
     let timeline = std::fs::read_to_string(std::path::Path::new(&state.target).with_extension("otio")).unwrap();
     assert!(timeline.contains("\"Goal\""), "{timeline}");
     drop(s);
@@ -2052,6 +2557,123 @@ mod audio_tracks {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The running take's `Audio Files` folder, once its disk thread has made it.
+    fn take_files(s: &mut Studio) -> std::path::PathBuf {
+        let mut spins = 0u64;
+        loop {
+            if let Some(files) = s.audio_tracks_take().and_then(|t| t.dir()) {
+                return files.to_path_buf();
+            }
+            spins += 1;
+            assert!(spins < 50_000_000, "the take never made its folder");
+            s.tick();
+            std::thread::yield_now();
+        }
+    }
+
+    /// Tick until the stream has finished stopping.
+    fn stream_stopped(s: &mut Studio) {
+        let mut spins = 0u64;
+        while s.output(OutputKind::Streaming).is_some() {
+            spins += 1;
+            assert!(spins < 200_000_000, "the stream never finished stopping");
+            s.tick();
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_streams_take_is_named_after_its_copy() {
+        a_streams_take_is_named_after_its_copy_when(true);
+    }
+
+    #[test]
+    fn a_take_started_during_a_stream_is_named_after_its_copy() {
+        a_streams_take_is_named_after_its_copy_when(false);
+    }
+
+    #[test]
+    fn a_stream_whose_keyframes_are_too_far_apart_starts_without_a_copy() {
+        use studiocraft_model::{Destination, KeyRef};
+        let temp = tempfile::tempdir().unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
+        let incoming = connections(l);
+        let mut p = small_profile();
+        p.output.folder = temp.path().to_string_lossy().into_owned();
+        p.stream.key = "profile-key".into();
+        p.stream.save_copy = true;
+        p.stream.keyframe_interval_s = studiocraft_encode::h264::RECORDING_KEYFRAME_S + 1;
+        p.stream.destinations = vec![Destination { id: "a".into(), server: url, key: KeyRef::Profile, ..Destination::default() }];
+        let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+        s.take_notices();
+        s.start_output(OutputKind::Streaming).unwrap();
+        let conn = incoming.from(&s, "a");
+        assert!(s.outputs.stream_copy().is_none(), "the stream has no copy");
+        let notices = s.take_notices();
+        assert!(
+            notices.iter().any(|n| n.error && n.template.starts_with("The stream starts without a copy: a copy needs a keyframe")),
+            "{:?}",
+            notices.iter().map(|n| n.template).collect::<Vec<_>>()
+        );
+        let files: Vec<_> = std::fs::read_dir(temp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(files.is_empty(), "no file was reserved for the copy: {files:?}");
+        drop(conn);
+        s.stop_output(OutputKind::Streaming);
+        stream_stopped(&mut s);
+        drop(s);
+    }
+
+    /// A stream with a copy runs, with audio tracks on from its start (`at_start`) or turned on
+    /// while it runs: the take is named after the copy.
+    fn a_streams_take_is_named_after_its_copy_when(at_start: bool) {
+        use studiocraft_model::{Destination, KeyRef};
+        // Declared before the studio, so the folder is removed after the studio stops, and also when
+        // an assertion fails.
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        // The names of the next two minutes are taken, so the copy's name has a number.
+        let now = chrono::Local::now();
+        for s in 0..120 {
+            let stamp = (now + chrono::TimeDelta::seconds(s)).format("%Y-%m-%d %H-%M-%S");
+            std::fs::write(dir.join(format!("Stream {stamp}.mkv")), b"older").unwrap();
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
+        let incoming = connections(l);
+        let mut p = small_profile();
+        p.output.folder = dir.to_string_lossy().into_owned();
+        p.audio_tracks.enabled = at_start;
+        p.audio_tracks.when = AudioTracksWhen::Streaming;
+        p.audio_tracks.buffer_mib = 16;
+        p.stream.key = "profile-key".into();
+        p.stream.save_copy = true;
+        p.stream.destinations = vec![Destination { id: "a".into(), server: url, key: KeyRef::Profile, ..Destination::default() }];
+        let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+        s.run("source.add", &json!({"kind": "audio_input", "name": "Mic"})).unwrap();
+        s.run("source.add", &json!({"kind": "audio_output", "name": "Desk"})).unwrap();
+        s.start_output(OutputKind::Streaming).unwrap();
+        let conn = incoming.from(&s, "a");
+        let copy = s.outputs.stream_copy().expect("the stream has a copy").path;
+        let stem = copy.file_stem().unwrap().to_string_lossy().into_owned();
+        assert!(stem.starts_with("Stream ") && stem.ends_with(" (2)"), "{stem}");
+        if !at_start {
+            assert!(s.audio_tracks_take().is_none());
+            let mut p = s.profile().clone();
+            p.audio_tracks.enabled = true;
+            s.set_profile(p).unwrap();
+            s.tick();
+        }
+        armed(&mut s);
+        // The take's disk thread makes its folder after the take is ready.
+        assert_eq!(take_files(&mut s), dir.join(format!("{stem} Audio")).join("Audio Files"), "the take has the copy's name");
+        drop(conn);
+        s.stop_output(OutputKind::Streaming);
+        stream_stopped(&mut s);
+        s.finish_audio_tracks_blocking();
+        drop(s);
+    }
+
     #[test]
     fn a_take_handed_to_an_output_that_fails_opens_when_nothing_follows_it() {
         let (mut s, dir) = studio("handoff-fails", true);
@@ -2212,7 +2834,7 @@ mod audio_tracks {
         assert_eq!(list["running"], json!(false));
         assert_eq!(list["markers"].as_array().unwrap().len(), 2);
         let e = s.run("marker.add", &json!({})).unwrap_err().to_string();
-        assert_eq!(e, "neither a recording nor a take of audio tracks is running");
+        assert_eq!(e, "no recording, stream copy or take of audio tracks is running");
         s.test_streaming = true;
         s.tick();
         armed(&mut s);
@@ -2728,12 +3350,22 @@ mod pause_screen {
         s.run("pause.start", &json!({"countdown_s": 600})).unwrap();
         assert!(s.transition.is_none(), "a cut shows the pause screen at once");
         s.run("transition.set", &json!({"kind": "fade"})).unwrap();
-        let (status, _) = s.run("pause.start", &json!({"countdown_s": 30, "at_zero": "resume"})).unwrap();
+        // An hour's countdown, so that it has not run out when the minute is added.
+        let (status, _) = s.run("pause.start", &json!({"countdown_s": 3600, "at_zero": "resume"})).unwrap();
         assert!(s.transition.is_none(), "no new transition while paused");
-        assert_eq!(status["countdown"]["total_s"], json!(30));
+        assert_eq!(status["countdown"]["total_s"], json!(3600));
         assert_eq!(status["countdown"]["at_zero"], json!("resume"));
+        let set = s.pause.as_ref().and_then(|p| p.deadline_ms);
         let (status, _) = s.run("pause.extend", &json!({"seconds": 60})).unwrap();
-        assert_eq!(status["countdown"]["total_s"], json!(90));
+        // The countdown's end moves by the minute.
+        let end = s.pause.as_ref().and_then(|p| p.deadline_ms);
+        assert_eq!(end, set.map(|d| d + 60_000), "the minute is added to the time left");
+        // The length the status reports is the time left when the minute was added, rounded up to a
+        // whole second: at most an hour and a minute, and no less than the time left when the status
+        // was read.
+        let total_ms = status["countdown"]["total_s"].as_u64().map(|s| s * 1000);
+        let left = status["countdown"]["remaining_ms"].as_u64();
+        assert!(total_ms.zip(left).is_some_and(|(total, left)| total >= left && total <= 3_660_000), "the length counts the added minute: {status}");
     }
 
     #[test]
@@ -2775,6 +3407,59 @@ mod pause_screen {
         s.run("pause.stop", &json!({})).unwrap();
         assert!(s.hold_fade.is_some_and(|h| !h.down), "resuming brings the scene's audio back");
         assert_eq!(s.profile().pause, before);
+    }
+
+    /// Every param `pause.start` takes.
+    const START_KEYS: [&str; 10] = ["media", "countdown_s", "text", "zero_text", "at_zero", "anchor", "size_pct", "fit", "background", "mute_scene"];
+
+    #[test]
+    fn the_status_reports_every_setting_the_running_pause_uses() {
+        let mut s = headless();
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("break.png").to_string_lossy().into_owned();
+        let given = json!({
+            "media": media, "countdown_s": 240, "text": "Starting again in {time}", "zero_text": "Any moment now", "at_zero": "resume",
+            "anchor": "bottom_right", "size_pct": 9, "fit": "stretch", "background": "#10203040", "mute_scene": false
+        });
+        let profile = s.profile().pause.clone();
+        let defaults = json!({
+            "media": profile.media, "countdown_s": profile.countdown_s, "text": profile.text, "zero_text": profile.zero_text,
+            "at_zero": profile.at_zero.id(), "anchor": profile.anchor.id(), "size_pct": profile.size_pct, "fit": profile.fit,
+            "background": profile.background, "mute_scene": profile.mute_scene
+        });
+        // Each value differs from the profile's, so a status that reports the profile fails.
+        for key in START_KEYS {
+            assert_ne!(given[key], defaults[key], "{key}");
+        }
+        s.run("pause.start", &given).unwrap();
+        let (status, _) = s.run("pause.status", &json!({})).unwrap();
+        for key in START_KEYS {
+            assert_eq!(status[key], given[key], "{key}: {status}");
+        }
+
+        // A value given while paused shows at once, and the values not given stay.
+        let (status, _) = s.run("pause.start", &json!({"anchor": "center", "size_pct": 3, "countdown_s": 0})).unwrap();
+        assert_eq!((&status["anchor"], &status["size_pct"], &status["countdown_s"]), (&json!("center"), &json!(3), &json!(0)));
+        assert_eq!((&status["text"], &status["at_zero"]), (&given["text"], &given["at_zero"]), "{status}");
+        assert_eq!(status["countdown"], Value::Null, "{status}");
+        // Added time is the countdown's new length.
+        let (status, _) = s.run("pause.extend", &json!({"seconds": 90})).unwrap();
+        assert_eq!(status["countdown_s"], json!(90), "{status}");
+
+        // The settings read back are accepted by pause.start and leave the settings the same.
+        let back: serde_json::Map<String, Value> = START_KEYS.iter().map(|k| ((*k).to_owned(), status[*k].clone())).collect();
+        let before = s.pause.as_ref().map(|p| p.settings.clone());
+        s.run("pause.start", &Value::Object(back)).unwrap();
+        assert_eq!(s.pause.as_ref().map(|p| p.settings.clone()), before);
+        s.run("pause.stop", &json!({})).unwrap();
+
+        // A pause that gives no values reports the profile's settings.
+        let (status, _) = s.run("pause.start", &json!({})).unwrap();
+        for key in START_KEYS {
+            assert_eq!(status[key], defaults[key], "{key}: {status}");
+        }
+        s.run("pause.stop", &json!({})).unwrap();
+        assert_eq!(s.run("pause.status", &json!({})).unwrap().0, json!({"paused": false}), "a resumed program reports no settings");
     }
 
     #[test]
@@ -3061,8 +3746,10 @@ mod pause_screen {
         let (status, _) = s.run("pause.start", &json!({"media": media, "countdown_s": 60})).unwrap();
         assert_eq!((status["paused"].clone(), status["countdown"]["total_s"].clone()), (json!(true), json!(60)), "{status}");
         assert_eq!(program_sources(&mut s).first(), Some(&BACKGROUND), "the background is up");
-        let now = s.now_ms();
-        assert_eq!(s.pause.as_ref().and_then(|p| p.text(now)).as_deref(), Some("Back in 1:00"), "the countdown is up");
+        // The text at the moment the pause started, so the time that has passed since does not
+        // change it.
+        let text = s.pause.as_ref().and_then(|p| p.text(p.since_ms));
+        assert_eq!(text.as_deref(), Some("Back in 1:00"), "the countdown is up");
         let error = match s.pause_json()["media_error"].as_str() {
             // The error was already stored.
             Some(e) => e.to_owned(),
@@ -3238,7 +3925,7 @@ mod virtual_camera {
         // Each capture waits for a compositor frame, which also sends the camera its copy.
         let mut got = None;
         for _ in 0..50 {
-            s.capture(View::Program, Duration::from_secs(5)).unwrap();
+            capture(&s, View::Program).unwrap();
             got = queue.pop();
             if got.is_some() {
                 break;

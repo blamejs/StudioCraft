@@ -30,7 +30,7 @@ pub use filter::{
 };
 pub use output::{
     AddressOutcome, Cause, DestinationCounts, DestinationState, DestinationStatus, Failure, Output, OutputInstance, OutputJob, OutputStatus,
-    ReplayClip, VideoFormat,
+    ReplayClip, StreamCopyState, VideoFormat,
 };
 pub use registry::Registry;
 pub use source::{AUDIO_QUEUE_BLOCKS, AudioOut, Pace, Source, SourceCaps, SourceInstance, SourceIo, VideoContent, VideoOut};
@@ -81,6 +81,14 @@ pub trait Plugin: Send + Sync {
     /// out), quick enough to read every few seconds. `None` when the lists do not change on
     /// their own.
     fn lists_stamp(&self) -> Option<u64> {
+        None
+    }
+    /// A value that changes when the system reports that the devices the schema lists changed,
+    /// read without waiting on the system or on another thread, so an open Properties window
+    /// reads it every frame. `None` while the system sends no such notices, or while the plug-in
+    /// cannot list the devices from them; the window then reads [`Plugin::lists_stamp`] every few
+    /// seconds instead.
+    fn lists_generation(&self) -> Option<u64> {
         None
     }
     /// Settings written by version `from` brought up to [`Plugin::version`].

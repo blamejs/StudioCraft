@@ -1,13 +1,14 @@
-//! Sharing and publishing neither allocate nor free memory in steady state. This file holds one
-//! test, so no other test in the same process allocates while it counts.
+//! Sharing and publishing neither allocate nor free memory in steady state. The counter counts
+//! only this test's thread, so the test harness's own allocations on its main thread are not
+//! counted.
 
 use std::alloc::System;
 
+use alloc_count::{AllocCounter, AllocSnapshot};
 use craft_packet::{Fanout, Info, PacketPool, Receiver, RecvError, RingConfig};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 const SUBSCRIBERS: usize = 8;
 const VIDEO_BYTES: usize = 12_500;
@@ -64,15 +65,15 @@ fn sharing_and_publishing_allocate_nothing_in_steady_state() {
     }
     let made = pool.made();
     assert!(made > 1000, "the pool made {made} packets");
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     let mut delivered = 0;
     for s in 12..72 {
         delivered += second(s, &mut pool, &mut fanout, &mut fast, &mut video, &audio).unwrap();
     }
-    let change = region.change();
-    assert_eq!(change.allocations, 0, "allocations while publishing: {change:?}");
-    assert_eq!(change.reallocations, 0, "reallocations while publishing: {change:?}");
-    assert_eq!(change.deallocations, 0, "deallocations while publishing: {change:?}");
+    let change = snapshot.elapsed();
+    assert_eq!(change.alloc_calls, 0, "allocations while publishing: {change:?}");
+    assert_eq!(change.realloc_calls, 0, "reallocations while publishing: {change:?}");
+    assert_eq!(change.dealloc_calls, 0, "deallocations while publishing: {change:?}");
     assert_eq!(pool.made(), made);
     assert_eq!(delivered, 60 * 120 * (SUBSCRIBERS - 1));
     let st = slow.stats();

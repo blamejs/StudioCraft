@@ -1,15 +1,15 @@
 //! Chunking messages neither allocates nor frees memory once each chunk stream has sent its first
-//! message. This file holds one test, so no other test in the same process allocates while it
-//! counts.
+//! message. The counter counts only this test's thread, so the test harness's own allocations on
+//! its main thread are not counted.
 
 use std::alloc::System;
 use std::io;
 
+use alloc_count::{AllocCounter, AllocSnapshot};
 use craft_rtmp::{ChunkWriter, MessageHeader, csid, msg_type};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 #[test]
 fn chunking_allocates_nothing_in_steady_state() {
@@ -25,12 +25,12 @@ fn chunking_allocates_nothing_in_steady_state() {
     };
     // The first message on each chunk stream records its state.
     send(0, &mut w);
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     for f in 1..600u32 {
         // Past the 24-bit limit too, where the extended timestamp is written.
         let t = if f == 300 { 0x0100_0000 } else { f * 16 + if f > 300 { 0x0100_0000 } else { 0 } };
         send(t, &mut w);
     }
-    let stats = region.change();
-    assert_eq!((stats.allocations, stats.deallocations, stats.reallocations), (0, 0, 0), "{stats:?}");
+    let stats = snapshot.elapsed();
+    assert_eq!((stats.alloc_calls, stats.dealloc_calls, stats.realloc_calls), (0, 0, 0), "{stats:?}");
 }

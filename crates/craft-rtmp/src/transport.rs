@@ -119,6 +119,16 @@ impl Transport {
         }
     }
 
+    /// Reads from the socket itself, blocking up to the socket's read timeout. For TLS, the bytes
+    /// are not passed to rustls.
+    #[cfg(feature = "rtmps")]
+    pub(crate) fn read_socket(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Transport::Tcp(s) => s.read(buf),
+            Transport::Tls(t) => t.sock.read(buf),
+        }
+    }
+
     /// Reads what has arrived, up to about `limit` bytes, without waiting, and passes it to
     /// `sink`. Returns `Ok(true)` when the peer closed the connection.
     pub fn read_available(&mut self, limit: usize, sink: &mut dyn FnMut(&[u8])) -> io::Result<bool> {

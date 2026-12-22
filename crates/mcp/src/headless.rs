@@ -10,7 +10,7 @@ use studiocraft_engine::command::Undo;
 use studiocraft_engine::{Command, EngineError, SourceRef};
 use studiocraft_model::{FieldKind, PathMode, Profile, SceneCollection, Settings, SettingsSchema, SourceConfig};
 use studiocraft_render::Gpu;
-use studiocraft_studio::capture::{MAX_PNG_SIDE, png, scaled_size};
+use studiocraft_studio::capture::{MAX_PNG_SIDE, Tries, png, scaled_size};
 use studiocraft_studio::files::read_collection_file;
 use studiocraft_studio::{
     CaptionBoard, CaptionState, OutputKind, Studio, StudioError, View, builtin_registry, default_collection, pause_media_extensions, recording_folder,
@@ -141,6 +141,10 @@ struct Held {
 pub struct Headless {
     studio: Studio,
     options: ServerOptions,
+    /// Longest `render.preview` waits for the view to settle; `None` waits until it settles.
+    settle_wait: Option<Duration>,
+    /// Longest one capture waits for the compositor; `None` waits until the picture arrives.
+    capture_wait: Option<Duration>,
 }
 
 impl Headless {
@@ -165,7 +169,14 @@ impl Headless {
         if let Some(roots) = options.roots.clone() {
             studio.set_model_file_filter(Some(Arc::new(move |p: &Path| roots.check(p, Access::Read).is_ok())));
         }
-        Ok(Headless { studio, options })
+        Ok(Headless { studio, options, settle_wait: Some(SETTLE_WAIT), capture_wait: Some(CAPTURE_WAIT) })
+    }
+
+    /// The same studio, with `render.preview` waiting for the view to settle and for the
+    /// compositor's picture however long they take, instead of at most 2 s each. A busy
+    /// computer can take longer than that to draw a frame.
+    pub fn without_preview_time_limits(self) -> Headless {
+        Headless { settle_wait: None, capture_wait: None, ..self }
     }
 
     pub fn studio(&self) -> &Studio {
@@ -266,10 +277,13 @@ impl Headless {
         self.studio.output(kind).is_some_and(|s| s.active || s.stopping)
     }
 
-    /// Whether a stream starts audio tracks with the current settings.
-    fn tracks_follow_stream(&self) -> bool {
-        let t = &self.studio.profile().audio_tracks;
-        t.enabled && matches!(t.when, studiocraft_model::AudioTracksWhen::Streaming | studiocraft_model::AudioTracksWhen::Either)
+    /// Whether a stream writes to the recording folder with the current settings: its audio tracks
+    /// or its copy.
+    fn stream_writes_files(&self) -> bool {
+        let p = self.studio.profile();
+        let t = &p.audio_tracks;
+        studiocraft_studio::stream_saves_copy(p)
+            || (t.enabled && matches!(t.when, studiocraft_model::AudioTracksWhen::Streaming | studiocraft_model::AudioTracksWhen::Either))
     }
 
     /// Refuse a command that would stream without permission or reach a file outside the roots,
@@ -297,8 +311,8 @@ impl Headless {
             }
             // A saved replay goes to the recording folder too.
             Command::ReplaySave {} => held.recording = Some(self.checked_recording_folder(roots)?),
-            // Audio tracks of a stream go to the recording folder.
-            Command::StreamStart {} | Command::StreamToggle {} if starts_stream && self.tracks_follow_stream() => {
+            // Audio tracks and the copy of a stream go to the recording folder.
+            Command::StreamStart {} | Command::StreamToggle {} if starts_stream && self.stream_writes_files() => {
                 held.recording = Some(self.checked_recording_folder(roots)?);
             }
             // A speech model is downloaded into the models folder.
@@ -534,20 +548,24 @@ impl Headless {
         };
         // A picture taken right after a scene switch or a new source would show a transition
         // half done or the source missing.
-        let deadline = Instant::now() + SETTLE_WAIT;
+        let deadline = self.settle_wait.and_then(|wait| Instant::now().checked_add(wait));
         loop {
             self.studio.tick();
-            if self.studio.view_settled(view) || Instant::now() >= deadline {
+            if self.studio.view_settled(view) || deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             std::thread::sleep(SETTLE_STEP);
         }
+        // A wait too long to add to the current time makes `recv_timeout` wait without a limit.
+        let capture_wait = self.capture_wait.unwrap_or(Duration::MAX);
+        // A try takes the late answer to an earlier try instead of asking again.
+        let series = Tries::new();
         let mut tries = 0;
         let capture = loop {
             tries += 1;
             // The latest changes reach the compositor on a tick.
             self.studio.tick();
-            match self.studio.capture(view, CAPTURE_WAIT) {
+            match self.studio.capture_try(view, capture_wait, &series) {
                 Err(StudioError::CaptureTimeout(_)) if tries < CAPTURE_TRIES => continue,
                 other => break other?,
             }

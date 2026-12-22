@@ -26,8 +26,8 @@ mod wiring;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -45,13 +45,16 @@ use studiocraft_media::{FrameRate, Tick};
 use studiocraft_model::{FilterId, FitMode, ItemId, LoudnessTarget, Profile, SceneCollection, SceneId, Settings, SourceId, Transform, VideoSettings};
 use studiocraft_plugin::{PluginError, Registry};
 use studiocraft_render::device::{Recovery, RecoveryPolicy};
-use studiocraft_render::{CanvasViews, CaptureRequest, Compositor, Gpu, RenderShared, ThumbnailRequest, ThumbnailViews};
+use studiocraft_render::{CanvasViews, Compositor, Gpu, RenderShared, ThumbnailRequest, ThumbnailViews};
 use studiocraft_sources::FfmpegSetting;
 
 pub use audio_tracks::{PROGRAM_NAME, clock_text};
 pub use captions::{CaptionState, Loader as CaptionLoader, ModelFileFilter, default_models_dir};
 pub use files::FileError;
-pub use outputs::{HARDWARE_TESTS_FILE, OutputKind, OutputState, has_built_in_twin, recording_folder, recording_path, replay_path};
+pub use outputs::{
+    HARDWARE_TESTS_FILE, OutputKind, OutputState, has_built_in_twin, recording_folder, recording_path, replay_path, stream_copy_path,
+    stream_saves_copy,
+};
 pub use pause::{countdown_text, media_extensions as pause_media_extensions, paused_text};
 pub use studiocraft_audio_tracks::{State as AudioTracksState, Status as AudioTracksStatus, StopReason as AudioTracksStopReason};
 pub use studiocraft_outputs::stream::diagnose;
@@ -202,6 +205,8 @@ struct Video {
     /// How many times the compositor was sent a thumbnail request or `None`, in tests.
     #[cfg(test)]
     thumbnail_sends: u32,
+    /// Still capture requests whose callers stopped waiting before the answer arrived.
+    given_up: Mutex<Vec<capture::Pending>>,
     _scheduler: Scheduler,
 }
 
@@ -728,15 +733,19 @@ impl Studio {
         Ok(())
     }
 
-    /// Housekeeping once per interface frame: finished transitions, output status, new canvas
-    /// textures, errors from the compositor.
+    /// Housekeeping once per interface frame: finished transitions, files the video filters
+    /// finished reading, output status, new canvas textures, errors from the compositor.
     pub fn tick(&mut self) {
         self.watch_gpu();
         if self.engine.revision() != self.seen_revision {
             self.refresh();
-        } else if self.wiring.mixer_dropped(self.mixer.control_dropped()) {
+        } else if self.wiring.dropped_commands(&self.mixer) {
             // A push since the last refresh dropped a command the mixer had not taken.
             self.sync_mixer();
+        }
+        if self.wiring.poll_video_filters(self.engine.collection(), &mut self.notices) {
+            // A video filter finished reading a file.
+            self.publish();
         }
         self.place_fit_later();
         if let Some(t) = &self.transition
@@ -913,15 +922,20 @@ impl Studio {
     /// Send the mixer the commands that bring it in line with the collection. When these pushes
     /// drop older commands the mixer has not taken, a whole input list follows them, unless they
     /// were one. A full queue keeps its newest command, and an input list carries every change
-    /// the dropped commands of the wiring carried.
+    /// the dropped commands of the wiring carried. When only fader moves were dropped, the gain of
+    /// every source follows instead, and the audio filters keep running. The mixer takes all of
+    /// them before the same block, so a scene switch fades its sources out and in together, and a
+    /// change cut short by a drop never plays before the input list that follows it.
     fn sync_mixer(&mut self) {
-        if !self.send_mixer_commands() && self.wiring.mixer_dropped(self.mixer.control_dropped()) {
+        if !self.send_mixer_commands() && self.wiring.dropped_commands(&self.mixer) {
             self.send_mixer_commands();
         }
-        self.wiring.mixer_caught_up(self.mixer.control_dropped());
+        self.mixer.commit();
+        self.wiring.mixer_caught_up(&self.mixer);
     }
 
-    /// `true` when the commands sent were a whole input list.
+    /// Push the commands without letting the mixer take them yet ([`Mixer::commit`]). `true` when
+    /// they were a whole input list.
     fn send_mixer_commands(&mut self) -> bool {
         let mix = self.wiring.mixer_commands(
             &self.mixer,
@@ -933,7 +947,7 @@ impl Studio {
         );
         let whole = matches!(mix.as_deref(), Some([MixerCmd::Inputs(_)]));
         for cmd in mix.into_iter().flatten() {
-            self.mixer.send(cmd);
+            self.mixer.push(cmd);
         }
         whole
     }
@@ -1283,7 +1297,7 @@ impl Studio {
         self.wiring.filter_latency(source)
     }
 
-    /// Whether the program is paused, since when, and the countdown.
+    /// Whether the program is paused, since when, the countdown, and the settings the running pause uses.
     pub fn pause_json(&self) -> Value {
         let layers = self.pause_layers.as_ref();
         let (media_error, text_error) = (layers.and_then(pause::Layers::media_error), layers.and_then(pause::Layers::text_error));
@@ -1376,6 +1390,7 @@ impl Studio {
                     thumbnails_sent: None,
                     #[cfg(test)]
                     thumbnail_sends: 0,
+                    given_up: Mutex::new(Vec::new()),
                     _scheduler: scheduler,
                 });
                 self.publish();
@@ -1397,26 +1412,33 @@ impl Studio {
     /// The compositor's frame thread answers the request, so this works while that thread runs at
     /// the profile's frame rate. A caller that drives the studio itself (the command-line tool, a
     /// test) calls [`Studio::tick`] before capturing so the latest changes reach the compositor.
+    /// When the compositor's capture queue is full, a capture after one that timed out first
+    /// waits, within the same `timeout`, for the frame thread to take the earlier request from
+    /// the queue, so trying again does not fail with [`StudioError::CaptureBusy`]. The picture of
+    /// the earlier request is not kept.
     pub fn capture(&self, view: View, timeout: Duration) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask(&v.shared, &v.given_up, view, timeout)
+    }
+
+    /// [`Studio::capture`] as one try of `tries`. If a try for the same `view` on the current
+    /// compositor timed out, the retry waits up to `timeout` for its answer. A picture can take
+    /// more than one try to arrive. If the compositor was replaced, the retry asks the current
+    /// compositor for a picture.
+    pub fn capture_try(&self, view: View, timeout: Duration, tries: &capture::Tries) -> Result<Capture, StudioError> {
+        let v = self.capture_video(view)?;
+        capture::ask_again(&v.shared, &v.given_up, view, timeout, tries)
+    }
+
+    /// The compositor's mailboxes, when `view` can be captured.
+    fn capture_video(&self, view: View) -> Result<&Video, StudioError> {
         if self.gpu.is_none() {
             return Err(StudioError::NoGpu);
         }
         if view == View::Preview && !self.engine.studio_mode() {
             return Err(StudioError::NoPreview);
         }
-        let Some(v) = &self.video else {
-            return Err(StudioError::Gpu("the compositor is not running".into()));
-        };
-        let (reply, answer) = sync_channel(1);
-        if v.shared.captures.push(CaptureRequest { view, reply }).is_err() {
-            return Err(StudioError::CaptureBusy);
-        }
-        match answer.recv_timeout(timeout) {
-            Ok(Ok(capture)) => Ok(capture),
-            Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
-            Err(RecvTimeoutError::Timeout) => Err(StudioError::CaptureTimeout(timeout)),
-            Err(RecvTimeoutError::Disconnected) => Err(StudioError::Gpu("the compositor stopped".into())),
-        }
+        self.video.as_ref().ok_or_else(|| StudioError::Gpu("the compositor is not running".into()))
     }
 
     /// The canvas size scenes are laid out on.
@@ -1433,9 +1455,10 @@ impl Studio {
         (size.0 > 0 && size.1 > 0).then_some(size)
     }
 
-    /// Sends `()` on `tx` once a running source has published its first content, or at once when
-    /// it already has. The call does not wait. Returns `false` when the source is not running or
-    /// was already given a channel.
+    /// Sends `()` on `tx` once a running source has published its first content and each time it
+    /// begins to fail ([`Studio::source_error`]), or at once when it has published or is failing
+    /// now. The call does not wait. Returns `false` when the source is not running or was already
+    /// given a channel.
     pub fn notify_source_shown(&self, id: SourceId, tx: SyncSender<()>) -> bool {
         self.sources.io(id).is_some_and(|io| io.video.notify_published(tx))
     }
@@ -1482,14 +1505,19 @@ impl Studio {
 
     /// Whether a picture of `view` would show the scene as it now stands: for the program, no
     /// transition is running, and every visible item of the scene `view` shows whose source draws
-    /// has published its first content or has failed. The preview outside studio mode is always
-    /// settled.
+    /// has published its first content or has failed, and has no enabled video filter still
+    /// reading a file. While the pause screen is drawn, the program is settled once each of the
+    /// pause screen's layers has published its first content or has failed. The preview outside
+    /// studio mode is always settled.
     pub fn view_settled(&self, view: View) -> bool {
         let c = self.engine.collection();
         let scene = match view {
             View::Program => {
                 if self.transition.is_some() {
                     return false;
+                }
+                if let (Some(_), Some(layers)) = (&self.pause, &self.pause_layers) {
+                    return layers.settled();
                 }
                 c.program_scene
             }
@@ -1499,7 +1527,7 @@ impl Studio {
         let Some(scene) = c.scene(scene) else { return true };
         scene.items.iter().filter(|i| i.visible).all(|i| {
             let draws = c.source(i.source).and_then(|s| self.engine.registry().source(&s.kind).ok()).is_some_and(|p| p.caps().video);
-            !draws || self.sources.published(i.source) || self.sources.error(i.source).is_some()
+            !draws || ((self.sources.published(i.source) || self.sources.error(i.source).is_some()) && !self.wiring.filters_busy(c, i.source))
         })
     }
 
@@ -1734,6 +1762,16 @@ impl Studio {
         self.profile.video.sanitized()
     }
 
+    /// The copy of the running stream, or else of the last stream that ended, as the state shows
+    /// it; `null` when that stream saved no copy.
+    pub fn stream_copy_json(&self) -> Value {
+        self.outputs.stream_copy().map_or(Value::Null, |c| {
+            json!({
+                "file": c.path.display().to_string(), "bytes": c.bytes, "lost_packets": c.lost_packets, "finished": c.finished, "error": c.failure,
+            })
+        })
+    }
+
     /// The state scripts and the control channel read: the collection, the studio mode, and
     /// what is running.
     pub fn state_json(&self) -> Value {
@@ -1747,7 +1785,11 @@ impl Studio {
         let stats = self.stats();
         if let Some(o) = v.as_object_mut() {
             o.insert("recording".into(), output(OutputKind::Recording));
-            o.insert("streaming".into(), output(OutputKind::Streaming));
+            let mut streaming = output(OutputKind::Streaming);
+            if let Some(s) = streaming.as_object_mut() {
+                s.insert("copy".into(), self.stream_copy_json());
+            }
+            o.insert("streaming".into(), streaming);
             let mut replay = output(OutputKind::Replay);
             if let Some(r) = replay.as_object_mut() {
                 r.insert("saving".into(), json!(self.outputs.saving()));

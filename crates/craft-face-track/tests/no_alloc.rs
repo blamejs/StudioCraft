@@ -1,16 +1,21 @@
 //! Running the models and the tracker's search does not allocate once their buffers are warm.
-//! This file holds one test, so no other test in the same process allocates while it counts.
 //! It needs the Face Landmarker bundle (see `tests/model.rs`) and skips without it.
+//!
+//! The one-thread section counts only this test's thread, so the test harness's own allocations
+//! on its main thread are not counted. The two-worker section runs on the pool's threads, so it
+//! counts every thread in the process. This file holds one test. The harness's main thread
+//! allocates while it starts that test and then waits for the result, and the two-worker count
+//! starts only after the model warm-up and the one-thread section.
 
 use std::alloc::System;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use alloc_count::{AllocCounter, AllocSnapshot, GlobalAllocSnapshot};
 use craft_face_track::{Bundle, Frame, HeadPose, Landmarker, Mesh, Pool, Roi, TrackFrame, Tracker, TrackerOptions};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static GLOBAL: AllocCounter<System> = AllocCounter(System);
 
 fn bundle_path() -> Option<PathBuf> {
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -41,7 +46,7 @@ fn models_and_search_do_not_allocate() {
     l.detect(&f, &roi, &pool).unwrap();
     l.mesh(&f, &roi, &pool, &mut m).unwrap();
     t.track(&f, 0.0, &mut out).unwrap();
-    let region = Region::new(GLOBAL);
+    let snapshot = AllocSnapshot::now();
     for k in 1..=5 {
         l.detect(&f, &roi, &pool).unwrap();
         l.mesh(&f, &roi, &pool, &mut m).unwrap();
@@ -49,17 +54,17 @@ fn models_and_search_do_not_allocate() {
         std::hint::black_box(pose);
         t.track(&f, k as f64 / 30.0, &mut out).unwrap();
     }
-    let s = region.change();
-    assert_eq!((s.allocations, s.reallocations), (0, 0), "{s:?}");
+    let s = snapshot.elapsed();
+    assert_eq!((s.alloc_calls, s.realloc_calls), (0, 0), "{s:?}");
 
-    // The same on two worker threads.
+    // The same on two worker threads, counted on every thread.
     let workers = Pool::new(2).unwrap();
     l.mesh(&f, &roi, &workers, &mut m).unwrap();
-    let region = Region::new(GLOBAL);
+    let snapshot = GlobalAllocSnapshot::now();
     let runs = 60;
     for _ in 0..runs {
         l.mesh(&f, &roi, &workers, &mut m).unwrap();
     }
-    let s = region.change();
-    assert_eq!((s.allocations, s.reallocations), (0, 0), "{runs} runs: {s:?}");
+    let s = snapshot.elapsed();
+    assert_eq!((s.alloc_calls, s.realloc_calls), (0, 0), "{runs} runs: {s:?}");
 }

@@ -478,7 +478,63 @@
 @msg	The stream could not be finished	配信を終了できませんでした
 @msg	The stream could not be finished: {error}	配信を終了できませんでした: {error}
 @msg	The stream ended	配信が終了しました
+	Check Connection	接続を確認
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	このコンピューターにサーバーへの経路があるかを問い合わせ、サーバーの名前を解決し、サーバーのポートとポート 443 でサーバーに接続します。アドレスがセキュアな接続を使う場合はセキュアな接続で接続します。サービスがインジェストサーバー一覧と状態の概要を公開している場合は、それらも読み込み、そのサービスの別のインジェストサーバー 2 台に接続します。ストリームキーや、アドレスのうちサーバー名より後の部分は送信しません。接続先の各サーバーにはこのコンピューターのアドレスが見え、セキュアな接続ではサーバー名が暗号化されずに送信されます。
+	Set a server for this destination first	先にこの配信先のサーバーを設定してください
+	Checking the connection…	接続を確認しています…
+	Checked by itself after the destination failed	配信先の失敗後に自動で確認しました
+	What the check found	確認の結果
+	Route to any address	任意のアドレスへの経路
+	Route to	経路の宛先
+	Proxy variable	プロキシ変数
+	Name lookup of	名前解決の対象
+	Connection to	接続先
+	Secure connection to	セキュアな接続の接続先
+	Secure connection on port 443 to	ポート 443 でのセキュアな接続の接続先
+	The service's list of ingest servers	サービスのインジェストサーバー一覧
+	Secure connection to the service's ingest server	サービスのインジェストサーバーへのセキュアな接続
+	The service's status summary	サービスの状態の概要
+	works	正常
+	set	設定済み
+	reports a problem	問題を報告しています
+	this computer could not say	このコンピューターでは判断できませんでした
+	not finished in time	時間内に終わりませんでした
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	接続の確認
+	Also check the service's server list and status page after a failure	失敗後にサービスのサーバー一覧と状態ページも確認
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	配信先が 3 回続けて失敗するか再試行をあきらめると、StudioCraft はそのサーバーの名前、経路、ポートを 1 回確認します。これをオンにすると、その確認ではサービスのインジェストサーバー一覧と状態の概要も読み込み、そのサービスの別のインジェストサーバー 2 台に接続するため、それらのホストにこのコンピューターのアドレスが見えます。Streaming ウィンドウの「接続を確認」は常にそれらに接続します。
+	Check Stream Destination Connection	配信先の接続を確認
+	Change Connection Checks After a Failure	失敗後の接続の確認を変更
+@msg	This computer has no network route	このコンピューターにはネットワークの経路がありません
+@msg	The server name {host} does not exist; check the server address	サーバー名 {host} は存在しません。サーバーのアドレスを確認してください
+@msg	The DNS server did not answer for {host}	DNS サーバーが {host} について応答しませんでした
+@msg	The server name {host} could not be looked up: {detail}	サーバー名 {host} を解決できませんでした: {detail}
+@msg	The server refused the stream; check the stream key and the server address	サーバーが配信を拒否しました。ストリームキーとサーバーのアドレスを確認してください
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	{host} へのセキュアな接続は受け付けられませんでした ({reason})。サーバーのアドレスが間違っているか、サーバーの証明書に問題があるか、このコンピューターの時計がずれているか、このネットワーク上の何かがセキュアな接続を傍受している可能性があります
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} が {component} の問題を報告しています: {status}。このサーバーも影響を受けている可能性があります
+@msg	{host} cannot be reached from this network, but {other} can	このネットワークから {host} には到達できませんが、{other} には到達できます
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} はポート 443 では応答しますが、ポート {port} では応答しません。このネットワークかサーバーがポート {port} をブロックしている可能性があります
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} がポート {port} での接続を拒否しました。そのサーバーではそのポートで接続を受け付けるものがありません
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	試した {service} のサーバーはどれもこのネットワークから応答しません。サービスが停止しているか、このネットワークとサービスの間の何かがブロックしている可能性があります
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} はポート {port} で応答しません。サーバーが停止しているか、このネットワークがブロックしている可能性があります
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ポート {port} での {host} へのセキュアな接続は成功します。失敗はその後、配信の準備中か送信中に起きました: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	ポート {port} での {host} への接続は成功します。失敗はその後、配信の準備中か送信中に起きました: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	ポート {port} での {host} へのセキュアな接続は成功します
+@msg	A connection to {host} on port {port} succeeds	ポート {port} での {host} への接続は成功します
+@msg	The cause could not be determined	原因を特定できませんでした
+@msg	the stream destination `{id}` has no server to check	配信先 `{id}` には確認するサーバーがありません
 @msg	The stream stopped: {error}	配信が停止しました: {error}
+	Stream server handshake with	配信サーバーとのハンドシェイク
+	answers, but not as a stream server	応答はありますが、配信サーバーとしての応答ではありません
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} はポート {port} でセキュアな接続を受け付けますが、配信サーバーとして応答しません: {detail}。サーバーのアドレスかポートが間違っているか、その背後の配信サーバーが動作していないか、このネットワーク上の何かが代わりに応答している可能性があります
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} はポート {port} で接続を受け付けますが、配信サーバーとして応答しません: {detail}。サーバーのアドレスかポートが間違っているか、その背後の配信サーバーが動作していないか、このネットワーク上の何かが代わりに応答している可能性があります
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	サーバーの最初のバイトは {byte} です。RTMP サーバーはここでバージョン 0x03 を送ります
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	サーバーはハンドシェイクの {expected} バイトのうち {received} バイトを送ったところで接続を閉じました
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	サーバーが {seconds} 秒以内に送ったのはハンドシェイクの {expected} バイトのうち {received} バイトです
+@msg	the handshake failed: {error}	ハンドシェイクに失敗しました: {error}
 @msg	ffmpeg at {path} was not found	{path} の ffmpeg が見つかりませんでした
 menu	Transform	変形
 	Record as its own track	独立したトラックとして録音
@@ -561,6 +617,7 @@ menu	Transform	変形
 @msg	there is already a scene collection named `{name}`	`{name}` という名前のシーンコレクションはすでにあります
 @msg	the last scene collection can't be removed	最後のシーンコレクションは削除できません
 @msg	the last profile can't be removed	最後のプロファイルは削除できません
+@msg	Resume before switching the profile	プロファイルを切り替える前にプログラムを再開してください
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	このセッションではアップデートの確認がオフです (--no-prefs、スクリプトによる実行、またはテスト)
 @msg	there are already {count} dock layouts; remove one first	ドックレイアウトはすでに {count} 個あります。先に 1 つ削除してください
 @msg	a name needs 1 to 100 characters	名前は 1 から 100 文字にしてください
@@ -576,5 +633,67 @@ menu	Transform	変形
 	Custom	カスタム
 	Fill Screen	画面を埋める
 @msg	The scenes could not be laid out for the new canvas: {error}	新しいキャンバスにシーンを配置できませんでした: {error}
+	Pause Program	プログラムを一時停止
+	Resume Program	プログラムを再開
+	Pause or Resume Program	プログラムの一時停止/再開
+	Add Time to the Pause	一時停止を延長
+	Pause Status	一時停止の状態
+	Add a Minute to the Pause	一時停止を 1 分延長
+	Pause screen	一時停止画面
+	Picture or video	画像または動画
+	Pictures and videos	画像と動画
+	Picture size	画像のサイズ
+	Fit inside the canvas	キャンバス内に収める
+	Fill the canvas	キャンバスを埋める
+	Stretch to the canvas	キャンバスに合わせて引き伸ばす
+	Countdown	カウントダウン
+	0 shows no countdown	0 でカウントダウンを表示しません
+	Countdown text	カウントダウンのテキスト
+	{time} shows the time left	{time} の位置に残り時間を表示します
+	At zero	ゼロになったとき
+	Keep the pause screen	一時停止画面のままにする
+	Resume the program	プログラムを再開する
+	Text at zero	ゼロになったときのテキスト
+	Text position	テキストの位置
+	Top left	左上
+	Top center	中央上
+	Top right	右上
+	Middle left	左中央
+	Middle right	右中央
+	Bottom left	左下
+	Bottom center	中央下
+	Bottom right	右下
+	Text size	テキストのサイズ
+	% of the canvas height	% (キャンバスの高さに対する割合)
+	Text color	テキストの色
+	Mute the program audio while paused	一時停止中はプログラムの音声をミュート
+	PAUSED	一時停止中
+	Paused for {time}	{time} 一時停止中
+	Pause	一時停止
+	Resume	再開
+	Resume, {time} left	再開、残り {time}
+	Resume, paused for {time}	再開、{time} 一時停止中
+	Pause options	一時停止のオプション
+	Pause for 1 Minute	1 分間一時停止
+	Pause for 2 Minutes	2 分間一時停止
+	Pause for 5 Minutes	5 分間一時停止
+	Pause for 10 Minutes	10 分間一時停止
+	Pause for 15 Minutes	15 分間一時停止
+	Pause Without a Countdown	カウントダウンなしで一時停止
+	Pause Screen Settings…	一時停止画面の設定…
+	+1 min	+1 分
+	Paused. Viewers see the pause screen.	一時停止中です。視聴者には一時停止画面が表示されています。
+	Paused. Viewers see the pause screen. Back in {time}.	一時停止中です。視聴者には一時停止画面が表示されています。{time} 後に戻ります。
+	Paused. Viewers see the pause screen. The countdown ended.	一時停止中です。視聴者には一時停止画面が表示されています。カウントダウンが終了しました。
+	Paused for {time}. Viewers see the pause screen.	{time} 一時停止中です。視聴者には一時停止画面が表示されています。
+	The program resumed	プログラムを再開しました
+@msg	The program is paused	プログラムを一時停止しました
+@msg	The program resumed	プログラムを再開しました
+@msg	The countdown ended	カウントダウンが終了しました
+@msg	The pause screen's media could not be shown: {error}	一時停止画面のメディアを表示できませんでした: {error}
+@msg	The pause screen's countdown could not be shown: {error}	一時停止画面のカウントダウンを表示できませんでした: {error}
+@msg	the countdown text needs {time} where the remaining time goes	カウントダウンのテキストには残り時間を入れる位置に {time} が必要です
+@msg	the countdown text holds {time} more than once	カウントダウンのテキストに {time} が複数あります
+@msg	the countdown text is longer than 200 characters	カウントダウンのテキストが 200 文字を超えています
 	Filter delay	フィルターの遅延
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	このソースの音声フィルターは、音を 48 kHz で {frames} サンプル遅らせます

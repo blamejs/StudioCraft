@@ -189,6 +189,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc_count"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51fe56e86b038b77a66d2da32c558cbc8f220b68c4e2e5add34232157defbd36"
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1435,6 +1441,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
  "wasapi",
 ]
@@ -1467,10 +1474,10 @@ source = "git+https://github.com/storytold/craft-libs?rev=1c137fea600666d77eceab
 name = "craft-avatar"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "alloc_count",
  "craft-ease",
  "serde",
  "serde_json",
- "stats_alloc",
  "thiserror 2.0.21",
 ]
 
@@ -1560,10 +1567,10 @@ dependencies = [
 name = "craft-face-track"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "alloc_count",
  "criterion",
  "rayon",
  "sha2",
- "stats_alloc",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1786,6 +1793,7 @@ dependencies = [
 name = "craft-packet"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "alloc_count",
  "arc-swap",
  "craft-hwenc-native",
  "craft-video",
@@ -1811,13 +1819,14 @@ dependencies = [
 name = "craft-rtmp"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "alloc_count",
  "craft-flv",
  "criterion",
  "proptest",
  "ring",
  "rustls",
  "rustls-platform-verifier",
- "stats_alloc",
+ "socket2",
 ]
 
 [[package]]
@@ -6562,6 +6571,7 @@ dependencies = [
  "image",
  "log",
  "serde_json",
+ "socket2",
  "studiocraft-engine",
  "studiocraft-model",
  "studiocraft-render",
@@ -6601,6 +6611,7 @@ dependencies = [
  "craft-rtmp",
  "craft-video",
  "crossbeam-queue",
+ "libc",
  "log",
  "portable-atomic",
  "serde_json",
@@ -6679,6 +6690,7 @@ name = "studiocraft-sources"
 version = "0.1.0-alpha.2"
 dependencies = [
  "ab_glyph",
+ "alloc_count",
  "craft-app-audio",
  "craft-audio",
  "craft-audio-dsp",
@@ -6690,12 +6702,12 @@ dependencies = [
  "craft-media",
  "craft-speech",
  "criterion",
+ "crossbeam-queue",
  "image",
  "jpeg-encoder",
  "libc",
  "log",
  "serde_json",
- "stats_alloc",
  "studiocraft-media",
  "studiocraft-model",
  "studiocraft-platform",
@@ -6713,6 +6725,7 @@ dependencies = [
  "craft-face-track",
  "craft-hwenc",
  "craft-speech",
+ "crossbeam-queue",
  "dirs",
  "image",
  "log",

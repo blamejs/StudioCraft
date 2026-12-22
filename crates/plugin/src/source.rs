@@ -77,13 +77,26 @@ pub struct VideoOut {
     size: AtomicU64,
     /// Whether anything has been published, a picture or nothing.
     published: AtomicBool,
-    /// Told once when the first content is published ([`VideoOut::notify_published`]).
+    /// Whether the source publishes nothing more until its next content ([`VideoOut::end`]).
+    ended: AtomicBool,
+    /// Whether the source is failing ([`VideoOut::set_failed`]).
+    failed: AtomicBool,
+    /// Told when the first content is published and when the source fails
+    /// ([`VideoOut::notify_published`]).
     first: OnceLock<SyncSender<()>>,
 }
 
 impl Default for VideoOut {
     fn default() -> Self {
-        Self { mailbox: Latest::new(), pool: frame_pool(), size: AtomicU64::new(0), published: AtomicBool::new(false), first: OnceLock::new() }
+        Self {
+            mailbox: Latest::new(),
+            pool: frame_pool(),
+            size: AtomicU64::new(0),
+            published: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            first: OnceLock::new(),
+        }
     }
 }
 
@@ -101,13 +114,37 @@ impl VideoOut {
             // Nothing is shown, so there is no size.
             VideoContent::Empty => (0, 0),
         };
+        self.ended.store(false, Ordering::Release);
         self.size.store((u64::from(size.0) << 32) | u64::from(size.1), Ordering::Relaxed);
         self.mailbox.publish(content);
         if !self.published.load(Ordering::Acquire) && !self.published.swap(true, Ordering::SeqCst) {
-            fence(Ordering::SeqCst);
-            if let Some(tx) = self.first.get() {
-                let _ = tx.try_send(());
+            self.tell();
+        }
+    }
+
+    /// Marks whether the source's last start, picture or settings change failed. A source that
+    /// begins to fail tells the waiter given to [`VideoOut::notify_published`], since it may
+    /// never publish anything. The source's thread calls this after each of them, once the error
+    /// can be read.
+    pub fn set_failed(&self, failed: bool) {
+        if self.failed.load(Ordering::Acquire) != failed {
+            self.failed.store(failed, Ordering::SeqCst);
+            if failed {
+                self.tell();
             }
+        }
+    }
+
+    /// Whether the source is failing ([`VideoOut::set_failed`]).
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    /// Wake the waiter, if there is one, about a flag that was just set.
+    fn tell(&self) {
+        fence(Ordering::SeqCst);
+        if let Some(tx) = self.first.get() {
+            let _ = tx.try_send(());
         }
     }
 
@@ -116,16 +153,29 @@ impl VideoOut {
         self.published.load(Ordering::Acquire)
     }
 
-    /// Sends `()` on `tx` when the first content is published, or at once when it already has
-    /// been. The call does not wait, and `publish` does not wait on the receiver: a full channel
-    /// drops the message. The message can arrive twice when the first content is published
+    /// Marks that the source publishes nothing more until its next content, as for a file without
+    /// video. The next [`VideoOut::publish`] clears the mark.
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// Whether the source has called [`VideoOut::end`] since it last published.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Sends `()` on `tx` when the first content is published and each time the source begins to
+    /// fail, or at once when it has published or is failing now. [`VideoOut::published`] and
+    /// [`VideoOut::failed`] tell which; a source that recovers still sends for its first content.
+    /// The call does not wait, and the source does not wait on the receiver: a full channel drops
+    /// the message. The message can arrive twice when the first content or the failure comes
     /// during the call. Returns `false`, without sending, when a channel was already given.
     pub fn notify_published(&self, tx: SyncSender<()>) -> bool {
         if self.first.set(tx).is_err() {
             return false;
         }
         fence(Ordering::SeqCst);
-        if self.published.load(Ordering::SeqCst)
+        if (self.published.load(Ordering::SeqCst) || self.failed.load(Ordering::SeqCst))
             && let Some(tx) = self.first.get()
         {
             let _ = tx.try_send(());
@@ -205,6 +255,11 @@ impl AudioOut {
         self.held.store(on, Ordering::Release);
     }
 
+    /// Whether the queue is held ([`AudioOut::hold`]).
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
     /// Throw away every queued block, held or not (source side).
     pub fn clear(&self) {
         while self.queue.pop().is_some() {}
@@ -259,7 +314,9 @@ mod tests {
     fn a_held_audio_queue_gives_the_mixer_nothing() {
         let a = AudioOut::default();
         a.push(a.block());
+        assert!(!a.is_held());
         a.hold(true);
+        assert!(a.is_held());
         a.push(a.block());
         assert_eq!(a.queued(), 0);
         assert!(a.pop().is_none(), "the mixer reads nothing while the queue is held");
@@ -278,6 +335,17 @@ mod tests {
         v.publish(VideoContent::Empty);
         assert!(v.published(), "a source with nothing to show has still answered");
         assert_eq!(v.size(), None);
+    }
+
+    #[test]
+    fn video_out_is_ended_until_its_next_content() {
+        let v = VideoOut::default();
+        assert!(!v.ended());
+        v.publish(VideoContent::Empty);
+        v.end();
+        assert!(v.ended(), "a file without video ends with nothing shown");
+        v.publish(VideoContent::Empty);
+        assert!(!v.ended(), "the next file's content clears the end");
     }
 
     #[test]
@@ -305,6 +373,39 @@ mod tests {
         let (tx, rx) = sync_channel(1);
         assert!(!late.notify_published(tx));
         assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn video_out_tells_a_waiter_when_the_source_fails_before_its_first_content() {
+        use std::sync::mpsc::{TryRecvError, sync_channel};
+        let v = VideoOut::default();
+        let (tx, rx) = sync_channel(1);
+        assert!(v.notify_published(tx));
+        v.set_failed(true);
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(v.failed() && !v.published(), "a failure is not content");
+        v.set_failed(true);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty), "the same failure is told once");
+        // The source recovers, and its first content is still told.
+        v.set_failed(false);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        v.publish(VideoContent::Empty);
+        assert_eq!(rx.try_recv(), Ok(()));
+        // Given while the source is failing: the message is sent at once.
+        let failing = VideoOut::default();
+        failing.set_failed(true);
+        let (tx, rx) = sync_channel(1);
+        assert!(failing.notify_published(tx));
+        assert_eq!(rx.try_recv(), Ok(()));
+        // Given after the source recovered: nothing arrives until its first content.
+        let recovered = VideoOut::default();
+        recovered.set_failed(true);
+        recovered.set_failed(false);
+        let (tx, rx) = sync_channel(1);
+        assert!(recovered.notify_published(tx));
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        recovered.publish(VideoContent::Empty);
+        assert_eq!(rx.try_recv(), Ok(()));
     }
 
     #[test]

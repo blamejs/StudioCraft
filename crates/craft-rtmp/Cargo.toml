@@ -25,11 +25,13 @@ rustls-platform-verifier = { workspace = true, optional = true }
 [dev-dependencies]
 proptest = { workspace = true }
 criterion = { workspace = true }
-stats_alloc = { workspace = true }
+alloc_count = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Tests only: the key pairs and signatures of the certificates the loopback RTMPS server uses.
 ring = { workspace = true }
+# Tests only: loopback ports that refuse connections, held for the length of each test.
+socket2 = { workspace = true }
 
 [[bench]]
 name = "chunk"
