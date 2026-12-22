@@ -776,15 +776,17 @@ fn huge_pool_strides_skip_cells_outside_the_input() {
     assert_eq!(y, [f32::NEG_INFINITY, 5.0]);
 }
 
-/// A pool with no output columns returns at once instead of walking its output rows, since the
-/// load-time cost counts no window steps for it.
+/// A pool with no output columns or no channels walks none of its output rows. The load-time cost
+/// counts no window steps for a pool without columns.
 #[test]
 fn empty_output_pools_walk_no_rows() {
-    let mut y: [f32; 0] = [];
-    // The sizes come from a model at run time. Without the early return, an unoptimized build
-    // walks all of these rows.
+    assert_eq!(pool_rows([usize::MAX, 0], 1), 0, "no columns");
+    assert_eq!(pool_rows([usize::MAX, 2], 0), 0, "no channels");
+    assert_eq!(pool_rows([3, 2], 1), 3, "a pool with output walks every row");
+    // The sizes come from a model at run time. An unoptimized build that walked these rows would
+    // not end.
     let (rows, cols) = std::hint::black_box((usize::MAX, 0));
-    max_pool(&[], [rows, cols], 1, [rows, cols], [1, 1], [1, 1], [0, 0], &mut y);
+    max_pool(&[], [rows, cols], 1, [rows, cols], [1, 1], [1, 1], [0, 0], &mut []);
 }
 
 #[test]

@@ -1020,13 +1020,15 @@ fn plan(steps: &[Step], inputs: &[usize], outputs: &[usize], sizes: &[usize], co
     Ok((slot, len))
 }
 
+/// The output rows a pool of `oh` x `ow` outputs with `c` channels walks: none when it has no
+/// columns or no channels, since there is nothing to write.
+fn pool_rows([oh, ow]: [usize; 2], c: usize) -> usize {
+    if ow == 0 || c == 0 { 0 } else { oh }
+}
+
 /// Max pooling over `k` windows into `y`; window cells outside the input are ignored.
 fn max_pool(x: &[f32], [h, w]: [usize; 2], c: usize, [oh, ow]: [usize; 2], k: [usize; 2], s: [usize; 2], pad: [usize; 2], y: &mut [f32]) {
-    // An empty output has nothing to write, and its load-time cost counts no window steps.
-    if y.is_empty() {
-        return;
-    }
-    for oy in 0..oh {
+    for oy in 0..pool_rows([oh, ow], c) {
         for ox in 0..ow {
             let Some(out) = y.get_mut((oy * ow + ox) * c..(oy * ow + ox + 1) * c) else { return };
             out.fill(f32::NEG_INFINITY);

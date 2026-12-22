@@ -763,7 +763,7 @@ fn another_output_size_drops_the_gpu_queue_of_the_old_ring() {
 /// converter of the newer size: only the queue published for that size is.
 #[test]
 fn a_gpu_queue_taken_with_a_newer_size_waits_for_the_queue_of_that_size() {
-    let Some(mut c) = compositor(32, 16) else { return };
+    let mut c = noop_compositor(32, 16);
     let shared = RenderShared::default();
     let sink = |width, height| Some(GpuSink { width, height, queue: Arc::new(Fifo::new(2)) });
     c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: Vec::new() }));

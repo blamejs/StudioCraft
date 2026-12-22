@@ -1543,17 +1543,28 @@ mod gpu {
         assert_eq!(asked.get(), 0, "no target is made for a frame that is not drawn");
     }
 
-    #[test]
-    fn only_textures_of_the_device_pass_the_device_check() {
-        let _gpu = serial();
-        // Both devices come from one adapter: wgpu resolves a texture through its own instance.
+    /// wgpu's no-op adapter, which every machine has.
+    fn noop_adapter() -> wgpu::Adapter {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::NOOP;
         desc.backend_options.noop = wgpu::NoopBackendOptions { enable: true, ..Default::default() };
         let instance = wgpu::Instance::new(desc);
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
-        let open = || pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok();
-        let (Some((device, _queue)), Some((other, _other_queue))) = (open(), open()) else { return };
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter")
+    }
+
+    /// A device of `adapter` with those of `features` it has.
+    fn open(adapter: &wgpu::Adapter, features: wgpu::Features) -> (wgpu::Device, wgpu::Queue) {
+        let desc = wgpu::DeviceDescriptor { required_features: features & adapter.features(), ..Default::default() };
+        pollster::block_on(adapter.request_device(&desc)).expect("the adapter opens a device")
+    }
+
+    #[test]
+    fn only_textures_of_the_device_pass_the_device_check() {
+        let _gpu = serial();
+        // Both devices come from one adapter: wgpu resolves a texture through its own instance.
+        let adapter = noop_adapter();
+        let (device, _queue) = open(&adapter, wgpu::Features::empty());
+        let (other, _other_queue) = open(&adapter, wgpu::Features::empty());
         let plane = |device: &wgpu::Device| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -1611,19 +1622,16 @@ mod gpu {
         assert_eq!(crate::export::scratch_for(&device, &unorm, Some(scratch)), kept, "the same formats keep the textures");
     }
 
-    /// A device on wgpu's `backends`, opened with those of `features` the adapter has.
+    /// The machine's Vulkan adapter, or `None` on a machine without a Vulkan driver. CI installs a
+    /// software one, so a missing adapter fails there.
     #[cfg(target_os = "linux")]
-    fn device_on(backends: wgpu::Backends, features: wgpu::Features) -> Option<(wgpu::Device, wgpu::Queue)> {
+    fn vulkan_adapter() -> Option<wgpu::Adapter> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = backends;
-        desc.backend_options.noop = wgpu::NoopBackendOptions { enable: true, ..Default::default() };
+        desc.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no adapter on {backends:?}: this test is skipped");
-            return None;
-        };
-        let desc = wgpu::DeviceDescriptor { required_features: features & adapter.features(), ..Default::default() };
-        pollster::block_on(adapter.request_device(&desc)).ok()
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
+        assert!(adapter.is_ok() || std::env::var_os("CI").is_none(), "no Vulkan adapter on CI: {:?}", adapter.err());
+        adapter.ok()
     }
 
     /// A DMA-BUF ring whose slot 0 holds a pipe in place of a buffer, readable so that a frame in
@@ -1643,7 +1651,7 @@ mod gpu {
     #[test]
     fn a_dmabuf_ring_on_a_compositor_not_on_vulkan_falls_back_for_the_backend() {
         let _gpu = serial();
-        let Some((device, queue)) = device_on(wgpu::Backends::NOOP, wgpu::Features::empty()) else { return };
+        let (device, queue) = open(&noop_adapter(), wgpu::Features::empty());
         let (ring, _pipe) = pipe_ring(DmabufLayout { format: DmabufFormat::Bgrx, modifier: MOD_LINEAR }, AdapterId(1));
         let mut importer = Importer::new();
         importer.offer(frame(&ring, 0, 1));
@@ -1658,7 +1666,7 @@ mod gpu {
     #[test]
     fn a_dmabuf_frame_is_recorded_as_read_once_the_submitted_work_has_finished() {
         let _gpu = serial();
-        let Some((device, queue)) = device_on(wgpu::Backends::NOOP, wgpu::Features::empty()) else { return };
+        let (device, queue) = open(&noop_adapter(), wgpu::Features::empty());
         let (ring, _pipe) = pipe_ring(DmabufLayout { format: DmabufFormat::Bgrx, modifier: MOD_LINEAR }, AdapterId(1));
         queue.submit([device.create_command_encoder(&Default::default()).finish()]);
         let drawn = SharedFrame::watched(std::sync::Arc::clone(&ring), 0, 4).unwrap();
@@ -1703,14 +1711,18 @@ mod gpu {
         let _gpu = serial();
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let linear = DmabufLayout { format: DmabufFormat::Bgrx, modifier: MOD_LINEAR };
-        let Some((plain, plain_queue)) = device_on(wgpu::Backends::VULKAN, wgpu::Features::empty()) else { return };
+        let Some(adapter) = vulkan_adapter() else {
+            eprintln!("no Vulkan driver on this machine: this test is skipped");
+            return;
+        };
+        let (plain, plain_queue) = open(&adapter, wgpu::Features::empty());
         assert_eq!(crate::dmabuf_ffi::caps(&plain).err(), Some(Fallback::MissingExtension));
         let (ring, _pipe) = pipe_ring(linear, AdapterId(1));
         let mut importer = Importer::new();
         importer.offer(frame(&ring, 0, 1));
         assert_eq!(importer.draw(&plain, &plain_queue, format, |_, _| None), Err(Fallback::MissingExtension));
 
-        let Some((device, queue)) = device_on(wgpu::Backends::VULKAN, wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) else { return };
+        let (device, queue) = open(&adapter, wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
         let Ok(caps) = crate::dmabuf_ffi::caps(&device) else {
             eprintln!("the Vulkan driver cannot import DMA-BUFs: the rest of this test is skipped");
             return;
@@ -1801,7 +1813,7 @@ mod gpu {
     #[test]
     fn a_linux_compositor_not_on_vulkan_exports_nothing() {
         let _gpu = serial();
-        let Some((device, queue)) = device_on(wgpu::Backends::NOOP, wgpu::Features::empty()) else { return };
+        let (device, queue) = open(&noop_adapter(), wgpu::Features::empty());
         assert_eq!(device_backend(&device), (Backend::Other, None));
         assert!(crate::dmabuf_ffi::export_backend(&device).is_none());
         assert_eq!(Exporter::open(&device, &queue, 64, 2).err(), Some(Fallback::UnsupportedBackend));
@@ -1817,11 +1829,15 @@ mod gpu {
     #[test]
     fn a_linux_vulkan_compositor_exports_dmabufs_or_says_why_not() {
         let _gpu = serial();
-        let Some((plain, plain_queue)) = device_on(wgpu::Backends::VULKAN, wgpu::Features::empty()) else { return };
+        let Some(adapter) = vulkan_adapter() else {
+            eprintln!("no Vulkan driver on this machine: this test is skipped");
+            return;
+        };
+        let (plain, plain_queue) = open(&adapter, wgpu::Features::empty());
         if let (Backend::Vulkan { external_memory: false, .. }, _) = device_backend(&plain) {
             assert_eq!(Exporter::open(&plain, &plain_queue, 64, 2).err(), Some(Fallback::MissingExtension));
         }
-        let Some((device, queue)) = device_on(wgpu::Backends::VULKAN, wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) else { return };
+        let (device, queue) = open(&adapter, wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
         let (backend, adapter) = device_backend(&device);
         let mut exporter = match Exporter::open(&device, &queue, 64, 2) {
             Ok(e) => e,

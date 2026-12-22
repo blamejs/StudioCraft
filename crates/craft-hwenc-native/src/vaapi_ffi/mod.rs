@@ -842,6 +842,34 @@ pub(crate) fn copy_nv12(
 /// Input surfaces a session imports from DMA-BUFs, each under its own key.
 pub(crate) const IMPORTS: usize = 8;
 
+/// The surfaces a session imported from DMA-BUFs, each under its key (below [`IMPORTS`]).
+pub(crate) struct Imports([VASurfaceID; IMPORTS]);
+
+impl Imports {
+    pub(crate) fn new() -> Imports {
+        Imports([VA_INVALID_SURFACE; IMPORTS])
+    }
+
+    /// The surface imported under `key`; `None` when there is none or the key is past the end.
+    pub(crate) fn get(&self, key: usize) -> Option<VASurfaceID> {
+        self.0.get(key).copied().filter(|&s| s != VA_INVALID_SURFACE)
+    }
+
+    /// The empty slot under `key`; a key past the end and one that holds a surface are errors.
+    pub(crate) fn vacant(&mut self, key: usize) -> Result<&mut VASurfaceID, String> {
+        let slot = self.0.get_mut(key).ok_or_else(|| format!("no import slot {key}"))?;
+        if *slot != VA_INVALID_SURFACE {
+            return Err(format!("import slot {key} already holds a surface"));
+        }
+        Ok(slot)
+    }
+
+    /// The imported surfaces.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut VASurfaceID> {
+        self.0.iter_mut().filter(|s| **s != VA_INVALID_SURFACE)
+    }
+}
+
 /// The descriptor `vaCreateSurfaces` imports `frame`, an NV12 picture of `width` x `height` in the
 /// DMA-BUF `fd`, from: one memory object and one NV12 layer with its two planes. Each plane, as
 /// the exporting driver reports its bytes, must lie inside the buffer. In a linear layout each

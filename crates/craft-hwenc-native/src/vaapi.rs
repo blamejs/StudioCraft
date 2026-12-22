@@ -321,6 +321,18 @@ fn settle(kept: &mut Vec<Packet>, packets: Vec<Packet>, done: Result<(), Error>)
     }
 }
 
+/// Whether the picture under `key` can be encoded with the timestamp `pts`: a buffer must be
+/// `imported` there, and the timestamp must not be negative.
+fn check_surface(imported: bool, key: usize, pts: i64) -> Result<(), Error> {
+    if pts < 0 {
+        return Err(Error::Failed(format!("the timestamp {pts} is negative")));
+    }
+    if !imported {
+        return Err(Error::Failed(format!("nothing was imported under {key}")));
+    }
+    Ok(())
+}
+
 impl Encoder {
     /// Open an encoder for `cfg`, or say why this system cannot run it.
     pub fn new(cfg: &Config) -> Result<Encoder, Error> {
@@ -422,12 +434,7 @@ impl Encoder {
     /// picture's packet has come out, the encoder no longer reads its buffer. Packets that came out
     /// during a call that then failed are returned first by the next call that succeeds.
     pub fn encode_surface(&mut self, key: usize, pts: i64) -> Result<Vec<Packet>, Error> {
-        if pts < 0 {
-            return Err(Error::Failed(format!("the timestamp {pts} is negative")));
-        }
-        if !self.session.imported(key) {
-            return Err(Error::Failed(format!("nothing was imported under {key}")));
-        }
+        check_surface(self.session.imported(key), key, pts)?;
         let mut packets = std::mem::take(&mut self.kept);
         let done = self.encode_surface_into(key, pts, &mut packets);
         settle(&mut self.kept, packets, done)
@@ -502,8 +509,8 @@ mod tests {
     use super::*;
     use crate::vaapi_ffi::abi::*;
     use crate::vaapi_ffi::{
-        Blocks, Control, Slots, Waited, control, copy_nv12, frame_rate, h264_level, h264_picture, h264_sequence, h264_slice, hevc_blocks, hevc_level,
-        hevc_picture, hevc_sequence, hevc_slice, open_error, rate_buffers, waited,
+        Blocks, Control, Imports, Slots, Waited, control, copy_nv12, frame_rate, h264_level, h264_picture, h264_sequence, h264_slice, hevc_blocks,
+        hevc_level, hevc_picture, hevc_sequence, hevc_slice, open_error, rate_buffers, waited,
     };
 
     fn cfg(codec: Codec) -> Config {
@@ -1129,9 +1136,33 @@ mod tests {
         assert!(matches!(Encoder::on_render_node(&Config { width: 255, ..cfg(Codec::H264) }, 0), Err(Error::Unsupported(_))));
     }
 
+    /// The checks before every VA-API call, which need no encoder.
+    #[test]
+    fn a_surface_is_encoded_only_from_a_key_that_holds_one() {
+        let mut imports = Imports::new();
+        assert_eq!((imports.get(0), imports.get(IMPORT_KEYS)), (None, None));
+        *imports.vacant(IMPORT_KEYS - 1).unwrap() = 7;
+        assert_eq!(imports.get(IMPORT_KEYS - 1), Some(7));
+        assert_eq!(imports.get(0), None, "the other keys stay empty");
+        assert_eq!(imports.vacant(IMPORT_KEYS - 1), Err(format!("import slot {} already holds a surface", IMPORT_KEYS - 1)));
+        assert_eq!(imports.vacant(IMPORT_KEYS), Err(format!("no import slot {IMPORT_KEYS}")));
+        assert_eq!(imports.iter_mut().map(|s| *s).collect::<Vec<_>>(), [7], "only imported surfaces are destroyed");
+        let failed = |why: &str| Err(Error::Failed(why.into()));
+        assert_eq!(check_surface(true, 0, 0), Ok(()));
+        assert_eq!(check_surface(false, 3, 0), failed("nothing was imported under 3"));
+        assert_eq!(check_surface(true, 0, -1), failed("the timestamp -1 is negative"));
+    }
+
     #[test]
     fn an_encoder_takes_only_buffers_it_imported_when_a_hardware_encoder_is_present() {
-        let Ok(mut e) = Encoder::new(&cfg(Codec::H264)) else { return };
+        let mut e = match Encoder::new(&cfg(Codec::H264)) {
+            Ok(e) => e,
+            Err(Error::NoDevice(why) | Error::Unsupported(why) | Error::Busy(why)) => {
+                eprintln!("no H.264 encoder is free on this machine ({why}): this test is skipped");
+                return;
+            }
+            Err(other) => panic!("the encoder failed to open: {other}"),
+        };
         assert!(!e.imported(0));
         assert!(matches!(e.encode_surface(0, 0), Err(Error::Failed(_))), "nothing imported");
         assert!(matches!(e.encode_surface(0, -1), Err(Error::Failed(_))), "a negative timestamp");

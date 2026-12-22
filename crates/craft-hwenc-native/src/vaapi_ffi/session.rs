@@ -28,7 +28,7 @@ use libloading::Library;
 use super::abi::{self, VABufferID, VAConfigAttrib, VAImage, VAImageFormat, VASurfaceID};
 use super::av1::{self, Tiles, Tools};
 use super::{
-    Blocks, Control, DEPTH, IMPORTS, OpenError, Params, Picture, PrimeFrame, RECON, SYNC_TIMEOUT_NS, Slots, Tag, Waited, coded_bytes, coded_size,
+    Blocks, Control, DEPTH, Imports, OpenError, Params, Picture, PrimeFrame, RECON, SYNC_TIMEOUT_NS, Slots, Tag, Waited, coded_bytes, coded_size,
     control, copy_nv12, frame_rate_buffer, h264_picture, h264_sequence, h264_slice, hevc_blocks, hevc_picture, hevc_sequence, hevc_slice,
     import_size, no_session, nominal_bitrate, open_error, prime_descriptor, rate_buffers, recon_slots, segment_error, waited,
 };
@@ -434,7 +434,7 @@ pub(crate) struct Session {
     /// The input surface of the frame in each slot: the slot's own surface, or an imported one.
     inputs: [VASurfaceID; DEPTH],
     /// Surfaces imported from DMA-BUFs ([`Session::import`]), under their key.
-    imported: [VASurfaceID; IMPORTS],
+    imported: Imports,
 }
 
 // SAFETY: a VA display and its objects are not tied to the thread that made them (va.h,
@@ -525,7 +525,7 @@ impl Session {
             frames: 0,
             bounded: api.sync_surface2.is_some(),
             inputs: [abi::VA_INVALID_SURFACE; DEPTH],
-            imported: [abi::VA_INVALID_SURFACE; IMPORTS],
+            imported: Imports::new(),
         };
         let mut surfaces = vec![abi::VA_INVALID_SURFACE; DEPTH + RECON];
         // SAFETY: `surfaces` has room for DEPTH + RECON ids; no attributes are passed (null, 0).
@@ -567,13 +567,10 @@ impl Session {
     /// Import the NV12 image in the DMA-BUF `fd`, laid out as `frame` says and at least the
     /// session's coded size (its size rounded up to 16 for H.264, its size for HEVC and AV1), as the
     /// input surface under `key`
-    /// (below [`IMPORTS`]). libva takes its own reference to
+    /// (below [`super::IMPORTS`]). libva takes its own reference to
     /// the buffer, so `fd` may be closed afterward. A key already imported is an error.
     pub(crate) fn import(&mut self, key: usize, fd: c_int, frame: &PrimeFrame) -> Result<(), String> {
-        let at = self.imported.get(key).copied().ok_or_else(|| format!("no import slot {key}"))?;
-        if at != abi::VA_INVALID_SURFACE {
-            return Err(format!("import slot {key} already holds a surface"));
-        }
+        let slot = self.imported.vacant(key)?;
         // The surface has the buffer's image size, which must hold the coded size of the session's
         // own surfaces and context, padded rows and columns included.
         let (cw, ch) = import_size(&self.p, frame)?;
@@ -606,21 +603,20 @@ impl Session {
             (api.create_surfaces)(dpy, abi::VA_RT_FORMAT_YUV420, cw, ch, &mut surface, 1, attrs.as_mut_ptr().cast::<c_void>(), attrs.len() as c_uint)
         };
         self.display.check(st, "vaCreateSurfaces (DMA-BUF)")?;
-        self.imported[key] = surface;
+        *slot = surface;
         Ok(())
     }
 
     /// Whether a surface was imported under `key`.
     pub(crate) fn imported(&self, key: usize) -> bool {
-        self.imported.get(key).is_some_and(|&s| s != abi::VA_INVALID_SURFACE)
+        self.imported.get(key).is_some()
     }
 
     /// Submit the surface imported under `key` as `pic`, tagged `tag`, without copying it. The
     /// caller must not change the picture in the buffer until [`Session::collect`] has returned its
     /// frame.
     pub(crate) fn submit_imported(&mut self, key: usize, pic: &Picture, tag: Tag) -> Result<(), String> {
-        let input =
-            self.imported.get(key).copied().filter(|&s| s != abi::VA_INVALID_SURFACE).ok_or_else(|| format!("nothing was imported as {key}"))?;
+        let input = self.imported.get(key).ok_or_else(|| format!("nothing was imported as {key}"))?;
         self.encode_from(input, pic, tag)
     }
 
@@ -986,7 +982,7 @@ impl Drop for Session {
             if !self.surfaces.is_empty() {
                 (api.destroy_surfaces)(dpy, self.surfaces.as_mut_ptr(), self.surfaces.len() as c_int);
             }
-            for surface in self.imported.iter_mut().filter(|s| **s != abi::VA_INVALID_SURFACE) {
+            for surface in self.imported.iter_mut() {
                 (api.destroy_surfaces)(dpy, surface, 1);
             }
             if self.config != abi::VA_INVALID_ID {
