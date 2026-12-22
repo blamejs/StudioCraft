@@ -1455,9 +1455,10 @@ impl Studio {
         (size.0 > 0 && size.1 > 0).then_some(size)
     }
 
-    /// Sends `()` on `tx` once a running source has published its first content, or at once when
-    /// it already has. The call does not wait. Returns `false` when the source is not running or
-    /// was already given a channel.
+    /// Sends `()` on `tx` once a running source has published its first content and each time it
+    /// begins to fail ([`Studio::source_error`]), or at once when it has published or is failing
+    /// now. The call does not wait. Returns `false` when the source is not running or was already
+    /// given a channel.
     pub fn notify_source_shown(&self, id: SourceId, tx: SyncSender<()>) -> bool {
         self.sources.io(id).is_some_and(|io| io.video.notify_published(tx))
     }

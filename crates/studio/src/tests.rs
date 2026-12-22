@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::json;
 use studiocraft_model::{Profile, SceneCollection};
@@ -56,14 +56,14 @@ fn switching_scenes_runs_the_transition() {
     assert!(s.transition_progress().is_none());
     s.run("scene.add", &json!({"name": "Second"})).unwrap();
     assert!(s.transition_progress().is_some(), "a new scene goes on the program");
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     assert!(s.transition_progress().is_none());
     s.run("scene.select", &json!({"scene": "Scene"})).unwrap();
     let p = s.transition_progress().expect("a fade runs");
     assert!((0.0..=1.0).contains(&p));
     assert_eq!(s.state_json()["transitioning"], json!(true));
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     assert!(s.transition_progress().is_none(), "the 300 ms fade has ended");
 }
@@ -370,9 +370,7 @@ mod scene_thumbnails {
         let (out, _) = s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
         let filter = out["filter"].as_u64().unwrap_or_else(|| panic!("{out}"));
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(card, tx), "the card runs");
-        shown.recv().unwrap();
+        wait_shown(&s, card);
         assert!(s.view_settled(View::Program), "the card is shown and its filter has no work");
 
         busy.store(true, SeqCst);
@@ -408,18 +406,15 @@ mod scene_thumbnails {
         let card = SourceId(out["source"].as_u64().unwrap_or_else(|| panic!("{out}")));
         s.run("filter.add", &json!({"source": "Card", "kind": "test_later"})).unwrap();
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(card, tx), "the card runs");
-        shown.recv().unwrap();
+        wait_shown(&s, card);
         busy.store(true, SeqCst);
         s.tick();
         assert!(!s.view_settled(View::Program), "the filter still reads its picture");
 
         s.run("pause.start", &json!({"countdown_s": 0})).unwrap();
         s.tick();
-        let (tx, shown) = std::sync::mpsc::sync_channel(1);
-        assert!(s.pause_layers.as_ref().is_some_and(|l| l.notify_background_shown(tx)), "the pause screen runs");
-        shown.recv().unwrap();
+        let Some(layers) = &s.pause_layers else { panic!("the pause screen runs") };
+        layers.wait_background_shown();
         assert!(s.view_settled(View::Program), "the pause screen is drawn, not the scene under it");
 
         s.run("pause.stop", &json!({})).unwrap();
@@ -475,7 +470,7 @@ fn session_events_list_scene_switches_pauses_and_resumes_in_order() {
 fn studio_mode_quick_transitions_apply_to_one_switch() {
     let mut s = headless();
     s.run("scene.add", &json!({"name": "Second"})).unwrap();
-    std::thread::sleep(Duration::from_millis(350));
+    play_transition(&mut s, Duration::from_millis(350));
     s.tick();
     s.run("studio.toggle", &json!({})).unwrap();
     s.run("scene.select", &json!({"scene": "Scene"})).unwrap();
@@ -486,9 +481,8 @@ fn studio_mode_quick_transitions_apply_to_one_switch() {
     s.run("scene.select", &json!({"scene": "Second"})).unwrap();
     s.run("studio.transition", &json!({"ms": 1000})).unwrap();
     assert!(s.transition_progress().is_some(), "the collection's fade, for 1 s");
-    std::thread::sleep(Duration::from_millis(400));
-    s.tick();
-    assert!(s.transition_progress().is_some(), "still running after the usual 300 ms");
+    let Some(t) = &s.transition else { panic!("the collection's fade runs") };
+    assert_eq!(t.duration.0, tick_of(Duration::from_millis(1000)).0, "the requested 1 s, not the usual 300 ms");
 }
 
 #[test]
@@ -521,19 +515,72 @@ fn a_running_transition_unsettles_the_program_only() {
     assert!(s.view_settled(View::Preview), "the preview scene has no items and no transition");
 }
 
-/// Ticks `s` until `view` is settled, for at most five seconds.
+/// Moves the start of the running program transition back by `elapsed`, as though that much of
+/// it had played.
+fn play_transition(s: &mut Studio, elapsed: Duration) {
+    let Some(t) = &mut s.transition else { panic!("a transition runs") };
+    t.start = Tick(s.clock.now().0.saturating_sub(tick_of(elapsed).0));
+}
+
+/// Ends a running program transition, waits until every visible source in `view` that draws has
+/// published its first content or is failing, and tells whether `view` is settled.
 fn settle(s: &mut Studio, view: View) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        s.tick();
-        if s.view_settled(view) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if view == View::Program
+        && let Some(t) = &s.transition
+    {
+        let elapsed = duration_of(t.duration);
+        play_transition(s, elapsed);
     }
+    // The tick ends the transition and starts the sources of the scene the view shows.
+    s.tick();
+    let c = s.collection();
+    let scene = match view {
+        View::Program => c.program_scene,
+        View::Preview if s.engine.studio_mode() => c.edit_scene(true),
+        View::Preview => return s.view_settled(view),
+    };
+    let drawn: Vec<SourceId> = c
+        .scene(scene)
+        .map(|scene| {
+            scene
+                .items
+                .iter()
+                .filter(|i| {
+                    i.visible && c.source(i.source).and_then(|src| s.engine.registry().source(&src.kind).ok()).is_some_and(|p| p.caps().video)
+                })
+                .map(|i| i.source)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in drawn {
+        wait_answered(s, id);
+    }
+    s.view_settled(view)
+}
+
+/// Waits until the running source `id` has published its first content or is failing, and tells
+/// whether it has published.
+fn wait_answered(s: &Studio, id: SourceId) -> bool {
+    let Some(io) = s.sources.io(id) else { return false };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if s.notify_source_shown(id, tx) {
+        // A source that failed and recovered in the meantime sends again.
+        while !io.video.published() && !io.video.failed() {
+            rx.recv().unwrap();
+        }
+    }
+    io.video.published()
+}
+
+/// Waits until `source` has published its first content; a source that fails first fails the test.
+fn wait_shown(s: &Studio, source: SourceId) {
+    assert!(wait_answered(s, source), "the source shows nothing: {:?}", s.source_error(source));
+}
+
+/// Captures `view` at the compositor's next frame, however long that takes: with
+/// `Duration::MAX` the wait has no deadline.
+fn capture(s: &Studio, view: View) -> Result<Capture, StudioError> {
+    s.capture(view, Duration::MAX)
 }
 
 #[test]
@@ -1054,9 +1101,7 @@ fn a_filled_source_that_shows_nothing_at_a_canvas_change_fills_it_once_it_shows_
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     let fill = studiocraft_model::Transform::fill(native, (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
@@ -1137,9 +1182,7 @@ fn a_filled_source_flipped_while_it_waits_for_a_picture_still_fills_the_new_canv
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let native = s.source_size(source).unwrap();
     s.run("item.transform", &json!({"item": item, "transform": studiocraft_model::Transform::fill(native, (1920, 1080)), "fit": "fill"})).unwrap();
     let video = Arc::clone(&s.sources.io(source).unwrap().video);
@@ -1175,9 +1218,7 @@ fn restoring_a_profile_also_takes_back_placements_of_items_that_waited() {
     let r = s.run("source.add", &json!({"kind": "color", "name": "Back", "settings": {"width": 400, "height": 300}})).unwrap();
     let item = r.0["item"].clone();
     let source = s.collection().scenes[0].items[0].source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
     s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
     s.seal_history();
@@ -1241,9 +1282,7 @@ fn an_undone_layout_places_no_waiting_item_that_it_left_in_place() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         added.push((item, Arc::clone(&s.sources.io(source).unwrap().video)));
     }
     let ((moved, _), (waiting, video)) = (added[0].clone(), added[1].clone());
@@ -1276,9 +1315,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
         let r = s.run("source.add", &json!({"kind": "color", "name": name, "settings": {"width": 400, "height": 300}})).unwrap();
         let item = studiocraft_model::ItemId(r.0["item"].as_u64().unwrap());
         let source = s.collection().scenes[0].item(item).unwrap().source;
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(s.notify_source_shown(source, tx));
-        rx.recv().unwrap();
+        wait_shown(&s, source);
         let fill = studiocraft_model::Transform::fill((400, 300), (1920, 1080));
         s.run("item.transform", &json!({"item": item, "transform": fill, "fit": "fill"})).unwrap();
         s.seal_history();
@@ -1315,9 +1352,7 @@ fn items_waiting_for_a_picture_keep_waiting_through_other_undo_steps() {
     s.tick();
     s.run("edit.undo", &json!({})).unwrap();
     let source = s.collection().scenes[0].item(b).unwrap().source;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(s.notify_source_shown(source, tx));
-    rx.recv().unwrap();
+    wait_shown(&s, source);
     s.sources.io(source).unwrap().video.publish(picture());
     s.tick();
     assert_eq!(at(&s, b), wide, "the item that came back was placed");
@@ -1409,7 +1444,7 @@ fn captures_the_program_picture() {
     // The source thread publishes its first content shortly after it starts.
     let mut last = None;
     for _ in 0..200 {
-        let shot = s.capture(View::Program, Duration::from_secs(5)).unwrap();
+        let shot = capture(&s, View::Program).unwrap();
         assert_eq!((shot.width, shot.height, shot.rgba.len()), (320, 180, 320 * 180 * 4));
         let px = center(&shot);
         last = Some(px);
@@ -1445,7 +1480,7 @@ fn the_scope_feed_receives_small_copies_of_the_program() {
     // Each capture waits for a compositor frame, which also sends the scopes their copy.
     let mut got = None;
     for _ in 0..50 {
-        s.capture(View::Program, Duration::from_secs(5)).unwrap();
+        capture(&s, View::Program).unwrap();
         got = sink.pop();
         if got.is_some() {
             break;
@@ -1468,7 +1503,7 @@ fn a_settled_program_shows_the_new_scene_and_its_source() {
     s.run("source.add", &json!({"kind": "color", "scene": "Second", "name": "Red", "settings": {"color": "#ff0000", "width": 320, "height": 180}}))
         .unwrap();
     assert!(settle(&mut s, View::Program));
-    let shot = s.capture(View::Program, Duration::from_secs(5)).unwrap();
+    let shot = capture(&s, View::Program).unwrap();
     assert_eq!(center(&shot), [255, 0, 0, 255], "the fade has ended and the new source is drawn");
 }
 
@@ -1479,9 +1514,9 @@ fn captures_the_preview_in_studio_mode_only() {
         return;
     };
     let mut s = studio_with(Some(gpu), SceneCollection::new("Test", "Scene"), small_profile());
-    assert_eq!(s.capture(View::Preview, Duration::from_secs(5)), Err(StudioError::NoPreview));
+    assert_eq!(capture(&s, View::Preview), Err(StudioError::NoPreview));
     s.run("studio.toggle", &json!({})).unwrap();
-    let shot = s.capture(View::Preview, Duration::from_secs(5)).unwrap();
+    let shot = capture(&s, View::Preview).unwrap();
     assert_eq!((shot.width, shot.height), (320, 180));
 }
 
@@ -1735,27 +1770,22 @@ fn records_a_file() {
     assert!(state.target.ends_with(".mkv"), "{}", state.target);
     let (marker, _) = s.run("record.marker", &json!({"name": "Goal"})).unwrap();
     assert_eq!(marker["name"], json!("Goal"));
-    std::thread::sleep(Duration::from_millis(1500));
+    // Each capture waits for a compositor frame, which also sends the recording its frame: one
+    // second of frames at the profile's 30 frames a second.
+    for _ in 0..30 {
+        capture(&s, View::Program).unwrap();
+    }
     s.tick();
     s.run("record.stop", &json!({})).unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
-    let (mut saved, mut markers) = (None, None);
-    while Instant::now() < until && (saved.is_none() || markers.is_none()) {
-        s.tick();
-        for n in s.take_notices() {
-            if n.text().starts_with("Recording saved") {
-                saved = Some(n);
-            } else if n.text().starts_with("Markers saved") {
-                markers = Some(n);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let saved = saved.expect("the recording finishes");
-    assert!(!saved.error);
+    // Wait for the recording and its marker file to be finished, as the studio does when it closes.
+    s.outputs.stop_all_blocking();
+    assert!(!s.outputs.take_unfinished(OutputKind::Recording, &state.target), "the recording finishes cleanly");
+    let now = s.clock.now();
+    s.finish_recording_markers_blocking(now);
     let size = std::fs::metadata(&state.target).map(|m| m.len()).unwrap_or(0);
     assert!(size > 1000, "{} is {size} bytes", state.target);
-    assert!(markers.is_some_and(|n| !n.error), "the marker file is written");
+    let notices = s.take_notices();
+    assert!(notices.iter().any(|n| n.text().starts_with("Markers saved") && !n.error), "the marker file is written");
     let timeline = std::fs::read_to_string(std::path::Path::new(&state.target).with_extension("otio")).unwrap();
     assert!(timeline.contains("\"Goal\""), "{timeline}");
     drop(s);
@@ -3895,7 +3925,7 @@ mod virtual_camera {
         // Each capture waits for a compositor frame, which also sends the camera its copy.
         let mut got = None;
         for _ in 0..50 {
-            s.capture(View::Program, Duration::from_secs(5)).unwrap();
+            capture(&s, View::Program).unwrap();
             got = queue.pop();
             if got.is_some() {
                 break;

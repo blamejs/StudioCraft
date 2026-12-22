@@ -372,10 +372,18 @@ impl Layers {
         shown(&self.background) && media && self.text.as_ref().is_none_or(shown)
     }
 
-    /// Sends `()` on `tx` once the background has published its first content.
+    /// Waits until the background has published its first content; a background that fails first
+    /// fails the test.
     #[cfg(test)]
-    pub fn notify_background_shown(&self, tx: std::sync::mpsc::SyncSender<()>) -> bool {
-        self.background.io.video.notify_published(tx)
+    pub fn wait_background_shown(&self) {
+        let video = &self.background.io.video;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        assert!(video.notify_published(tx), "the background is waited for once");
+        // A background that failed and recovered in the meantime sends again.
+        while !video.published() && !video.failed() {
+            rx.recv().unwrap();
+        }
+        assert!(video.published(), "the background shows nothing: {:?}", self.background.error());
     }
 
     /// The sizes of the media and the text, once they show something.
@@ -756,9 +764,7 @@ mod tests {
         let (layers, problems) = Layers::start(&reg, MasterClock::new(), &s, (1280, 720), None);
         assert!(problems.is_empty(), "{problems:?}");
         let Some(layers) = layers else { panic!("no layers") };
-        let (tx, shown) = mpsc::sync_channel(1);
-        assert!(layers.notify_background_shown(tx), "the background runs");
-        shown.recv().unwrap();
+        layers.wait_background_shown();
         assert_eq!(heard.recv().unwrap(), "empty");
         (layers, go, heard)
     }

@@ -11,6 +11,9 @@ fn wait_shown(a: &StudioApp, source: SourceId) {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     assert!(a.studio().notify_source_shown(source, tx), "the source is running");
     rx.recv().unwrap();
+    // The message also comes when the source fails.
+    let studio = a.studio();
+    assert!(studio.source_size(source).is_some(), "the source shows nothing: {:?}", studio.source_error(source));
 }
 
 fn frame(app: &mut StudioApp, ctx: &egui::Context, events: Vec<Event>) {
