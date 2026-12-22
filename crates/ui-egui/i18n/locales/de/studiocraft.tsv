@@ -461,7 +461,63 @@
 @msg	The stream could not be finished	Der Stream konnte nicht abgeschlossen werden
 @msg	The stream could not be finished: {error}	Der Stream konnte nicht abgeschlossen werden: {error}
 @msg	The stream ended	Der Stream wurde beendet
+	Check Connection	Verbindung prüfen
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Fragt diesen Computer, ob er eine Route zum Server hat, löst den Namen des Servers auf und verbindet sich mit dem Server auf seinem Port und auf Port 443, mit einer sicheren Verbindung, wo die Adresse eine verwendet. Bei einem Dienst, der sie veröffentlicht, liest die Prüfung außerdem die Liste der Ingest-Server und die Statusübersicht des Dienstes und verbindet sich mit zwei seiner anderen Ingest-Server. Sie sendet keinen Stream-Schlüssel und nichts von der Adresse nach dem Namen des Servers. Jeder kontaktierte Server sieht die Adresse dieses Computers, und eine sichere Verbindung sendet den Namen des Servers unverschlüsselt.
+	Set a server for this destination first	Legen Sie zuerst einen Server für dieses Ziel fest
+	Checking the connection…	Verbindung wird geprüft…
+	Checked by itself after the destination failed	Nach dem Fehlschlagen des Ziels automatisch geprüft
+	What the check found	Was die Prüfung ergab
+	Route to any address	Route zu einer beliebigen Adresse
+	Route to	Route zu
+	Proxy variable	Proxy-Variable
+	Name lookup of	Namensauflösung von
+	Connection to	Verbindung zu
+	Secure connection to	Sichere Verbindung zu
+	Secure connection on port 443 to	Sichere Verbindung auf Port 443 zu
+	The service's list of ingest servers	Die Liste der Ingest-Server des Dienstes
+	Secure connection to the service's ingest server	Sichere Verbindung zum Ingest-Server des Dienstes
+	The service's status summary	Die Statusübersicht des Dienstes
+	works	funktioniert
+	set	gesetzt
+	reports a problem	meldet ein Problem
+	this computer could not say	dieser Computer konnte es nicht feststellen
+	not finished in time	nicht rechtzeitig abgeschlossen
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Verbindungsprüfung
+	Also check the service's server list and status page after a failure	Nach einem Fehler auch die Serverliste und die Statusseite des Dienstes prüfen
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Wenn ein Ziel dreimal hintereinander fehlschlägt oder aufgibt, prüft StudioCraft einmal den Namen, die Route und den Port seines Servers. Ist dies eingeschaltet, liest diese Prüfung außerdem die Liste der Ingest-Server und die Statusübersicht des Dienstes und verbindet sich mit zwei seiner anderen Ingest-Server, sodass diese Hosts die Adresse dieses Computers sehen. „Verbindung prüfen“ im Streaming-Fenster kontaktiert sie immer.
+	Check Stream Destination Connection	Verbindung des Stream-Ziels prüfen
+	Change Connection Checks After a Failure	Verbindungsprüfungen nach einem Fehler ändern
+@msg	This computer has no network route	Dieser Computer hat keine Netzwerkroute
+@msg	The server name {host} does not exist; check the server address	Den Servernamen {host} gibt es nicht; prüfen Sie die Serveradresse
+@msg	The DNS server did not answer for {host}	Der DNS-Server hat für {host} nicht geantwortet
+@msg	The server name {host} could not be looked up: {detail}	Der Servername {host} konnte nicht aufgelöst werden: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Der Server hat den Stream abgelehnt; prüfen Sie den Stream-Schlüssel und die Serveradresse
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Die sichere Verbindung zu {host} wurde nicht angenommen ({reason}). Vielleicht ist die Serveradresse falsch, das Zertifikat des Servers fehlerhaft oder die Uhr dieses Computers falsch gestellt, oder etwas in diesem Netzwerk fängt sichere Verbindungen ab
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} meldet ein Problem mit {component}: {status}. Dieser Server kann ebenfalls betroffen sein
+@msg	{host} cannot be reached from this network, but {other} can	{host} ist aus diesem Netzwerk nicht erreichbar, {other} aber schon
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} antwortet auf Port 443, aber nicht auf Port {port}. Vielleicht blockiert dieses Netzwerk oder der Server Port {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} hat die Verbindung auf Port {port} abgelehnt; auf diesem Server nimmt nichts Verbindungen auf diesem Port an
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Keiner der versuchten Server von {service} antwortet aus diesem Netzwerk. Vielleicht ist der Dienst ausgefallen, oder etwas zwischen diesem Netzwerk und dem Dienst blockiert ihn
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} antwortet nicht auf Port {port}. Vielleicht ist der Server ausgefallen, oder dieses Netzwerk blockiert ihn
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Eine sichere Verbindung zu {host} auf Port {port} gelingt; der Fehler trat danach auf, beim Einrichten oder Senden des Streams: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Eine Verbindung zu {host} auf Port {port} gelingt; der Fehler trat danach auf, beim Einrichten oder Senden des Streams: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Eine sichere Verbindung zu {host} auf Port {port} gelingt
+@msg	A connection to {host} on port {port} succeeds	Eine Verbindung zu {host} auf Port {port} gelingt
+@msg	The cause could not be determined	Die Ursache konnte nicht ermittelt werden
+@msg	the stream destination `{id}` has no server to check	das Stream-Ziel `{id}` hat keinen Server, der geprüft werden kann
 @msg	The stream stopped: {error}	Der Stream wurde abgebrochen: {error}
+	Stream server handshake with	Stream-Server-Handshake mit
+	answers, but not as a stream server	antwortet, aber nicht als Stream-Server
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} nimmt eine sichere Verbindung auf Port {port} an, antwortet aber nicht als Stream-Server: {detail}. Vielleicht ist die Serveradresse oder der Port falsch, der Stream-Server dahinter funktioniert nicht, oder etwas in diesem Netzwerk antwortet an seiner Stelle
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} nimmt eine Verbindung auf Port {port} an, antwortet aber nicht als Stream-Server: {detail}. Vielleicht ist die Serveradresse oder der Port falsch, der Stream-Server dahinter funktioniert nicht, oder etwas in diesem Netzwerk antwortet an seiner Stelle
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	das erste Byte des Servers ist {byte}, wo ein RTMP-Server seine Version sendet, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	der Server hat die Verbindung nach {received} von {expected} Bytes seines Handshakes geschlossen
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	der Server hat innerhalb von {seconds} s {received} von {expected} Bytes seines Handshakes gesendet
+@msg	the handshake failed: {error}	der Handshake ist fehlgeschlagen: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg unter {path} wurde nicht gefunden
 menu	Transform	Transformieren
 	Record as its own track	Als eigene Spur aufnehmen
@@ -544,6 +600,7 @@ menu	Transform	Transformieren
 @msg	there is already a scene collection named `{name}`	es gibt bereits eine Szenensammlung namens `{name}`
 @msg	the last scene collection can't be removed	die letzte Szenensammlung kann nicht entfernt werden
 @msg	the last profile can't be removed	das letzte Profil kann nicht entfernt werden
+@msg	Resume before switching the profile	Setzen Sie das Programm fort, bevor Sie das Profil wechseln
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	die Suche nach Updates ist in dieser Sitzung ausgeschaltet (--no-prefs, ein Skriptlauf oder ein Test)
 @msg	there are already {count} dock layouts; remove one first	es gibt bereits {count} Dock-Layouts; entfernen Sie zuerst eines
 @msg	a name needs 1 to 100 characters	ein Name braucht 1 bis 100 Zeichen
@@ -560,5 +617,67 @@ menu	Transform	Transformieren
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Bildschirm füllen
 @msg	The scenes could not be laid out for the new canvas: {error}	Die Szenen konnten nicht für die neue Leinwand angeordnet werden: {error}
+	Pause Program	Programm pausieren
+	Resume Program	Programm fortsetzen
+	Pause or Resume Program	Programm pausieren oder fortsetzen
+	Add Time to the Pause	Zeit zur Pause hinzufügen
+	Pause Status	Pausenstatus
+	Add a Minute to the Pause	Eine Minute zur Pause hinzufügen
+	Pause screen	Pausenbildschirm
+	Picture or video	Bild oder Video
+	Pictures and videos	Bilder und Videos
+	Picture size	Bildgröße
+	Fit inside the canvas	In die Leinwand einpassen
+	Fill the canvas	Leinwand füllen
+	Stretch to the canvas	Auf die Leinwand strecken
+	Countdown	Countdown
+	0 shows no countdown	0 zeigt keinen Countdown
+	Countdown text	Countdown-Text
+	{time} shows the time left	{time} zeigt die verbleibende Zeit
+	At zero	Bei null
+	Keep the pause screen	Pausenbildschirm beibehalten
+	Resume the program	Programm fortsetzen
+	Text at zero	Text bei null
+	Text position	Textposition
+	Top left	Oben links
+	Top center	Oben mittig
+	Top right	Oben rechts
+	Middle left	Mitte links
+	Middle right	Mitte rechts
+	Bottom left	Unten links
+	Bottom center	Unten mittig
+	Bottom right	Unten rechts
+	Text size	Textgröße
+	% of the canvas height	% der Leinwandhöhe
+	Text color	Textfarbe
+	Mute the program audio while paused	Programmton während der Pause stummschalten
+	PAUSED	PAUSIERT
+	Paused for {time}	Seit {time} pausiert
+	Pause	Pause
+	Resume	Fortsetzen
+	Resume, {time} left	Fortsetzen, noch {time}
+	Resume, paused for {time}	Fortsetzen, seit {time} pausiert
+	Pause options	Pause-Optionen
+	Pause for 1 Minute	1 Minute pausieren
+	Pause for 2 Minutes	2 Minuten pausieren
+	Pause for 5 Minutes	5 Minuten pausieren
+	Pause for 10 Minutes	10 Minuten pausieren
+	Pause for 15 Minutes	15 Minuten pausieren
+	Pause Without a Countdown	Ohne Countdown pausieren
+	Pause Screen Settings…	Einstellungen für den Pausenbildschirm…
+	+1 min	+1 Min.
+	Paused. Viewers see the pause screen.	Pausiert. Die Zuschauer sehen den Pausenbildschirm.
+	Paused. Viewers see the pause screen. Back in {time}.	Pausiert. Die Zuschauer sehen den Pausenbildschirm. Zurück in {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pausiert. Die Zuschauer sehen den Pausenbildschirm. Der Countdown ist abgelaufen.
+	Paused for {time}. Viewers see the pause screen.	Seit {time} pausiert. Die Zuschauer sehen den Pausenbildschirm.
+	The program resumed	Das Programm läuft wieder
+@msg	The program is paused	Das Programm ist pausiert
+@msg	The program resumed	Das Programm läuft wieder
+@msg	The countdown ended	Der Countdown ist abgelaufen
+@msg	The pause screen's media could not be shown: {error}	Die Medien des Pausenbildschirms konnten nicht angezeigt werden: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Der Countdown des Pausenbildschirms konnte nicht angezeigt werden: {error}
+@msg	the countdown text needs {time} where the remaining time goes	der Countdown-Text braucht {time} an der Stelle der verbleibenden Zeit
+@msg	the countdown text holds {time} more than once	der Countdown-Text enthält {time} mehr als einmal
+@msg	the countdown text is longer than 200 characters	der Countdown-Text ist länger als 200 Zeichen
 	Filter delay	Filterverzögerung
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Die Audiofilter dieser Quelle verzögern ihren Ton um {frames} Samples bei 48 kHz

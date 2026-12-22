@@ -487,7 +487,63 @@
 @msg	The stream could not be finished	Не вдалося завершити трансляцію
 @msg	The stream could not be finished: {error}	Не вдалося завершити трансляцію: {error}
 @msg	The stream ended	Трансляцію завершено
+	Check Connection	Перевірити підключення
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Запитує цей комп’ютер, чи має він маршрут до сервера, визначає ім’я сервера й підключається до сервера на його порту та на порту 443, через захищене з’єднання, якщо адреса його використовує. Для служби, яка їх публікує, перевірка також читає список серверів прийому та зведення стану служби й підключається до двох інших її серверів прийому. Вона не надсилає ключ трансляції й нічого з адреси після імені сервера. Кожен сервер, до якого вона звертається, бачить адресу цього комп’ютера, а захищене з’єднання надсилає ім’я сервера незашифрованим.
+	Set a server for this destination first	Спочатку вкажіть сервер для цього призначення
+	Checking the connection…	Перевірка підключення…
+	Checked by itself after the destination failed	Перевірено автоматично після збою призначення
+	What the check found	Що виявила перевірка
+	Route to any address	Маршрут до будь-якої адреси
+	Route to	Маршрут до
+	Proxy variable	Змінна проксі
+	Name lookup of	Пошук імені
+	Connection to	З’єднання з
+	Secure connection to	Захищене з’єднання з
+	Secure connection on port 443 to	Захищене з’єднання на порту 443 з
+	The service's list of ingest servers	Список серверів прийому служби
+	Secure connection to the service's ingest server	Захищене з’єднання із сервером прийому служби
+	The service's status summary	Зведення стану служби
+	works	працює
+	set	задано
+	reports a problem	повідомляє про проблему
+	this computer could not say	цей комп’ютер не зміг визначити
+	not finished in time	не завершено вчасно
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Перевірка підключення
+	Also check the service's server list and status page after a failure	Після збою також перевіряти список серверів і сторінку стану служби
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	Коли призначення тричі поспіль зазнає збою або припиняє спроби, StudioCraft один раз перевіряє ім’я, маршрут і порт його сервера. Якщо цей параметр увімкнено, така перевірка також читає список серверів прийому та зведення стану служби й підключається до двох інших її серверів прийому, тож ці вузли бачать адресу цього комп’ютера. «Перевірити підключення» у вікні Streaming завжди звертається до них.
+	Check Stream Destination Connection	Перевірити підключення призначення трансляції
+	Change Connection Checks After a Failure	Змінити перевірки підключення після збою
+@msg	This computer has no network route	Цей комп’ютер не має мережевого маршруту
+@msg	The server name {host} does not exist; check the server address	Імені сервера {host} не існує; перевірте адресу сервера
+@msg	The DNS server did not answer for {host}	DNS-сервер не відповів для {host}
+@msg	The server name {host} could not be looked up: {detail}	Не вдалося визначити ім’я сервера {host}: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Сервер відхилив трансляцію; перевірте ключ трансляції та адресу сервера
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Захищене з’єднання з {host} не прийнято ({reason}). Можливо, адреса сервера неправильна, сертифікат сервера несправний, годинник цього комп’ютера йде неправильно або щось у цій мережі перехоплює захищені з’єднання
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} повідомляє про проблему з {component}: {status}. Цей сервер теж може бути зачеплено
+@msg	{host} cannot be reached from this network, but {other} can	{host} недоступний із цієї мережі, а {other} доступний
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} відповідає на порту 443, але не на порту {port}. Можливо, ця мережа або сервер блокує порт {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} відхилив з’єднання на порту {port}; на цьому сервері ніщо не приймає з’єднань на цьому порту
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Жоден із випробуваних серверів {service} не відповідає з цієї мережі. Можливо, служба не працює або щось між цією мережею та службою її блокує
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} не відповідає на порту {port}. Можливо, сервер не працює або ця мережа його блокує
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	Захищене з’єднання з {host} на порту {port} встановлюється; збій стався пізніше, під час налаштування або надсилання трансляції: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	З’єднання з {host} на порту {port} встановлюється; збій стався пізніше, під час налаштування або надсилання трансляції: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	Захищене з’єднання з {host} на порту {port} встановлюється
+@msg	A connection to {host} on port {port} succeeds	З’єднання з {host} на порту {port} встановлюється
+@msg	The cause could not be determined	Не вдалося визначити причину
+@msg	the stream destination `{id}` has no server to check	призначення трансляції `{id}` не має сервера для перевірки
 @msg	The stream stopped: {error}	Трансляцію зупинено: {error}
+	Stream server handshake with	Рукостискання із сервером трансляції
+	answers, but not as a stream server	відповідає, але не як сервер трансляції
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} приймає захищене з’єднання на порту {port}, але не відповідає як сервер трансляції: {detail}. Можливо, адреса чи порт сервера неправильні, сервер трансляції за ним не працює або щось у цій мережі відповідає замість нього
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} приймає з’єднання на порту {port}, але не відповідає як сервер трансляції: {detail}. Можливо, адреса чи порт сервера неправильні, сервер трансляції за ним не працює або щось у цій мережі відповідає замість нього
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	перший байт сервера дорівнює {byte}, а сервер RTMP на цьому місці надсилає свою версію, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	сервер закрив з’єднання після {received} з {expected} байтів свого рукостискання
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	сервер надіслав {received} з {expected} байтів свого рукостискання за {seconds} с
+@msg	the handshake failed: {error}	рукостискання не вдалося: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg за шляхом {path} не знайдено
 menu	Transform	Перетворення
 	Record as its own track	Записувати окремою доріжкою
@@ -570,6 +626,7 @@ menu	Transform	Перетворення
 @msg	there is already a scene collection named `{name}`	колекція сцен з назвою `{name}` уже є
 @msg	the last scene collection can't be removed	останню колекцію сцен не можна видалити
 @msg	the last profile can't be removed	останній профіль не можна видалити
+@msg	Resume before switching the profile	Відновіть програму перед зміною профілю
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	перевірку оновлень у цьому сеансі вимкнено (--no-prefs, запуск зі скрипту або тест)
 @msg	there are already {count} dock layouts; remove one first	розкладок панелей уже {count}; спочатку видаліть одну
 @msg	a name needs 1 to 100 characters	назва має містити від 1 до 100 символів
@@ -586,5 +643,67 @@ menu	Transform	Перетворення
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Заповнити екран
 @msg	The scenes could not be laid out for the new canvas: {error}	Не вдалося розташувати сцени для нового полотна: {error}
+	Pause Program	Призупинити програму
+	Resume Program	Відновити програму
+	Pause or Resume Program	Призупинити або відновити програму
+	Add Time to the Pause	Подовжити паузу
+	Pause Status	Стан паузи
+	Add a Minute to the Pause	Подовжити паузу на хвилину
+	Pause screen	Екран паузи
+	Picture or video	Зображення або відео
+	Pictures and videos	Зображення та відео
+	Picture size	Розмір зображення
+	Fit inside the canvas	Вписати в полотно
+	Fill the canvas	Заповнити полотно
+	Stretch to the canvas	Розтягнути по полотну
+	Countdown	Зворотний відлік
+	0 shows no countdown	Значення 0 вимикає зворотний відлік
+	Countdown text	Текст зворотного відліку
+	{time} shows the time left	{time} показує час, що залишився
+	At zero	На нулі
+	Keep the pause screen	Залишити екран паузи
+	Resume the program	Відновити програму
+	Text at zero	Текст на нулі
+	Text position	Положення тексту
+	Top left	Ліворуч угорі
+	Top center	По центру вгорі
+	Top right	Праворуч угорі
+	Middle left	Ліворуч посередині
+	Middle right	Праворуч посередині
+	Bottom left	Ліворуч унизу
+	Bottom center	По центру внизу
+	Bottom right	Праворуч унизу
+	Text size	Розмір тексту
+	% of the canvas height	% висоти полотна
+	Text color	Колір тексту
+	Mute the program audio while paused	Вимикати звук програми під час паузи
+	PAUSED	ПАУЗА
+	Paused for {time}	На паузі {time}
+	Pause	Пауза
+	Resume	Відновити
+	Resume, {time} left	Відновити, залишилося {time}
+	Resume, paused for {time}	Відновити, на паузі {time}
+	Pause options	Параметри паузи
+	Pause for 1 Minute	Пауза на 1 хвилину
+	Pause for 2 Minutes	Пауза на 2 хвилини
+	Pause for 5 Minutes	Пауза на 5 хвилин
+	Pause for 10 Minutes	Пауза на 10 хвилин
+	Pause for 15 Minutes	Пауза на 15 хвилин
+	Pause Without a Countdown	Пауза без зворотного відліку
+	Pause Screen Settings…	Налаштування екрана паузи…
+	+1 min	+1 хв
+	Paused. Viewers see the pause screen.	Пауза. Глядачі бачать екран паузи.
+	Paused. Viewers see the pause screen. Back in {time}.	Пауза. Глядачі бачать екран паузи. Повернення через {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Пауза. Глядачі бачать екран паузи. Зворотний відлік завершився.
+	Paused for {time}. Viewers see the pause screen.	На паузі {time}. Глядачі бачать екран паузи.
+	The program resumed	Програму відновлено
+@msg	The program is paused	Програму призупинено
+@msg	The program resumed	Програму відновлено
+@msg	The countdown ended	Зворотний відлік завершився
+@msg	The pause screen's media could not be shown: {error}	Не вдалося показати медіафайл екрана паузи: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Не вдалося показати зворотний відлік екрана паузи: {error}
+@msg	the countdown text needs {time} where the remaining time goes	у тексті зворотного відліку потрібен {time} на місці часу, що залишився
+@msg	the countdown text holds {time} more than once	текст зворотного відліку містить {time} більше одного разу
+@msg	the countdown text is longer than 200 characters	текст зворотного відліку довший за 200 символів
 	Filter delay	Затримка фільтрів
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Аудіофільтри цього джерела затримують його звук на {frames} семплів при 48 кГц

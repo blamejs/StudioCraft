@@ -192,15 +192,18 @@ impl Instance {
                 return Err(e);
             }
         }
+        let found = Arc::new(Found::default());
         for (i, is_video) in [(0, true), (1, false)] {
             if let Some(out) = self.children.get_mut(i).and_then(|c| c.stdout.take()) {
-                let (v, a, clock) = (Arc::clone(&io.video), Arc::clone(&io.audio), io.clock);
+                let (v, a, clock, found) = (Arc::clone(&io.video), Arc::clone(&io.audio), io.clock, Arc::clone(&found));
                 let name = if is_video { "media video reader" } else { "media audio reader" };
                 let started = std::thread::Builder::new().name(name.into()).spawn(move || {
                     if is_video {
-                        read_pictures(out, &v, clock);
+                        if !read_pictures(out, &v, clock) {
+                            found.no_picture(&v);
+                        }
                     } else {
-                        read_samples(out, &a, clock);
+                        read_samples(out, &a, clock, || found.sound(&v));
                     }
                 });
                 match started {
@@ -221,7 +224,7 @@ impl Instance {
     /// whose rate is outside [`VORBIS_RATES`], is left to ffmpeg on the next produce.
     fn start_player(&mut self, path: PathBuf, io: &SourceIo) -> Result<(), PluginError> {
         let state = Arc::clone(&self.player);
-        let (looping, audio, clock) = (self.looping, Arc::clone(&io.audio), io.clock);
+        let (looping, audio, video, clock) = (self.looping, Arc::clone(&io.audio), Arc::clone(&io.video), io.clock);
         state.indexing.store(true, Ordering::SeqCst);
         let started = std::thread::Builder::new().name("media vorbis player".into()).spawn(move || {
             let opened = VorbisFile::open(&path);
@@ -234,7 +237,15 @@ impl Instance {
                     // Playing time starts once the file is indexed.
                     let begin = Instant::now();
                     let mut feed = AudioFeed::new(file.sample_rate(), 2, audio, clock);
-                    file.play(looping, &mut |at| wait_until(&state.stopping, begin, at), &mut |s| feed.push(s))
+                    // The file holds sound only, so once its sound is heard, no picture comes.
+                    let mut heard = false;
+                    file.play(looping, &mut |at| wait_until(&state.stopping, begin, at), &mut |s| {
+                        feed.push(s);
+                        if !heard && !s.is_empty() {
+                            heard = true;
+                            video.end();
+                        }
+                    })
                 }
                 Ok(None) => {
                     let _ = state.end.set(PlayerEnd::NeedsFfmpeg);
@@ -586,26 +597,60 @@ fn read_pam_header(r: &mut impl BufRead) -> Option<(u32, u32, u32)> {
     }
 }
 
-fn read_pictures(out: impl Read, video: &VideoOut, clock: MasterClock) {
-    let mut r = BufReader::with_capacity(1 << 20, out);
-    while let Some((w, h, depth)) = read_pam_header(&mut r) {
-        let mut frame = video.frame();
-        if depth != 4 || !frame.reshape(w, h, PixelFormat::Rgba8) {
-            return;
+/// What the two reader threads of one file have found. The video ends without a picture only
+/// when its reader got no picture and the file's sound was heard: the file has no video, as
+/// [`Instance::produce`] also takes a lone ffmpeg that ends with an error to mean, without
+/// reporting it. When ffmpeg cannot read the file, no sound is heard and the source reports the
+/// error instead.
+#[derive(Default)]
+struct Found {
+    no_picture: AtomicBool,
+    sound: AtomicBool,
+}
+
+impl Found {
+    /// The video reader reached the end of its output without a picture.
+    fn no_picture(&self, video: &VideoOut) {
+        self.no_picture.store(true, Ordering::SeqCst);
+        if self.sound.load(Ordering::SeqCst) {
+            video.end();
         }
-        if r.read_exact(&mut frame.data).is_err() {
-            return;
+    }
+
+    /// The audio reader published its first samples.
+    fn sound(&self, video: &VideoOut) {
+        if !self.sound.swap(true, Ordering::SeqCst) && self.no_picture.load(Ordering::SeqCst) {
+            video.end();
         }
-        frame.pts = clock.now();
-        video.publish(VideoContent::Frame(frame));
     }
 }
 
-fn read_samples(mut out: impl Read, audio: &Arc<AudioOut>, clock: MasterClock) {
+/// Publish the pictures ffmpeg writes until its output ends. Whether any picture was published.
+fn read_pictures(out: impl Read, video: &VideoOut, clock: MasterClock) -> bool {
+    let mut r = BufReader::with_capacity(1 << 20, out);
+    let mut any = false;
+    while let Some((w, h, depth)) = read_pam_header(&mut r) {
+        let mut frame = video.frame();
+        if depth != 4 || !frame.reshape(w, h, PixelFormat::Rgba8) {
+            return any;
+        }
+        if r.read_exact(&mut frame.data).is_err() {
+            return any;
+        }
+        frame.pts = clock.now();
+        video.publish(VideoContent::Frame(frame));
+        any = true;
+    }
+    any
+}
+
+/// Publish the samples ffmpeg writes until its output ends, calling `heard` once with the first.
+fn read_samples(mut out: impl Read, audio: &Arc<AudioOut>, clock: MasterClock, heard: impl FnOnce()) {
     let mut feed = AudioFeed::new(SAMPLE_RATE, 2, Arc::clone(audio), clock);
     let mut bytes = vec![0u8; 8192];
     let mut samples = Vec::with_capacity(2048);
     let mut carry = 0;
+    let mut heard = Some(heard);
     loop {
         let n = match out.read(&mut bytes[carry..]) {
             Ok(0) | Err(_) => return,
@@ -616,6 +661,11 @@ fn read_samples(mut out: impl Read, audio: &Arc<AudioOut>, clock: MasterClock) {
         samples.clear();
         samples.extend(bytes[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
         feed.push(&samples);
+        if whole > 0
+            && let Some(h) = heard.take()
+        {
+            h();
+        }
         bytes.copy_within(whole..n, 0);
         carry = n - whole;
     }
@@ -639,16 +689,46 @@ mod tests {
         let mut pam = b"P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".to_vec();
         pam.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let video = VideoOut::default();
-        read_pictures(&pam[..], &video, MasterClock::new());
+        assert!(read_pictures(&pam[..], &video, MasterClock::new()));
         let Some(VideoContent::Frame(f)) = video.take() else { panic!("no picture") };
         assert_eq!(f.data, [1, 2, 3, 4, 5, 6, 7, 8]);
 
         let audio = Arc::new(AudioOut::default());
         // Two blocks of stereo samples, plus the one frame the resampler holds back.
         let pcm: Vec<u8> = (0..4098).flat_map(|_| 0.5f32.to_le_bytes()).collect();
-        read_samples(&pcm[..], &audio, MasterClock::new());
+        let mut heard = 0;
+        read_samples(&pcm[..], &audio, MasterClock::new(), || heard += 1);
         assert_eq!(audio.queued(), 2);
         assert_eq!(audio.pop().unwrap().samples[0], 0.5);
+        assert_eq!(heard, 1, "the first samples are told once");
+    }
+
+    /// A file without video gives no picture while its sound is heard, in either order, and its
+    /// video ends without a size. A file ffmpeg cannot read gives neither, and its video is not
+    /// ended: the source reports the error instead.
+    #[test]
+    fn a_file_whose_sound_is_heard_without_a_picture_ends_its_video() {
+        for sound_first in [false, true] {
+            let (video, found) = (VideoOut::default(), Found::default());
+            video.publish(VideoContent::Empty);
+            if sound_first {
+                read_samples(&[0u8; 8][..], &Arc::new(AudioOut::default()), MasterClock::new(), || found.sound(&video));
+                assert!(!video.ended(), "the video reader has not ended yet");
+            }
+            assert!(!read_pictures(&b""[..], &video, MasterClock::new()));
+            found.no_picture(&video);
+            if !sound_first {
+                assert!(!video.ended(), "no sound heard yet: ffmpeg may not read the file");
+                read_samples(&[0u8; 8][..], &Arc::new(AudioOut::default()), MasterClock::new(), || found.sound(&video));
+            }
+            assert!(video.ended(), "sound first: {sound_first}");
+            assert_eq!(video.size(), None);
+        }
+        // Output without samples is not sound.
+        let (video, found) = (VideoOut::default(), Found::default());
+        found.no_picture(&video);
+        read_samples(&b""[..], &Arc::new(AudioOut::default()), MasterClock::new(), || found.sound(&video));
+        assert!(!video.ended());
     }
 
     /// Hands out at most 12 bytes per read: three samples, so a read ends inside a frame.
@@ -667,9 +747,10 @@ mod tests {
     fn a_read_that_ends_inside_a_frame_keeps_the_channels_in_order() {
         let pcm: Vec<u8> = (0..4098).flat_map(|i| if i % 2 == 0 { 0.25f32 } else { 0.75f32 }.to_le_bytes()).collect();
         let audio = Arc::new(AudioOut::default());
-        read_samples(ThreeSamplesAtATime(&pcm), &audio, MasterClock::new());
-        let block = audio.pop();
-        assert!(block.is_some_and(|b| b.samples.as_chunks::<2>().0.iter().all(|f| *f == [0.25, 0.75])));
+        read_samples(ThreeSamplesAtATime(&pcm), &audio, MasterClock::new(), || {});
+        let Some(block) = audio.pop() else { panic!("no block") };
+        assert!(!block.samples.is_empty());
+        assert!(block.samples.as_chunks::<2>().0.iter().all(|f| *f == [0.25, 0.75]));
     }
 
     #[test]

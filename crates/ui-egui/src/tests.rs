@@ -2250,6 +2250,19 @@ fn window_command_errors_are_shown_translated_and_returned_in_english() {
     a.set_language("en");
 }
 
+/// The studio's clock in whole milliseconds, the time base of its pause countdown.
+fn clock_ms(a: &StudioApp) -> u64 {
+    u64::try_from(a.studio().clock().elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Asserts that `added` is the time `before` had left plus `ms`, given that both were read
+/// between the clock readings `from` and `to`.
+#[track_caller]
+fn assert_added(before: u64, added: u64, ms: u64, (from, to): (u64, u64), what: &str) {
+    let want = before + ms;
+    assert!(added <= want && added + (to - from) >= want, "{what}: {before} ms left, then {added} ms, {} ms apart", to - from);
+}
+
 #[test]
 fn pause_or_resume_pauses_the_program_and_the_status_bar_shows_the_countdown() {
     let mut a = app();
@@ -2260,9 +2273,11 @@ fn pause_or_resume_pauses_the_program_and_the_status_bar_shows_the_countdown() {
     run(&mut a, &ctx, "pause.toggle", json!({})).unwrap();
     assert_eq!(a.item_state("pause.toggle").checked, Some(true));
     assert!(a.item_state("pause.extend").enabled);
+    let from = clock_ms(&a);
     let left = a.studio().paused().flatten().unwrap_or(0);
     run(&mut a, &ctx, "pause.extend", json!({"seconds": 60})).unwrap();
-    assert!(a.studio().paused().flatten().unwrap_or(0) > left, "a minute was added");
+    let added = a.studio().paused().flatten().unwrap_or(0);
+    assert_added(left, added, 60_000, (from, clock_ms(&a)), "a minute was added");
     frame(&mut a, &ctx, vec![]);
     run(&mut a, &ctx, "pause.toggle", json!({})).unwrap();
     assert_eq!(a.item_state("pause.toggle").checked, Some(false));
@@ -2368,9 +2383,11 @@ fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
     assert_eq!(buttons.len(), 2, "+1 min and Resume");
     assert!(rect(&a, "pause_menu").is_some(), "the Pause arrow stays while paused");
     assert!(buttons[0].top() >= 32.0, "the banner is under the menu row: {:?}", buttons[0]);
+    let from = clock_ms(&a);
     let left = a.studio().paused().flatten().unwrap_or(0);
     frame(&mut a, &ctx, click_at(buttons[0].center()));
-    assert!(a.studio().paused().flatten().unwrap_or(0) > left + 50_000, "+1 min added a minute");
+    let added = a.studio().paused().flatten().unwrap_or(0);
+    assert_added(left, added, 60_000, (from, clock_ms(&a)), "+1 min added a minute");
     frame(&mut a, &ctx, vec![]);
     let resume = a.pause_banner.buttons[1].center();
     frame(&mut a, &ctx, click_at(resume));
@@ -2384,10 +2401,12 @@ fn the_pause_menu_starts_a_countdown_and_opens_the_pause_screen_settings() {
     let mut a = app();
     let ctx = egui::Context::default();
     for (_, cmd) in crate::output_bar::pause_menu().into_iter().filter(|(_, c)| c.id == "pause.start") {
+        let from = clock_ms(&a);
         a.perform(&ctx, &cmd).unwrap();
         let want = cmd.params["countdown_s"].as_u64().unwrap_or(u64::MAX) * 1000;
         match a.studio().paused() {
-            Some(Some(left)) => assert!(left <= want && left + 2_000 >= want, "{cmd:?}: {left}"),
+            // The countdown starts again from now: `want` from a time between the readings.
+            Some(Some(left)) => assert_added(0, left, want, (from, clock_ms(&a)), &format!("{cmd:?}")),
             Some(None) => assert_eq!(want, 0, "{cmd:?}"),
             None => panic!("{cmd:?} did not pause"),
         }

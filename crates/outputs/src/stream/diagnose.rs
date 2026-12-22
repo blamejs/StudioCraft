@@ -29,7 +29,7 @@
 //! check that runs by itself after a failure waits for a place.
 
 use std::collections::VecDeque;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
@@ -823,9 +823,9 @@ impl Checks {
         entries.retain(|e| !running(e));
     }
 
-    /// How many checks wait for a place.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> usize {
+    /// How many checks wait for a place. A waiting check that starts is shown by [`Checks::state`]
+    /// before it stops being counted here.
+    pub fn waiting(&self) -> usize {
         lock(&self.waiting).len()
     }
 
@@ -850,13 +850,13 @@ impl Checks {
         let (tx, rx) = mpsc::channel::<(Msg, Instant)>();
         let job = Job { probes: Arc::clone(&self.probes), clock: Arc::clone(&self.clock), slot: Arc::clone(slot), tx };
         let mut r = Results { default_route: Some(self.probes.route(&[])), proxies: self.probes.proxies(), ..Results::default() };
-        match host.parse::<IpAddr>() {
-            Ok(ip) => {
-                self.addresses(&mut r, &job, &host, port, tls, vec![SocketAddr::new(ip, port)]);
+        match super::ip_literal(&host, port) {
+            Some(addr) => {
+                self.addresses(&mut r, &job, &host, port, tls, vec![addr]);
                 // An address needs no lookup.
                 r.lookup = Step::NotRun;
             }
-            Err(_) => r.lookup = job.lookup(&host, port),
+            None => r.lookup = job.lookup(&host, port),
         }
         let service = s.service.filter(|_| s.service_hosts);
         if let Some(url) = service.and_then(|svc| svc.ingests) {

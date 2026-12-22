@@ -243,6 +243,18 @@ fn a_check_contacts_only_the_server_and_never_sends_the_key() {
 }
 
 #[test]
+fn an_ipv6_address_with_a_scope_is_checked_without_a_lookup() {
+    let (checks, fake) = checks_with(Fake::new(), TestClock::new());
+    checks.start(subject("rtmp://[fe80::1%3]/live")).unwrap();
+    let d = done(&checks, "a");
+    assert_eq!((d.host.as_str(), d.port), ("fe80::1%3", 1935), "{d:?}");
+    let calls = fake.calls();
+    assert!(calls.iter().all(|c| !c.starts_with("lookup")), "an address needs no lookup: {calls:?}");
+    assert!(calls.iter().any(|c| c == "handshake fe80::1%3 [fe80::1%3]:1935 false"), "{calls:?}");
+    until_checks(&checks, |c| (c.running() == 0).then_some(()));
+}
+
+#[test]
 fn a_port_that_connects_but_does_not_answer_as_a_stream_server_is_reported() {
     let mut fake = Fake::new();
     fake.answer = Box::new(|_, _| craft_rtmp::Answer::NotRtmp(b'H'));

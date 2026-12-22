@@ -183,14 +183,16 @@ impl PauseState {
         })
     }
 
-    /// The state `pause.status` reports, with the errors of the picture or video and of the
-    /// countdown text.
+    /// The state `pause.status` reports: every setting `pause.start` takes, in the form it takes
+    /// it, as this pause uses it, with the errors of the picture or video and of the countdown
+    /// text.
     pub fn json(&self, now_ms: u64, media_error: Option<&str>, text_error: Option<&str>) -> Value {
+        let s = &self.settings;
         let countdown = self.deadline_ms.map(|_| {
             json!({
                 "total_s": self.total_s,
                 "remaining_ms": self.remaining_ms(now_ms).unwrap_or(0),
-                "at_zero": self.settings.at_zero.id(),
+                "at_zero": s.at_zero.id(),
                 "reached": self.reached,
             })
         });
@@ -198,9 +200,18 @@ impl PauseState {
             "paused": true,
             "since_ms": now_ms.saturating_sub(self.since_ms),
             "countdown": countdown,
-            "media": self.settings.media,
+            "media": s.media,
             "media_error": media_error,
             "text_error": text_error,
+            "countdown_s": s.countdown_s,
+            "text": s.text,
+            "zero_text": s.zero_text,
+            "at_zero": s.at_zero.id(),
+            "anchor": s.anchor.id(),
+            "size_pct": s.size_pct,
+            "fit": s.fit,
+            "background": s.background,
+            "mute_scene": s.mute_scene,
         })
     }
 }
@@ -352,6 +363,21 @@ impl Layers {
         media.into_iter().chain(text).collect()
     }
 
+    /// Whether each layer has published its first content or has failed. The media counts once it
+    /// has a size, as [`Layers::scene`] places it, since a video publishes nothing before its first
+    /// frame, or once its video has ended, as for a file without video.
+    pub fn settled(&self) -> bool {
+        let shown = |h: &SourceHandle| h.io.video.published() || h.error().is_some();
+        let media = self.media.as_ref().is_none_or(|m| m.io.video.size().is_some() || m.io.video.ended() || m.error().is_some());
+        shown(&self.background) && media && self.text.as_ref().is_none_or(shown)
+    }
+
+    /// Sends `()` on `tx` once the background has published its first content.
+    #[cfg(test)]
+    pub fn notify_background_shown(&self, tx: std::sync::mpsc::SyncSender<()>) -> bool {
+        self.background.io.video.notify_published(tx)
+    }
+
     /// The sizes of the media and the text, once they show something.
     pub fn sizes(&self) -> (Option<(u32, u32)>, Option<(u32, u32)>) {
         (self.media.as_ref().and_then(|m| m.io.video.size()), self.text.as_ref().and_then(|t| t.io.video.size()))
@@ -485,7 +511,11 @@ mod tests {
     fn adding_time_extends_the_countdown_up_to_twelve_hours() {
         let mut p = PauseState::new(0, settings(60, PauseAtZero::Keep));
         p.extend(30_000, 60);
-        assert_eq!(p.remaining_ms(30_000), Some(90_000));
+        assert_eq!((p.remaining_ms(30_000), p.total_s), (Some(90_000), 90));
+        // The length is the time left rounded up to a whole second.
+        let mut part = PauseState::new(0, settings(60, PauseAtZero::Keep));
+        part.extend(30_500, 60);
+        assert_eq!((part.remaining_ms(30_500), part.total_s), (Some(89_500), 90));
         // At zero, the added time counts from now and the zero step can run again.
         let mut z = PauseState::new(0, settings(1, PauseAtZero::Keep));
         assert_eq!(z.step(2_000), Some(Zero::Keep));
@@ -621,5 +651,115 @@ mod tests {
         // Without a countdown there is no text and no error.
         layers.set_text(&reg, MasterClock::new(), &s, (1280, 720), None);
         assert_eq!(layers.text_error(), None);
+    }
+
+    /// A video source that publishes nothing at first, as a video does before its first frame, and
+    /// once the test sends a word, a frame for `true` or the end of its video for `false`, as a
+    /// file without video does. It tells the test after each step.
+    struct SlowVideo {
+        gate: std::sync::Mutex<std::sync::mpsc::Receiver<bool>>,
+        told: std::sync::Mutex<std::sync::mpsc::Sender<&'static str>>,
+    }
+
+    struct SlowVideoInstance(Arc<SlowVideo>);
+
+    struct SlowVideoPlugin(Arc<SlowVideo>);
+
+    impl studiocraft_plugin::Plugin for SlowVideoPlugin {
+        fn id(&self) -> &'static str {
+            "media"
+        }
+        fn name(&self) -> &'static str {
+            "Slow video"
+        }
+        fn schema(&self) -> studiocraft_model::SettingsSchema {
+            let kind = studiocraft_model::FieldKind::Path {
+                mode: studiocraft_model::PathMode::OpenFile,
+                filter_name: "Videos".into(),
+                extensions: vec!["mp4".into()],
+            };
+            studiocraft_model::SettingsSchema::new(vec![studiocraft_model::Field::new("file", "Video file", kind, "")])
+        }
+    }
+
+    impl studiocraft_plugin::Source for SlowVideoPlugin {
+        fn caps(&self) -> studiocraft_plugin::SourceCaps {
+            studiocraft_plugin::SourceCaps { video: true, audio: false }
+        }
+        fn create(
+            &self,
+            _: &Settings,
+            _: &studiocraft_plugin::SourceIo,
+        ) -> Result<Box<dyn studiocraft_plugin::SourceInstance>, studiocraft_plugin::PluginError> {
+            Ok(Box::new(SlowVideoInstance(Arc::clone(&self.0))))
+        }
+    }
+
+    impl studiocraft_plugin::SourceInstance for SlowVideoInstance {
+        fn pace(&self) -> studiocraft_plugin::Pace {
+            studiocraft_plugin::Pace::Static
+        }
+        fn produce(&mut self, io: &studiocraft_plugin::SourceIo) -> Result<(), studiocraft_plugin::PluginError> {
+            use studiocraft_plugin::VideoContent;
+            io.video.publish(VideoContent::Empty);
+            let _ = self.0.told.lock().unwrap().send("empty");
+            if self.0.gate.lock().unwrap().recv() == Ok(false) {
+                io.video.end();
+                let _ = self.0.told.lock().unwrap().send("ended");
+                return Ok(());
+            }
+            io.video.publish(VideoContent::Solid { rgba: [255; 4], width: 2, height: 2 });
+            let _ = self.0.told.lock().unwrap().send("frame");
+            Ok(())
+        }
+        fn update(&mut self, _: &Settings, _: &studiocraft_plugin::SourceIo) -> Result<(), studiocraft_plugin::PluginError> {
+            Ok(())
+        }
+    }
+
+    /// A video publishes nothing before its first frame, and the pause screen places it only once
+    /// it has a size, so the screen is not settled until the video has a frame.
+    #[test]
+    fn the_pause_screen_waits_for_the_first_frame_of_its_video() {
+        let (layers, go, heard) = slow_video_layers();
+        assert!(!layers.settled(), "the video has no frame yet");
+        go.send(true).unwrap();
+        assert_eq!(heard.recv().unwrap(), "frame");
+        assert!(layers.settled(), "the video's frame is drawn");
+    }
+
+    /// A file that holds sound only ends its video without a frame, and the screen is settled
+    /// then, without the media.
+    #[test]
+    fn the_pause_screen_is_settled_when_its_media_has_no_video() {
+        let (layers, go, heard) = slow_video_layers();
+        assert!(!layers.settled(), "the video has not ended yet");
+        go.send(false).unwrap();
+        assert_eq!(heard.recv().unwrap(), "ended");
+        assert!(layers.settled(), "no frame comes from a file without video");
+        assert_eq!(layers.sizes().0, None, "nothing of the media is placed");
+    }
+
+    /// The pause screen with a [`SlowVideo`] as its media, once the background shows and the video
+    /// has published nothing; the sender takes the video's next step and the receiver hears it.
+    fn slow_video_layers() -> (Layers, std::sync::mpsc::Sender<bool>, std::sync::mpsc::Receiver<&'static str>) {
+        use std::sync::mpsc;
+        let all = builtin_registry(&Arc::new(RwLock::new(String::new())), &Arc::new(CaptionBoard::new())).unwrap();
+        let mut reg = Registry::new();
+        let Some(color) = all.sources().iter().find(|p| p.id() == "color") else { panic!("no color source") };
+        reg.register_source(color.clone()).unwrap();
+        let (go, gate) = mpsc::channel();
+        let (told, heard) = mpsc::channel();
+        let video = SlowVideo { gate: std::sync::Mutex::new(gate), told: std::sync::Mutex::new(told) };
+        reg.register_source(Arc::new(SlowVideoPlugin(Arc::new(video)))).unwrap();
+        let s = PauseSettings { media: "clip.mp4".into(), ..PauseSettings::default() };
+        let (layers, problems) = Layers::start(&reg, MasterClock::new(), &s, (1280, 720), None);
+        assert!(problems.is_empty(), "{problems:?}");
+        let Some(layers) = layers else { panic!("no layers") };
+        let (tx, shown) = mpsc::sync_channel(1);
+        assert!(layers.notify_background_shown(tx), "the background runs");
+        shown.recv().unwrap();
+        assert_eq!(heard.recv().unwrap(), "empty");
+        (layers, go, heard)
     }
 }

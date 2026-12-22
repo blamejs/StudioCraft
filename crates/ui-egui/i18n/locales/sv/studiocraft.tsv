@@ -478,7 +478,63 @@
 @msg	The stream could not be finished	Sändningen kunde inte avslutas
 @msg	The stream could not be finished: {error}	Sändningen kunde inte avslutas: {error}
 @msg	The stream ended	Sändningen avslutades
+	Check Connection	Kontrollera anslutningen
+	Asks this computer whether it has a route to the server, looks the server's name up, and connects to the server on its port and on port 443, with a secure connection where the address uses one. For a service that publishes them, it also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers. It sends no stream key and nothing of the address after the server's name. Each server it contacts sees this computer's address, and a secure connection sends the server's name unencrypted.	Frågar den här datorn om den har en väg till servern, slår upp serverns namn och ansluter till servern på dess port och på port 443, med en säker anslutning där adressen använder en. För en tjänst som publicerar dem läser kontrollen också tjänstens lista över mottagningsservrar och statussammanfattning och ansluter till två av dess andra mottagningsservrar. Kontrollen skickar ingen sändningsnyckel och inget av adressen efter serverns namn. Varje server som kontaktas ser den här datorns adress, och en säker anslutning skickar serverns namn okrypterat.
+	Set a server for this destination first	Ange först en server för det här målet
+	Checking the connection…	Kontrollerar anslutningen…
+	Checked by itself after the destination failed	Kontrollerades automatiskt efter att målet misslyckades
+	What the check found	Vad kontrollen hittade
+	Route to any address	Väg till valfri adress
+	Route to	Väg till
+	Proxy variable	Proxyvariabel
+	Name lookup of	Namnuppslagning av
+	Connection to	Anslutning till
+	Secure connection to	Säker anslutning till
+	Secure connection on port 443 to	Säker anslutning på port 443 till
+	The service's list of ingest servers	Tjänstens lista över mottagningsservrar
+	Secure connection to the service's ingest server	Säker anslutning till tjänstens mottagningsserver
+	The service's status summary	Tjänstens statussammanfattning
+	works	fungerar
+	set	angiven
+	reports a problem	rapporterar ett problem
+	this computer could not say	den här datorn kunde inte avgöra det
+	not finished in time	blev inte klar i tid
+	{check}: {outcome}	{check}: {outcome}
+	{check}: {outcome} ({detail})	{check}: {outcome} ({detail})
+	{check} {target}: {outcome}	{check} {target}: {outcome}
+	{check} {target}: {outcome} ({detail})	{check} {target}: {outcome} ({detail})
+	Connection check	Anslutningskontroll
+	Also check the service's server list and status page after a failure	Kontrollera även tjänstens serverlista och statussida efter ett fel
+	When a destination fails three tries in a row or gives up, StudioCraft checks its server's name, route and port once. With this on, that check also reads the service's list of ingest servers and status summary and connects to two of its other ingest servers, so those hosts see this computer's address. Check Connection in the Streaming window always contacts them.	När ett mål misslyckas tre försök i rad eller ger upp kontrollerar StudioCraft en gång namnet, vägen och porten för dess server. När detta är på läser den kontrollen också tjänstens lista över mottagningsservrar och statussammanfattning och ansluter till två av dess andra mottagningsservrar, så att de värdarna ser den här datorns adress. Kontrollera anslutningen i fönstret Streaming kontaktar dem alltid.
+	Check Stream Destination Connection	Kontrollera sändningsmålets anslutning
+	Change Connection Checks After a Failure	Ändra anslutningskontroller efter ett fel
+@msg	This computer has no network route	Den här datorn har ingen nätverksväg
+@msg	The server name {host} does not exist; check the server address	Servernamnet {host} finns inte; kontrollera serverns adress
+@msg	The DNS server did not answer for {host}	DNS-servern svarade inte för {host}
+@msg	The server name {host} could not be looked up: {detail}	Servernamnet {host} kunde inte slås upp: {detail}
+@msg	The server refused the stream; check the stream key and the server address	Servern nekade sändningen; kontrollera sändningsnyckeln och serverns adress
+@msg	The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections	Den säkra anslutningen till {host} accepterades inte ({reason}). Serverns adress kan vara fel, serverns certifikat kan vara felaktigt, den här datorns klocka kan gå fel, eller så kan något i det här nätverket fånga upp säkra anslutningar
+@msg	{service} reports a problem with {component}: {status}. This server may also be affected	{service} rapporterar ett problem med {component}: {status}. Den här servern kan också vara påverkad
+@msg	{host} cannot be reached from this network, but {other} can	{host} kan inte nås från det här nätverket, men {other} kan
+@msg	{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}	{host} svarar på port 443 men inte på port {port}. Det här nätverket eller servern kan blockera port {port}
+@msg	{host} refused the connection on port {port}; nothing on that server accepts connections on that port	{host} nekade anslutningen på port {port}; inget på den servern tar emot anslutningar på den porten
+@msg	None of the servers of {service} that were tried answer from this network. The service may be down, or something between this network and the service may be blocking it	Ingen av de servrar för {service} som provades svarar från det här nätverket. Tjänsten kan vara nere, eller så kan något mellan det här nätverket och tjänsten blockera den
+@msg	{host} does not answer on port {port}. The server may be down, or this network may be blocking it	{host} svarar inte på port {port}. Servern kan vara nere, eller så kan det här nätverket blockera den
+@msg	A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	En säker anslutning till {host} på port {port} lyckas; felet kom efter det, medan sändningen sattes upp eller skickades: {detail}
+@msg	A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}	En anslutning till {host} på port {port} lyckas; felet kom efter det, medan sändningen sattes upp eller skickades: {detail}
+@msg	A secure connection to {host} on port {port} succeeds	En säker anslutning till {host} på port {port} lyckas
+@msg	A connection to {host} on port {port} succeeds	En anslutning till {host} på port {port} lyckas
+@msg	The cause could not be determined	Orsaken kunde inte fastställas
+@msg	the stream destination `{id}` has no server to check	sändningsmålet `{id}` har ingen server att kontrollera
 @msg	The stream stopped: {error}	Sändningen stoppades: {error}
+	Stream server handshake with	Handskakning med sändningsservern
+	answers, but not as a stream server	svarar, men inte som sändningsserver
+@msg	{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} tar emot en säker anslutning på port {port}, men svarar inte som sändningsserver: {detail}. Serverns adress eller port kan vara fel, sändningsservern bakom den kanske inte fungerar, eller så svarar något i det här nätverket i dess ställe
+@msg	{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be wrong, the stream server behind it may not be working, or something on this network may be answering in its place	{host} tar emot en anslutning på port {port}, men svarar inte som sändningsserver: {detail}. Serverns adress eller port kan vara fel, sändningsservern bakom den kanske inte fungerar, eller så svarar något i det här nätverket i dess ställe
+@msg	the server's first byte is {byte}, where an RTMP server sends its version, 0x03	serverns första byte är {byte}, där en RTMP-server skickar sin version, 0x03
+@msg	the server closed the connection after {received} of the {expected} bytes of its handshake	servern stängde anslutningen efter {received} av handskakningens {expected} byte
+@msg	the server sent {received} of the {expected} bytes of its handshake within {seconds} s	servern skickade {received} av handskakningens {expected} byte inom {seconds} s
+@msg	the handshake failed: {error}	handskakningen misslyckades: {error}
 @msg	ffmpeg at {path} was not found	ffmpeg i {path} hittades inte
 menu	Transform	Transformera
 	Record as its own track	Spela in som eget spår
@@ -561,6 +617,7 @@ menu	Transform	Transformera
 @msg	there is already a scene collection named `{name}`	det finns redan en scensamling som heter `{name}`
 @msg	the last scene collection can't be removed	den sista scensamlingen kan inte tas bort
 @msg	the last profile can't be removed	den sista profilen kan inte tas bort
+@msg	Resume before switching the profile	Återuppta programmet innan du byter profil
 @msg	update checks are off in this session (--no-prefs, a scripted run or a test)	sökning efter uppdateringar är avstängd i den här sessionen (--no-prefs, en skriptkörning eller ett test)
 @msg	there are already {count} dock layouts; remove one first	det finns redan {count} panellayouter; ta bort en först
 @msg	a name needs 1 to 100 characters	ett namn behöver 1 till 100 tecken
@@ -577,5 +634,67 @@ menu	Transform	Transformera
 	{percent}% ({width} × {height})	{percent} % ({width} × {height})
 	Fill Screen	Fyll skärmen
 @msg	The scenes could not be laid out for the new canvas: {error}	Scenerna kunde inte ordnas för den nya arbetsytan: {error}
+	Pause Program	Pausa programmet
+	Resume Program	Återuppta programmet
+	Pause or Resume Program	Pausa eller återuppta programmet
+	Add Time to the Pause	Lägg till tid i pausen
+	Pause Status	Pausstatus
+	Add a Minute to the Pause	Lägg till en minut i pausen
+	Pause screen	Pausskärm
+	Picture or video	Bild eller video
+	Pictures and videos	Bilder och videor
+	Picture size	Bildstorlek
+	Fit inside the canvas	Passa in i arbetsytan
+	Fill the canvas	Fyll arbetsytan
+	Stretch to the canvas	Sträck ut till arbetsytan
+	Countdown	Nedräkning
+	0 shows no countdown	0 visar ingen nedräkning
+	Countdown text	Nedräkningstext
+	{time} shows the time left	{time} visar återstående tid
+	At zero	Vid noll
+	Keep the pause screen	Behåll pausskärmen
+	Resume the program	Återuppta programmet
+	Text at zero	Text vid noll
+	Text position	Textposition
+	Top left	Uppe till vänster
+	Top center	Uppe i mitten
+	Top right	Uppe till höger
+	Middle left	Mitten till vänster
+	Middle right	Mitten till höger
+	Bottom left	Nere till vänster
+	Bottom center	Nere i mitten
+	Bottom right	Nere till höger
+	Text size	Textstorlek
+	% of the canvas height	% av arbetsytans höjd
+	Text color	Textfärg
+	Mute the program audio while paused	Stäng av programljudet under pausen
+	PAUSED	PAUSAT
+	Paused for {time}	Pausat i {time}
+	Pause	Paus
+	Resume	Återuppta
+	Resume, {time} left	Återuppta, {time} kvar
+	Resume, paused for {time}	Återuppta, pausat i {time}
+	Pause options	Pausalternativ
+	Pause for 1 Minute	Pausa i 1 minut
+	Pause for 2 Minutes	Pausa i 2 minuter
+	Pause for 5 Minutes	Pausa i 5 minuter
+	Pause for 10 Minutes	Pausa i 10 minuter
+	Pause for 15 Minutes	Pausa i 15 minuter
+	Pause Without a Countdown	Pausa utan nedräkning
+	Pause Screen Settings…	Inställningar för pausskärmen…
+	+1 min	+1 min
+	Paused. Viewers see the pause screen.	Pausat. Tittarna ser pausskärmen.
+	Paused. Viewers see the pause screen. Back in {time}.	Pausat. Tittarna ser pausskärmen. Tillbaka om {time}.
+	Paused. Viewers see the pause screen. The countdown ended.	Pausat. Tittarna ser pausskärmen. Nedräkningen är slut.
+	Paused for {time}. Viewers see the pause screen.	Pausat i {time}. Tittarna ser pausskärmen.
+	The program resumed	Programmet återupptogs
+@msg	The program is paused	Programmet är pausat
+@msg	The program resumed	Programmet återupptogs
+@msg	The countdown ended	Nedräkningen är slut
+@msg	The pause screen's media could not be shown: {error}	Pausskärmens media kunde inte visas: {error}
+@msg	The pause screen's countdown could not be shown: {error}	Pausskärmens nedräkning kunde inte visas: {error}
+@msg	the countdown text needs {time} where the remaining time goes	nedräkningstexten behöver {time} där den återstående tiden ska stå
+@msg	the countdown text holds {time} more than once	nedräkningstexten innehåller {time} mer än en gång
+@msg	the countdown text is longer than 200 characters	nedräkningstexten är längre än 200 tecken
 	Filter delay	Filterfördröjning
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Ljudfiltren på den här källan fördröjer ljudet med {frames} sampel vid 48 kHz

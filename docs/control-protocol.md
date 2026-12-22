@@ -669,7 +669,11 @@ an error when the program is not paused. It returns what `pause.status` returns.
 `{"paused": false}`, or `paused: true` with `since_ms` (the time paused), `countdown` (`null`
 without one, else `total_s`, `remaining_ms`, `at_zero` and `reached`), `media`, `media_error`
 (why the picture or video is not showing, or `null`) and `text_error` (why the countdown text is not
-showing, or `null`).
+showing, or `null`). It also returns every other param `pause.start` takes, in the form
+`pause.start` takes it, with the value the running pause uses: `countdown_s`, `text`, `zero_text`,
+`at_zero`, `anchor`, `size_pct`, `fit`, `background` and `mute_scene`. Each is the value given to
+`pause.start` for this pause, or the profile's setting when none was given. `countdown_s` is the
+countdown's length as last set, so `pause.extend` changes it, and it is 0 without a countdown.
 
 None of these commands changes the scene collection or adds an undo step.
 
