@@ -40,7 +40,7 @@ impl Grab for Fake {
     fn open(target: &str) -> Result<Self, PluginError> {
         match WORLD.with(|w| w.borrow().get(target).copied()) {
             Some(Some(_)) => Ok(Fake(target.to_string())),
-            _ => Err(PluginError::Unavailable(format!("no window {target}"))),
+            _ => Err(PluginError::Unavailable(format!("no window {target}").into())),
         }
     }
     fn grab(&mut self, frame: &mut VideoFrame) -> Grabbed {
@@ -87,7 +87,7 @@ impl Grab for FakeScreen {
         SCREEN_OPENS.with(|o| *o.borrow_mut().entry(id.to_string()).or_insert(0) += 1);
         match SCREENS.with(|s| s.borrow().get(id).copied()) {
             Some(Some(_)) => Ok(FakeScreen(id.to_string())),
-            _ => Err(PluginError::Unavailable(format!("no display {id}"))),
+            _ => Err(PluginError::Unavailable(format!("no display {id}").into())),
         }
     }
     fn grab(&mut self, frame: &mut VideoFrame) -> Grabbed {

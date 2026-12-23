@@ -3,8 +3,9 @@
 //! [`Hardware`] choice, which the studio turns into one of them when an output starts.
 
 use craft_hwenc::{Api, Candidate, Input};
+use studiocraft_media::message;
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
-use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, FfmpegEncoder, Plugin, PluginError, RateControl};
+use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, FfmpegEncoder, Message, Plugin, PluginError, RateControl};
 
 /// A video encoder that is one of ffmpeg's codecs.
 pub struct VideoEncoder {
@@ -139,7 +140,10 @@ impl FfmpegEncoder for VideoEncoder {
         let cbr = |a: &mut Vec<String>, kbps: u32| {
             a.extend([s("-b:v"), format!("{kbps}k"), s("-maxrate"), format!("{kbps}k"), s("-bufsize"), format!("{}k", kbps.saturating_mul(2))])
         };
-        let no_lossless = || PluginError::Unavailable(format!("{} cannot record losslessly; choose the software encoder", self.name));
+        let no_lossless = || {
+            let m = message!("{encoder} cannot record losslessly; choose the software encoder");
+            PluginError::Unavailable(m.with("encoder", Message::plain(self.name)))
+        };
         let Some(hw) = self.hardware else {
             let preset = settings.str("preset").filter(|p| X264_PRESETS.contains(p)).unwrap_or("veryfast");
             a.extend([s("-preset"), s(preset)]);

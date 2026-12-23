@@ -737,7 +737,7 @@ fn a_failure_is_listed_with_its_cause_and_addresses() {
     let retrying = state("a", DestinationStatus::Retrying { attempt: 2, failure: failure.clone() });
     let v = listed(&d, true, Some(&retrying), false);
     assert_eq!(v["status"], json!("retrying"));
-    assert_eq!(v["error"], json!(failure.detail), "the error keeps the connection's own text");
+    assert_eq!(v["error"], json!(failure.detail.to_string()), "the error keeps the connection's own text");
     assert_eq!(v["cause"], json!("timed_out"));
     assert_eq!(
         v["addresses"],
@@ -782,7 +782,7 @@ fn a_destination_waiting_for_the_network_says_so() {
     let v = listed(&d, true, Some(&waiting), false);
     assert_eq!(v["status"], json!("waiting_for_network"));
     assert_eq!((v["attempt"].clone(), v["cause"].clone()), (json!(3), json!("lookup_failed")));
-    assert_eq!(v["error"], json!(failure.detail));
+    assert_eq!(v["error"], json!(failure.detail.to_string()));
     assert_eq!(
         status_text(&d, true, Some(&waiting)),
         ("Waiting for the network (try 3 of 10): the server's name could not be looked up".into(), Tone::Warn)

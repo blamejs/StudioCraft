@@ -265,7 +265,7 @@ pub(crate) fn status_detail(running: bool, live: Option<&DestinationState>) -> O
         ) => failure,
         _ => return None,
     };
-    let mut text = Msg::plain(failure.detail.as_str()).shown();
+    let mut text = Msg::from(failure.detail.clone()).shown();
     for a in &failure.addresses {
         text.push('\n');
         let cause = match a.cause {
@@ -1094,7 +1094,7 @@ fn listed(d: &Destination, running: bool, live: Option<&DestinationState>, held:
     };
     v["status"] = json!(status);
     if let Some(f) = failure {
-        v["error"] = json!(f.detail);
+        v["error"] = json!(f.detail.to_string());
         v["cause"] = json!(f.cause.id());
         if !f.addresses.is_empty() {
             let each: Vec<Value> = f.addresses.iter().map(|a| json!({"address": a.address, "cause": a.cause.id(), "error": a.detail})).collect();

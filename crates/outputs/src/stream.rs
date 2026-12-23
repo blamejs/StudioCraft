@@ -83,12 +83,13 @@ use craft_closed_captions::{Config as CaptionConfig, MAX_PAIRS_PER_FRAME, RollUp
 use craft_flv::{Body, MAX_COMPOSITION_TIME, MIN_COMPOSITION_TIME, Metadata};
 use craft_media::matroska::TrackSpec;
 use craft_packet::{
-    Control, Fanout, Info, Kind, MAX_RING_BYTES, MAX_SUBSCRIBERS, PacketPool, Receiver, RecvError, RingConfig, SharedPacket, StreamRates,
+    ConfigError, Control, Fanout, Info, Kind, MAX_RING_BYTES, MAX_SUBSCRIBERS, PacketPool, Receiver, RecvError, RingConfig, SharedPacket, StreamRates,
 };
 use craft_rtmp::{Config, Publisher};
 use studiocraft_encode::h264::RECORDING_KEYFRAME_S;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{PooledBlock, SAMPLE_RATE};
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::PooledFrame;
@@ -96,8 +97,8 @@ use studiocraft_model::services::Service;
 use studiocraft_model::{ReconnectSettings, VIDEO_BITRATE_KBPS as VIDEO_KBPS};
 use studiocraft_platform::net::Route;
 use studiocraft_plugin::{
-    AddressOutcome, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, EncoderKind, Failure, OutputInstance, OutputJob,
-    OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState,
+    AddressOutcome, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, EncoderKind, Failure, Message, OutputInstance,
+    OutputJob, OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState,
 };
 
 use crate::encoders::HARDWARE;
@@ -401,16 +402,19 @@ impl Headers {
         let (avcc, asc) = (private(Track::Video as usize), private(Track::Audio as usize));
         Body::AvcSequenceHeader(&avcc)
             .check()
-            .map_err(|e| PluginError::Failed(format!("the video encoder's configuration cannot be streamed: {e}")))?;
+            .map_err(|e| message!("the video encoder's configuration cannot be streamed: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         Body::AacSequenceHeader(&asc)
             .check()
-            .map_err(|e| PluginError::Failed(format!("the audio encoder's configuration cannot be streamed: {e}")))?;
+            .map_err(|e| message!("the audio encoder's configuration cannot be streamed: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         let v = job.video;
         let fps = f64::from(v.fps_num) / f64::from(v.fps_den.max(1));
         let mut script = Vec::new();
         Metadata::h264_aac(v.width, v.height, fps, kbps, job.audio_bitrate_kbps, SAMPLE_RATE, true)
             .encode(&mut script)
-            .map_err(|e| PluginError::Failed(format!("the stream's metadata could not be written: {e}")))?;
+            .map_err(|e| message!("the stream's metadata could not be written: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         Ok(Headers { script, avcc, asc })
     }
 }
@@ -638,10 +642,7 @@ impl Dest {
         if feed.own.is_none() || !feed.control.is_ended() || hub.ending.load(Ordering::SeqCst) || hub.control.is_ended() {
             return None;
         }
-        let detail = match feed.failure.get() {
-            Some(e) => format!("its video encoder stopped: {e}"),
-            None => "its video encoder stopped".to_string(),
-        };
+        let detail = encoder_stopped(feed.failure.get());
         Some((feed, Failure::new(Cause::Encoder, detail)))
     }
 
@@ -1043,7 +1044,7 @@ impl Hub {
             .iter()
             .find(|d| d.target.id == id)
             .cloned()
-            .ok_or_else(|| PluginError::Failed(format!("the stream has no destination `{id}`")))
+            .ok_or_else(|| PluginError::Message(message!("the stream has no destination `{id}`", id = id)))
     }
 
     /// The destination `id`, added when the stream has none of that id. When the stream already
@@ -1059,7 +1060,7 @@ impl Hub {
         } else {
             match replaceable(&dests) {
                 Some(i) => Some(i),
-                None => return Err(PluginError::Failed(format!("a stream can have at most {MAX_SUBSCRIBERS} destinations"))),
+                None => return Err(PluginError::Message(message!("a stream can have at most {most} destinations", most = MAX_SUBSCRIBERS))),
             }
         };
         let target = Target { id: id.to_string(), server: String::new(), key: String::new(), enabled: true, encoder: feed.own.clone() };
@@ -1156,10 +1157,10 @@ fn spawn(hub: &Arc<Hub>, d: &Arc<Dest>, given: Given<'_>) -> Result<bool, Plugin
             Ok(true)
         }
         Err(e) => {
-            let message = format!("no thread for the destination: {e}");
+            let message = message!("no thread for the destination: {error}", error = e);
             d.alive.store(false, Ordering::SeqCst);
             d.set(DestinationStatus::Failed(Failure::new(Cause::Other, message.clone())));
-            Err(PluginError::Failed(message))
+            Err(PluginError::Message(message))
         }
     }
 }
@@ -1210,11 +1211,70 @@ fn is_publish_refusal(e: &craft_rtmp::Error) -> bool {
     matches!(e, craft_rtmp::Error::Rejected { command: "publish", .. })
 }
 
+/// `e` as a message that reads as `e` does in English. A fixed reason and the name of a step are
+/// messages of their own; the text of the system, the TLS library or the server is a value, shown
+/// as it was given.
+fn rtmp_error(e: &craft_rtmp::Error) -> Message {
+    use craft_rtmp::Error as E;
+    match e {
+        E::BadUrl(why) => message!("the server URL is not valid: {error}").with("error", Message::plain(*why)),
+        E::BadKey(why) => message!("the stream key is not valid: {error}").with("error", Message::plain(*why)),
+        E::BadConfig(why) | E::BadInput(why) => Message::plain(*why),
+        E::Resolve(e) => message!("the server's name did not resolve: {error}", error = e),
+        E::Connect(tried) => {
+            let last = match tried.last() {
+                Some((_, e)) => message!("could not connect to the server: {error}", error = e),
+                None => message!("could not connect to the server: the name resolved to no address"),
+            };
+            match tried.len() {
+                0 | 1 => last,
+                2 => message!("{error}; 1 other address also failed").with("error", last),
+                n => message!("{error}; {count} other addresses also failed", count = n - 1).with("error", last),
+            }
+        }
+        E::Tls(t) => message!("TLS: {error}", error = t.message),
+        E::Io(e) => message!("the connection failed: {error}", error = e),
+        E::Stalled(d) => message!("the server accepted no data for {seconds} s", seconds = format!("{:.1}", d.as_secs_f64())),
+        E::Timeout(step) => message!("the server did not finish {step} in time").with("step", Message::plain(*step)),
+        E::Closed => message!("the server closed the connection"),
+        E::Protocol(why) => message!("the server broke the RTMP protocol: {error}").with("error", Message::plain(*why)),
+        E::Rejected { command, code, description } => {
+            let said: Vec<&str> = [code.as_str(), description.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            let refused = if said.is_empty() {
+                message!("the server refused {command}")
+            } else {
+                message!("the server refused {command}: {error}", error = said.join(": "))
+            };
+            refused.with("command", Message::plain(*command))
+        }
+        E::Broken => message!("an earlier send failed, so the connection is closed"),
+    }
+}
+
+/// `e` as a message that reads as `e` does in English. The errors about a size are ones no stream
+/// can cause, since the app sets those sizes, and keep their English text.
+fn packet_error(e: ConfigError) -> Message {
+    match e {
+        ConfigError::OutOfMemory => message!("there is not enough memory for the packet pool or ring"),
+        ConfigError::TooManySubscribers => message!("a fan-out has at most {most} subscribers", most = MAX_SUBSCRIBERS),
+        e => Message::plain(e.to_string()),
+    }
+}
+
+/// `e` as a message that reads as `e` does in English.
+fn caption_error(e: craft_closed_captions::Error) -> Message {
+    use craft_closed_captions::Error as E;
+    match e {
+        E::Rows(rows) => message!("roll-up captions use 2, 3 or 4 rows, not {rows}", rows = rows),
+        E::FrameRate { num, den } => message!("the frame rate {num}/{den} is not valid", num = num, den = den),
+    }
+}
+
 /// The failure `e` describes. `live` is whether the connection had been made and the stream's
 /// headers had started to go out, which makes a closed, reset or stalled connection a lost one.
 pub(crate) fn failure(e: &craft_rtmp::Error, live: bool) -> Failure {
     use craft_rtmp::{Error as E, TlsKind};
-    let detail = e.to_string();
+    let detail = rtmp_error(e);
     let cause = match e {
         E::BadUrl(_) => Cause::BadAddress,
         E::BadKey(_) => Cause::BadKey,
@@ -1279,9 +1339,9 @@ fn connect_cause(e: &std::io::Error) -> Cause {
 /// `f` with "gave up after `tries` tries", or "automatic reconnect is off", added to its detail.
 fn gave_up(timing: &Timing, f: Failure, tries: u32) -> Failure {
     if !timing.reconnect {
-        return Failure { detail: format!("{}; automatic reconnect is off", f.detail), ..f };
+        return Failure { detail: message!("{error}; automatic reconnect is off").with("error", f.detail), ..f };
     }
-    Failure { detail: format!("{}; gave up after {tries} tries", f.detail), ..f }
+    Failure { detail: message!("{error}; gave up after {tries} tries", tries = tries).with("error", f.detail), ..f }
 }
 
 /// Starts the automatic connection check of `d` after `f`, a failure of a try with `setup`, unless
@@ -1616,9 +1676,12 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
         ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
         d.looking_up[slot].store(0, Ordering::SeqCst);
         d.lookups.fetch_sub(1, Ordering::SeqCst);
-        return Err(Missed::Lookup(Failure::new(Cause::Other, format!("no thread for the lookup: {e}"))));
+        return Err(Missed::Lookup(Failure::new(Cause::Other, message!("no thread for the lookup: {error}", error = e))));
     }
-    let late = || Missed::Lookup(Failure::new(Cause::LookupNoAnswer, format!("the server's name was not looked up within {} s", wait.as_secs())));
+    let late = || {
+        let detail = message!("the server's name was not looked up within {seconds} s", seconds = wait.as_secs());
+        Missed::Lookup(Failure::new(Cause::LookupNoAnswer, detail))
+    };
     // An answer counts when it came before the deadline, however late the try wakes to take it.
     let take = |answer: std::io::Result<Vec<std::net::SocketAddr>>, at: Instant| {
         if at.saturating_duration_since(start) >= wait {
@@ -1830,7 +1893,9 @@ fn run(hub: &Arc<Hub>, d: &Arc<Dest>) {
         let started = Instant::now();
         let end = match feed.control.subscribe(feed.ring) {
             Ok(mut rx) => send_all(d, &feed, &mut publisher, &mut rx),
-            Err(e) => End::Failed(Failure::new(Cause::Other, format!("no room for the destination's packets: {e}"))),
+            Err(e) => {
+                End::Failed(Failure::new(Cause::Other, message!("no room for the destination's packets: {error}").with("error", packet_error(e))))
+            }
         };
         drop(feed);
         // The connection ends whichever way sending ended; a lost one may not take the close.
@@ -1998,7 +2063,8 @@ impl Captions {
     /// Captions for a stream at `fps_num / fps_den`; the phrases already waiting are left out.
     fn new(feed: Arc<Fifo<String>>, taps: Option<Arc<CaptionTaps>>, fps_num: u32, fps_den: u32) -> Result<Captions, PluginError> {
         while feed.pop().is_some() {}
-        let roll = RollUp::new(fps_num, fps_den, CaptionConfig::default()).map_err(|e| PluginError::Failed(format!("closed captions: {e}")))?;
+        let roll = RollUp::new(fps_num, fps_den, CaptionConfig::default())
+            .map_err(|e| PluginError::Message(message!("closed captions: {error}").with("error", caption_error(e))))?;
         Ok(Captions { feed, taps, roll, pairs: Vec::with_capacity(MAX_PAIRS_PER_FRAME), nal: Vec::new() })
     }
 
@@ -2036,7 +2102,7 @@ struct Publish {
 }
 
 impl Sink for Publish {
-    fn write(&mut self, item: Item) -> Result<(), String> {
+    fn write(&mut self, item: Item) -> Result<(), Message> {
         let video = item.track == Track::Video;
         if video && self.video_gap && !item.keyframe {
             // The frames up to the next keyframe may refer to the one left out.
@@ -2061,7 +2127,7 @@ impl Sink for Publish {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<(), String> {
+    fn finish(self: Box<Self>) -> Result<(), Message> {
         // Dropping the fan-out ends every subscription once its ring is sent.
         Ok(())
     }
@@ -2110,18 +2176,18 @@ fn encoder_job(job: &OutputJob, own: Option<&OwnEncoder>, start: Tick) -> Result
         return Err(PluginError::Failed("streams need a bitrate".into()));
     };
     if !VIDEO_KBPS.contains(&own.kbps) {
-        return Err(PluginError::Failed(format!(
-            "a destination's video bitrate must be {} to {} kbps, not {}",
-            VIDEO_KBPS.start(),
-            VIDEO_KBPS.end(),
-            own.kbps
+        return Err(PluginError::Message(message!(
+            "a destination's video bitrate must be {least} to {most} kbps, not {kbps}",
+            least = VIDEO_KBPS.start(),
+            most = VIDEO_KBPS.end(),
+            kbps = own.kbps
         )));
     }
     let encoder = if job.video_encoder.id() == own.encoder {
         Arc::clone(&job.video_encoder)
     } else {
         let found = job.other_encoders.iter().find(|e| e.id() == own.encoder).cloned();
-        found.ok_or_else(|| PluginError::Failed(format!("there is no video encoder `{}` for a destination to run", own.encoder)))?
+        found.ok_or_else(|| PluginError::Message(message!("there is no video encoder `{id}` for a destination to run", id = own.encoder)))?
     };
     Ok(OutputJob {
         video_encoder: encoder,
@@ -2146,19 +2212,21 @@ fn check_stream_encoder(job: &OutputJob) -> Result<(u32, u32), PluginError> {
     };
     let encoder = &job.video_encoder;
     if encoder.kind() != EncoderKind::Video || !encoder.streams() {
-        return Err(PluginError::Failed(format!("streams need an H.264 encoder, and {} is not one", encoder.name())));
+        return Err(PluginError::Message(
+            message!("streams need an H.264 encoder, and {encoder} is not one").with("encoder", Message::plain(encoder.name())),
+        ));
     }
     if encoder.ffmpeg().is_some() {
-        return Err(PluginError::Failed(format!(
-            "streams run the built-in encoders, and {} runs inside ffmpeg; choose another encoder in Settings › Stream",
-            encoder.name()
-        )));
+        return Err(PluginError::Message(
+            message!("streams run the built-in encoders, and {encoder} runs inside ffmpeg; choose another encoder in Settings › Stream")
+                .with("encoder", Message::plain(encoder.name())),
+        ));
     }
     Ok((kbps, keyframe_s))
 }
 
 /// The packets a stream's subscriber copies from as it starts: the tracks and its receiver.
-type CopyFeed = (Vec<TrackSpec>, Result<Receiver, String>);
+type CopyFeed = (Vec<TrackSpec>, Result<Receiver, Message>);
 
 /// Whether `own` names the stream's encoder: its encoder, settings and bitrate are those of `job`.
 fn is_main_encoder(job: &OutputJob, own: &OwnEncoder) -> bool {
@@ -2192,8 +2260,9 @@ fn open_encoder(
     let mut ring = RingConfig::for_stream(&rates, RING_SECONDS);
     // At the highest bitrates the ring holds fewer seconds.
     ring.bytes = ring.bytes.min(MAX_RING_BYTES);
-    ring.check().map_err(|e| PluginError::Failed(format!("the stream's packets do not fit in memory: {e}")))?;
-    let pool = PacketPool::new(POOL_PACKETS, 0).map_err(|e| PluginError::Failed(format!("no memory for the stream's packets: {e}")))?;
+    ring.check().map_err(|e| PluginError::Message(message!("the stream's packets do not fit in memory: {error}").with("error", packet_error(e))))?;
+    let pool = PacketPool::new(POOL_PACKETS, 0)
+        .map_err(|e| PluginError::Message(message!("no memory for the stream's packets: {error}").with("error", packet_error(e))))?;
     let fanout = Fanout::new();
     let control = fanout.control();
     let mut headers = None;
@@ -2206,7 +2275,8 @@ fn open_encoder(
     let open = |tracks: Vec<TrackSpec>| -> Result<Box<dyn Sink>, PluginError> {
         headers = Some(Headers::new(job, kbps, &tracks)?);
         if copy {
-            let rx = fanout.subscribe(ring).map_err(|e| format!("the copy of the stream could not be started: {e}"));
+            let rx =
+                fanout.subscribe(ring).map_err(|e| message!("the copy of the stream could not be started: {error}").with("error", packet_error(e)));
             copy_feed = Some((tracks, rx));
         }
         Ok(Box::new(Publish { fanout, pool, refused: sink_refused, video_gap: false, captions }))
@@ -2286,17 +2356,20 @@ impl Streaming {
         // The copy's writer holds each cluster in memory until the next keyframe, so the copy takes
         // the keyframe interval a recording takes; with a longer one only the copy is refused.
         let copy_refused = (copy.is_some() && keyframe_s > RECORDING_KEYFRAME_S).then(|| {
-            format!(
-                "the copy of the stream needs a keyframe at least every {RECORDING_KEYFRAME_S} seconds, not every {keyframe_s}; set the keyframe interval in Settings › Stream"
+            message!(
+                "the copy of the stream needs a keyframe at least every {most} seconds, not every {seconds}; set the keyframe interval in Settings › Stream",
+                most = RECORDING_KEYFRAME_S,
+                seconds = keyframe_s
             )
         });
         let wants_copy = copy.is_some() && copy_refused.is_none();
         // Only the destinations that are on take a subscription.
         let on = targets.iter().filter(|t| t.enabled).count();
         if wants_copy && on >= MAX_SUBSCRIBERS {
-            return Err(PluginError::Failed(format!(
-                "a stream that saves a copy can have at most {} destinations turned on, not {on}",
-                MAX_SUBSCRIBERS - 1
+            return Err(PluginError::Message(message!(
+                "a stream that saves a copy can have at most {most} destinations turned on, not {count}",
+                most = MAX_SUBSCRIBERS - 1,
+                count = on
             )));
         }
         let refused = Arc::new(AtomicU64::new(0));
@@ -2398,7 +2471,7 @@ impl Streaming {
         }
         let ending = self.finish_ending(groups.len());
         if groups.len() + ending >= MAX_SUBSCRIBERS {
-            return Err(PluginError::Failed(format!("a stream can run at most {MAX_SUBSCRIBERS} encoders for its destinations")));
+            return Err(PluginError::Message(message!("a stream can run at most {most} encoders for its destinations", most = MAX_SUBSCRIBERS)));
         }
         let start = split.newest().unwrap_or(job.start);
         let mut left = None;
@@ -2549,7 +2622,7 @@ impl Streaming {
         let taken = lock(&self.hub.dests).iter().filter(|o| o.running()).count() + copy;
         if taken >= MAX_SUBSCRIBERS {
             let most = MAX_SUBSCRIBERS - copy;
-            return Err(PluginError::Failed(format!("a stream can send to at most {most} destinations at once")));
+            return Err(PluginError::Message(message!("a stream can send to at most {most} destinations at once", most = most)));
         }
         Ok(())
     }
@@ -2584,7 +2657,21 @@ impl Streaming {
 
 /// Why a destination fails when its own encoder, which `e` says why, cannot start.
 fn not_started(e: &PluginError) -> Failure {
-    Failure::new(Cause::Encoder, format!("its video encoder could not start: {e}"))
+    Failure::new(Cause::Encoder, message!("its video encoder could not start: {error}").with("error", Message::from(e.clone())))
+}
+
+/// Why a destination cannot send when its own encoder ended, with `failure`, the reason the
+/// encoder gave.
+fn encoder_stopped(failure: Option<Message>) -> Message {
+    match failure {
+        Some(e) => message!("its video encoder stopped: {error}").with("error", e),
+        None => message!("its video encoder stopped"),
+    }
+}
+
+/// The error `error` of the destination `id`.
+fn destination_error(id: &str, error: impl Into<Message>) -> Message {
+    message!("destination `{id}`: {error}", id = id).with("error", error.into())
 }
 
 /// The first problem with `targets`: none, too many, an empty id, an id used twice, none enabled,
@@ -2594,20 +2681,24 @@ fn check_targets(targets: &[Target]) -> Result<(), PluginError> {
         return Err(PluginError::Failed("the stream has no destination; add a server in Settings › Stream".into()));
     }
     if targets.len() > MAX_SUBSCRIBERS {
-        return Err(PluginError::Failed(format!("a stream can have at most {MAX_SUBSCRIBERS} destinations, not {}", targets.len())));
+        return Err(PluginError::Message(message!(
+            "a stream can have at most {most} destinations, not {count}",
+            most = MAX_SUBSCRIBERS,
+            count = targets.len()
+        )));
     }
     for (i, t) in targets.iter().enumerate() {
         if t.id.is_empty() {
-            return Err(PluginError::Failed(format!("destination {} has no id", i + 1)));
+            return Err(PluginError::Message(message!("destination {n} has no id", n = i + 1)));
         }
         if targets[..i].iter().any(|o| o.id == t.id) {
-            return Err(PluginError::Failed(format!("the destination id `{}` is used twice", t.id)));
+            return Err(PluginError::Message(message!("the destination id `{id}` is used twice", id = t.id)));
         }
         // One that is off is checked when it is started.
         if t.enabled
             && let Err(e) = t.config()
         {
-            return Err(PluginError::Failed(format!("destination `{}`: {e}", t.id)));
+            return Err(PluginError::Message(destination_error(&t.id, rtmp_error(&e))));
         }
     }
     if !targets.iter().any(|t| t.enabled) {
@@ -2658,11 +2749,11 @@ impl OutputInstance for Streaming {
         }
         let states: Vec<DestinationStatus> = dests.iter().map(|d| d.status()).collect();
         let active = states.iter().any(|st| !matches!(st, DestinationStatus::Failed(_) | DestinationStatus::Stopped));
-        let failed: Vec<(&str, &str)> = dests
+        let failed: Vec<(&str, &Message)> = dests
             .iter()
             .zip(&states)
             .filter_map(|(d, st)| match st {
-                DestinationStatus::Failed(f) => Some((d.target.id.as_str(), f.detail.as_str())),
+                DestinationStatus::Failed(f) => Some((d.target.id.as_str(), &f.detail)),
                 _ => None,
             })
             .collect();
@@ -2670,11 +2761,16 @@ impl OutputInstance for Streaming {
             return s;
         }
         if let ([(_, e)], 1) = (failed.as_slice(), dests.len()) {
-            return OutputStatus::Failed((*e).to_string());
+            return OutputStatus::Failed((*e).clone());
         }
-        let each: Vec<String> = failed.iter().map(|(id, e)| format!("{id}: {e}")).collect();
-        let lead = if failed.len() == dests.len() { "every destination failed" } else { "no destination is sending" };
-        OutputStatus::Failed(format!("{lead} ({})", each.join("; ")))
+        let each = failed.iter().map(|(id, e)| message!("{id}: {error}", id = id).with("error", (*e).clone()));
+        let Some(all) = each.reduce(|before, next| message!("{errors}; {error}").with("errors", before).with("error", next)) else { return s };
+        let why = if failed.len() == dests.len() {
+            message!("every destination failed ({errors})")
+        } else {
+            message!("no destination is sending ({errors})")
+        };
+        OutputStatus::Failed(why.with("errors", all))
     }
 
     /// The addresses of the destinations that send or try to, as status shows them.
@@ -2724,9 +2820,8 @@ impl OutputInstance for Streaming {
                 continue;
             }
             let detail = match feed.failure.get() {
-                Some(e) => format!("its video encoder stopped: {e}"),
-                None if end.is_some() => "its video encoder did not finish in time".to_string(),
-                None => "its video encoder stopped".to_string(),
+                None if end.is_some() => message!("its video encoder did not finish in time"),
+                failure => encoder_stopped(failure),
             };
             let _ = d.cut.set(Failure::new(Cause::Encoder, detail));
         }
@@ -2752,7 +2847,7 @@ impl OutputInstance for Streaming {
             }
         }
         r?;
-        failed.map_or(Ok(()), |e| Err(PluginError::Failed(e)))
+        failed.map_or(Ok(()), |e| Err(PluginError::Message(e)))
     }
 
     fn destinations(&self) -> Vec<DestinationState> {
@@ -2785,7 +2880,7 @@ impl OutputInstance for Streaming {
         if self.stopped || self.hub.control.is_ended() {
             return Err(PluginError::Failed("the stream is ending".into()));
         }
-        let bad = |e: craft_rtmp::Error| PluginError::Failed(format!("destination `{id}`: {e}"));
+        let bad = |e: craft_rtmp::Error| PluginError::Message(destination_error(id, rtmp_error(&e)));
         match key {
             Some(key) => d.with_key(key).config().map_err(bad)?,
             None => d.config().map_err(bad)?,
@@ -2820,7 +2915,7 @@ impl OutputInstance for Streaming {
         }
         let target =
             Target { id: id.to_string(), server: setup.server.clone(), key: setup.key.clone(), enabled: true, encoder: setup.encoder.clone() };
-        target.config().map_err(|e| PluginError::Failed(format!("destination `{id}`: {e}")))?;
+        target.config().map_err(|e| PluginError::Message(destination_error(id, rtmp_error(&e))))?;
         let service = studiocraft_model::services::service(&setup.service);
         // One asked to stop whose thread has not ended still holds its subscription, and starts
         // again with `setup`.

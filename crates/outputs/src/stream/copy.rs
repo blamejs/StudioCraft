@@ -33,8 +33,9 @@ use std::time::{Duration, Instant};
 
 use craft_media::matroska::{MkvWriter, MuxOptions, TrackSpec};
 use craft_packet::{Kind, Monitor, Receiver, RecvError, Stats};
+use studiocraft_media::message;
 use studiocraft_media::stats::EncoderStats;
-use studiocraft_plugin::StreamCopyState;
+use studiocraft_plugin::{Message, StreamCopyState};
 
 use super::RECV_WAIT;
 use crate::native::{Counted, Track, writing_app};
@@ -80,10 +81,10 @@ pub(crate) fn create(path: &Path) -> Open {
         let meta = file.metadata()?;
         // std reports a name-surrogate reparse point as a link, not a file.
         if !meta.is_file() {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a file", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a file"));
         }
         if meta.len() != 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already holds data", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "it already holds data"));
         }
         Ok(Box::new(BufWriter::with_capacity(1 << 20, file)) as Box<dyn CopyFile>)
     })
@@ -96,12 +97,12 @@ const FINISHED: u8 = 1;
 const ABANDONED: u8 = 2;
 
 /// The message for a copy that a stop left unfinished after waiting `secs` seconds.
-fn not_finished_in(secs: u64) -> String {
-    format!("the copy was not finished in {secs} seconds; the file may not play")
+fn not_finished_in(secs: u64) -> Message {
+    message!("the copy was not finished in {seconds} seconds; the file may not play", seconds = secs)
 }
 
 /// What the copy's thread and the stream share, without a lock: the state in atomics, and the
-/// failure's text in a [`OnceLock`], whose `get` does not wait.
+/// failure in a [`OnceLock`], whose `get` does not wait.
 #[derive(Default)]
 struct Shared {
     /// Bytes written, counting those still in the file's buffer.
@@ -114,12 +115,12 @@ struct Shared {
     state: AtomicU8,
     /// How long the stop that abandoned the copy waited, in seconds.
     waited_secs: AtomicU64,
-    failure: OnceLock<String>,
+    failure: OnceLock<Message>,
 }
 
 impl Shared {
     /// Record `message` unless an earlier failure is recorded.
-    fn fail(&self, message: String) {
+    fn fail(&self, message: Message) {
         let _ = self.failure.set(message);
     }
 
@@ -157,7 +158,7 @@ impl StreamCopy {
         let thread = match thread {
             Ok(t) => Some(t),
             Err(e) => {
-                shared.fail(format!("the copy of the stream could not be started: {e}"));
+                shared.fail(message!("the copy of the stream could not be started: {error}", error = e));
                 None
             }
         };
@@ -165,7 +166,7 @@ impl StreamCopy {
     }
 
     /// A copy to `path` that could not start, for `message`.
-    pub(crate) fn failed(path: PathBuf, message: String) -> StreamCopy {
+    pub(crate) fn failed(path: PathBuf, message: Message) -> StreamCopy {
         let shared = Arc::new(Shared::default());
         shared.fail(message);
         StreamCopy { path, shared, monitor: None, thread: None }
@@ -225,7 +226,11 @@ impl Drop for StreamCopy {
 /// The copy's thread: create the file, write every packet `rx` delivers, and finish the file when
 /// the stream's packets end.
 fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, shown: &str) {
-    let could_not = |e: &dyn std::fmt::Display| format!("the copy of the stream could not be written to {shown}: {e}");
+    // The reason is a message of its own: `create`'s own reasons have rows in the interface's
+    // catalog, and the system's text has none and is shown as it was given.
+    let could_not = |e: &dyn std::fmt::Display| {
+        message!("the copy of the stream could not be written to {file}: {error}", file = shown).with("error", Message::plain(e.to_string()))
+    };
     let file = match open() {
         Ok(f) => f,
         Err(e) => return shared.fail(could_not(&e)),
@@ -270,7 +275,8 @@ fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, 
             shared.last_video.fetch_max(at, Ordering::SeqCst);
         }
     }
-    let not_finished = |e: &dyn std::fmt::Display| format!("the copy of the stream at {shown} could not be finished: {e}");
+    let not_finished =
+        |e: &dyn std::fmt::Display| message!("the copy of the stream at {file} could not be finished: {error}", file = shown, error = e);
     let mut w = match mux.finish() {
         Ok(w) => w,
         Err(e) => return shared.fail(not_finished(&e)),
@@ -278,7 +284,7 @@ fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, 
     match w.flush() {
         Ok(()) if shared.last_video.load(Ordering::SeqCst) == 0 => {
             // A file with no picture has no clip for a timeline to describe.
-            shared.fail(format!("the copy of the stream at {shown} holds no video frame"));
+            shared.fail(message!("the copy of the stream at {file} holds no video frame", file = shown));
         }
         Ok(()) => {
             // A stop that gave up on the copy has reported it as not finished, and it stays so.

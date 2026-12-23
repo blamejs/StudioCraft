@@ -426,25 +426,46 @@ fn english() -> BTreeSet<(String, String)> {
     read_rows(&tree_locales().join("en/studiocraft.tsv")).into_iter().map(|r| (r.context, r.source)).collect()
 }
 
+/// Adds the Rust files under `dir` to `out`, without the `tests.rs` files.
+fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "tests.rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The code of the file at `path`, line by line, with its comment lines empty and without the test
+/// module at its end.
+fn code_of(path: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut lines = text.lines().peekable();
+    let mut code = String::new();
+    while let Some(l) = lines.next() {
+        // A test-only item in the middle of a file does not end the scan.
+        if l == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.contains("mod ")) {
+            break;
+        }
+        if !l.trim_start().starts_with("//") {
+            code.push_str(l);
+        }
+        code.push('\n');
+    }
+    code
+}
+
 /// The Rust files whose literals are interface text: this crate's sources, the app's, and the
 /// crates whose errors the interface shows.
 fn interface_sources() -> Vec<std::path::PathBuf> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "tests.rs") {
-                out.push(p);
-            }
-        }
-    }
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     walk(&manifest.join("src"), &mut out);
     walk(&manifest.join("../../src"), &mut out);
-    for name in ["engine", "platform", "plugin", "render", "sources", "studio"] {
+    for name in ["encode", "engine", "outputs", "platform", "plugin", "render", "sources", "studio"] {
         walk(&manifest.join("..").join(name).join("src"), &mut out);
     }
     out.sort();
@@ -502,17 +523,11 @@ struct Use {
 }
 
 /// Every literal looked up by the translation macros in [`interface_sources`]. Comment lines and
-/// the `#[cfg(test)]` part of a file are left out, and so is a call whose text is not a literal.
+/// the test module at the end of a file are left out, and so is a call whose text is not a literal.
 fn literal_uses() -> Vec<Use> {
     let mut uses = Vec::new();
     for path in interface_sources() {
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let code: String = text
-            .lines()
-            .take_while(|l| *l != "#[cfg(test)]")
-            .map(|l| if l.trim_start().starts_with("//") { "" } else { l })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code = code_of(&path);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for (at, _) in code.match_indices("!(") {
             let head = code.get(..at).unwrap_or("");
@@ -561,6 +576,41 @@ fn every_literal_the_macros_look_up_has_an_english_row() {
         })
         .collect();
     assert!(missing.is_empty(), "literals with no row in i18n/locales/en/studiocraft.tsv:\n{}", missing.join("\n"));
+}
+
+/// The fixed reasons that the built-in hardware encoders and the RTMP connection give stand in the
+/// app's errors as messages of their own. The scan reads the ones given to `ok_or` and to the RTMP
+/// error's constructors; it does not find an encoder's reason that is written another way.
+#[test]
+fn a_fixed_reason_of_an_encoder_or_a_connection_has_an_english_row() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let en = english();
+    let mut missing = Vec::new();
+    for (name, calls) in [
+        ("craft-hwenc-native", &["ok_or("][..]),
+        ("craft-rtmp", &["BadUrl(", "BadKey(", "BadInput(", "Protocol("][..]),
+        ("outputs", &["BadInput("][..]),
+    ] {
+        let mut files = Vec::new();
+        walk(&crates.join(name).join("src"), &mut files);
+        let mut found = 0;
+        for path in files {
+            let code = code_of(&path);
+            for (at, call) in calls.iter().flat_map(|c| code.match_indices(c)) {
+                let Some((reason, _)) = code.get(at + call.len()..).and_then(literal) else { continue };
+                found += 1;
+                if !en.contains(&(String::new(), reason.clone())) {
+                    missing.push(format!("{}: \t{}\t{}", path.display(), escape(&reason), escape(&reason)));
+                }
+            }
+        }
+        assert!(found > 0, "no fixed reason found in {name}; the scan is broken");
+    }
+    // The first check of an encoder on a system without its driver gives one of these.
+    for reason in ["no NVIDIA encoder driver", "AMD's AMF runtime (amfrt64.dll) is not installed; it comes with AMD's graphics driver"] {
+        assert!(en.contains(&(String::new(), reason.into())), "{reason}");
+    }
+    assert!(missing.is_empty(), "reasons with no row in i18n/locales/en/studiocraft.tsv:\n{}", missing.join("\n"));
 }
 
 /// Labels that reach `tl!` through a variable: the move items of the Scenes and Sources menus, the

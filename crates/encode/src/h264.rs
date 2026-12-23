@@ -13,8 +13,12 @@
 //!   the compositor, capture and mixer threads.
 
 use craft_video::h264::{ColorConfig, Encoder as Core, EncoderConfig, PacketFormat, Preset, Profile, RateControl as Rate, YuvFrame};
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_plugin::{Codec, Encoder, Packet, Plugin, PluginError, RateControl, VideoParams, VideoSession};
+
+use crate::hardware::{bad_frame_rate, check_bitrate};
 
 /// Most macroblocks of 16×16 pixels in one picture (ITU-T H.264 Table A-1, level 6.2): 8192×4320
 /// fits, 8192×8192 does not.
@@ -60,13 +64,16 @@ impl Encoder for H264 {
 /// Whether H.264 can code `width` × `height`.
 pub fn check_size(width: u32, height: u32) -> Result<(), PluginError> {
     if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        return Err(PluginError::Failed(format!("the output size {width}×{height} must be even on both sides")));
+        return Err(PluginError::Message(message!("the output size {width}×{height} must be even on both sides", width = width, height = height)));
     }
     let macroblocks = u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
     if width > MAX_SIDE || height > MAX_SIDE || macroblocks > MAX_MACROBLOCKS {
-        return Err(PluginError::Failed(format!(
-            "H.264 cannot code {width}×{height}: a picture has at most {MAX_MACROBLOCKS} macroblocks of 16×16 pixels (8192×4320 fits); \
-             choose a smaller output size in Settings › Video"
+        return Err(PluginError::Message(message!(
+            "H.264 cannot code {width}×{height}: a picture has at most {most} macroblocks of 16×16 pixels (8192×4320 fits); \
+             choose a smaller output size in Settings › Video",
+            width = width,
+            height = height,
+            most = MAX_MACROBLOCKS
         )));
     }
     Ok(())
@@ -77,7 +84,7 @@ pub fn check_size(width: u32, height: u32) -> Result<(), PluginError> {
 pub fn config(settings: &Settings, params: &VideoParams) -> Result<EncoderConfig, PluginError> {
     check_size(params.width, params.height)?;
     if params.fps_num == 0 || params.fps_den == 0 {
-        return Err(PluginError::Failed(format!("the frame rate {}/{} is not valid", params.fps_num, params.fps_den)));
+        return Err(bad_frame_rate(params));
     }
     let fps = f64::from(params.fps_num) / f64::from(params.fps_den);
     // A float-to-integer `as` saturates.
@@ -89,11 +96,12 @@ pub fn config(settings: &Settings, params: &VideoParams) -> Result<EncoderConfig
         Some(Some("balanced")) => Preset::Balanced,
         Some(Some("quality")) => Preset::Quality,
         Some(other) => {
-            let shown = other.map_or_else(|| "a value that is not text".to_string(), |p| format!("`{p}`"));
-            return Err(PluginError::Failed(format!(
-                "the H.264 (built in) preset {shown} is not one of {}; choose a preset in Settings › Output",
-                PRESETS.join(", ")
-            )));
+            let shown = other.map_or_else(|| Value::from(message!("a value that is not text")), |p| Value::from(format!("`{p}`")));
+            return Err(PluginError::Message(
+                message!("the H.264 (built in) preset {preset} is not one of {presets}; choose a preset in Settings › Output")
+                    .with("preset", shown)
+                    .with("presets", PRESETS.join(", ")),
+            ));
         }
     };
     match params.rate {
@@ -102,16 +110,7 @@ pub fn config(settings: &Settings, params: &VideoParams) -> Result<EncoderConfig
             c.keyint = gop(RECORDING_KEYFRAME_S);
         }
         RateControl::Bitrate { kbps, keyframe_s } => {
-            if !KBPS.contains(&kbps) {
-                return Err(PluginError::Failed(format!("the video bitrate {kbps} kbps is outside {} to {} kbps", KBPS.start(), KBPS.end())));
-            }
-            if !KEYFRAME_S.contains(&keyframe_s) {
-                return Err(PluginError::Failed(format!(
-                    "the keyframe interval of {keyframe_s} seconds is outside {} to {} seconds",
-                    KEYFRAME_S.start(),
-                    KEYFRAME_S.end()
-                )));
-            }
+            check_bitrate(kbps, keyframe_s)?;
             c.rate = Rate::Cbr { kbps };
             c.keyint = gop(keyframe_s);
             c.bframes = 0;
@@ -143,7 +142,7 @@ impl H264Session {
     pub fn new(config: EncoderConfig) -> Result<H264Session, PluginError> {
         check_size(config.width, config.height)?;
         let (width, height) = (config.width as usize, config.height as usize);
-        let core = Core::new(config).map_err(|e| PluginError::Failed(format!("the H.264 encoder could not start: {e}")))?;
+        let core = Core::new(config).map_err(|e| PluginError::Message(message!("the H.264 encoder could not start: {error}", error = e)))?;
         let chroma = (width / 2) * (height / 2);
         Ok(H264Session { core, width, height, u: vec![0; chroma], v: vec![0; chroma] })
     }
@@ -174,12 +173,17 @@ impl VideoSession for H264Session {
     fn encode(&mut self, nv12: &[u8], pts: i64, out: &mut Vec<Packet>) -> Result<(), PluginError> {
         let luma = self.width * self.height;
         if nv12.len() != luma + 2 * self.u.len() {
-            return Err(PluginError::Failed(format!("a frame of {} bytes is not an NV12 frame of {}×{}", nv12.len(), self.width, self.height)));
+            return Err(PluginError::Message(message!(
+                "a frame of {bytes} bytes is not an NV12 frame of {width}×{height}",
+                bytes = nv12.len(),
+                width = self.width,
+                height = self.height
+            )));
         }
         let (y, uv) = nv12.split_at(luma);
         split_chroma(uv, &mut self.u, &mut self.v);
         let frame = YuvFrame { y, u: &self.u, v: &self.v, y_stride: self.width, uv_stride: self.width / 2 };
-        let packets = self.core.encode(&frame, pts).map_err(|e| PluginError::Failed(format!("the H.264 encoder stopped: {e}")))?;
+        let packets = self.core.encode(&frame, pts).map_err(|e| PluginError::Message(message!("the H.264 encoder stopped: {error}", error = e)))?;
         out.extend(packets.into_iter().map(packet));
         Ok(())
     }

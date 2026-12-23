@@ -861,7 +861,7 @@ impl Studio {
         let mut failed_at_start = None;
         let copy = || {
             let c = outputs.stream_copy()?;
-            failed_at_start = c.failure;
+            failed_at_start = c.failure.map(|e| e.to_string());
             let written = outputs.stats_of(OutputKind::Streaming).map(Written);
             Some((c.path, FrameRate::new(i64::from(video.fps_num), i64::from(video.fps_den)), written))
         };
@@ -959,17 +959,17 @@ impl Studio {
         let opening = tick_of(Duration::from_nanos(c.start_ns));
         self.recording_markers.stream.set_opening(&c.path, opening);
         self.recording_markers.session.copy_opened(&c.path, opening.seconds());
-        let Some(cause) = c.failure.as_deref() else { return };
+        let Some(cause) = c.failure.map(|e| e.to_string()) else { return };
         if self.recording_markers.stream.watches(&c.path) {
             if self.recording_markers.stream.takes_markers() {
-                self.recording_markers.stream.fail(cause);
+                self.recording_markers.stream.fail(&cause);
                 // A failed copy no longer keeps the session running.
                 self.sync_recording_markers();
             }
         } else if let Some(e) = self.recording_markers.copies_finishing.iter_mut().rev().find(|e| e.recording == c.path) {
             // The copy failed after the last poll, and its stream has started stopping since:
             // its file will not be finished, so its markers are no longer renamed.
-            e.failed.get_or_insert_with(|| cause.to_string());
+            e.failed.get_or_insert(cause);
         }
     }
 
@@ -1714,7 +1714,7 @@ mod tests {
     }
 
     /// [`streaming_with_copy`], with the copy's failure while the stream runs, for the test to set.
-    fn streaming_with_failing_copy(copy: &Path, frames: u64, finished: bool) -> (Studio, Arc<std::sync::Mutex<Option<String>>>) {
+    fn streaming_with_failing_copy(copy: &Path, frames: u64, finished: bool) -> (Studio, Arc<std::sync::Mutex<Option<studiocraft_plugin::Message>>>) {
         let mut studio = crate::tests::headless();
         let stats = EncoderStats::default();
         stats.frames.store(frames, Ordering::Relaxed);

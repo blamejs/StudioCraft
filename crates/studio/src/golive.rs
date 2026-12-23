@@ -256,7 +256,7 @@ impl GoLive {
                 DestinationStatus::Live => Reach::Live,
                 DestinationStatus::Retrying { failure, .. }
                 | DestinationStatus::WaitingForNetwork { failure, .. }
-                | DestinationStatus::Failed(failure) => Reach::Failed(failure.detail.clone()),
+                | DestinationStatus::Failed(failure) => Reach::Failed(failure.detail.to_string()),
                 DestinationStatus::Connecting | DestinationStatus::Stopped => continue,
             };
             if self.reached.len() >= MAX_REACHED && !self.reached.contains_key(&d.id) {
@@ -425,13 +425,14 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
                 Some(DestinationStatus::Live) => item(Check::Pass, "Destination {name} is live", vec![]),
                 Some(DestinationStatus::Connecting) => item(Check::Unknown, "Destination {name} is connecting", vec![]),
                 Some(DestinationStatus::Retrying { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![("error", clip(&failure.detail.to_string()))])
                 }
                 Some(DestinationStatus::WaitingForNetwork { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![("error", clip(&failure.detail))])
+                    let error = clip(&failure.detail.to_string());
+                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![("error", error)])
                 }
                 Some(DestinationStatus::Failed(failure)) => {
-                    item(Check::Problem, "Destination {name} failed: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} failed: {error}", vec![("error", clip(&failure.detail.to_string()))])
                 }
                 Some(DestinationStatus::Stopped) => item(Check::Problem, "Destination {name} is turned on but not sending", vec![]),
                 None => item(Check::Unknown, "Destination {name} is not part of the running stream", vec![]),
