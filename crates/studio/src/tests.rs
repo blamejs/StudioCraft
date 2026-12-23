@@ -3121,6 +3121,48 @@ mod audio_tracks {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_session_marker_is_renamed_in_a_take_after_its_repair() {
+        let (mut s, dir) = studio("session-marker-repaired", true);
+        s.test_streaming = true;
+        s.tick();
+        armed(&mut s);
+        s.run("marker.add", &json!({"name": "Goal"})).unwrap();
+        let mut spins = 0u64;
+        while s.audio_tracks_take().is_some_and(|t| t.dir().is_none()) {
+            spins += 1;
+            assert!(spins < 200_000_000, "the take never made its folder");
+            std::thread::yield_now();
+        }
+        let files = s.audio_tracks_take().and_then(|t| t.dir()).unwrap().to_path_buf();
+        // A folder in the session file's place, so the take cannot write its session.
+        let session = studiocraft_audio_tracks::session::path_for(&files).unwrap();
+        std::fs::remove_file(&session).unwrap();
+        std::fs::create_dir_all(session.join("blocked")).unwrap();
+        s.test_streaming = false;
+        s.tick();
+        let mut spins = 0u64;
+        while !s.audio_tracks.finishing.is_empty() {
+            spins += 1;
+            assert!(spins < 200_000_000, "the take never finished");
+            s.tick();
+            std::thread::yield_now();
+        }
+        assert_eq!(s.audio_tracks_last_session(), None);
+        let e = s.run("marker.rename", &json!({"index": 1, "name": "Kickoff"})).unwrap_err().to_string();
+        assert_eq!(e, "the marker was not renamed (the audio tracks: the take ended without a session file)");
+        std::fs::remove_dir_all(&session).unwrap();
+        s.run("audio_tracks.repair", &json!({"folder": dir.to_string_lossy()})).unwrap();
+        let repaired = s.audio_tracks_repair_result().unwrap();
+        assert_eq!(repaired["repaired"].as_array().map(Vec::len), Some(1), "{repaired}");
+        let (v, _) = s.run("marker.rename", &json!({"index": 1, "name": "Kickoff"})).unwrap();
+        assert!(v["audio_tracks"]["seconds"].as_f64().is_some(), "{v}");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+        assert_eq!(v["markers"][0]["name"], json!("Kickoff"));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A studio whose takes show their folder when they end, through `fake`.
     fn showing_folders(name: &str, fake: &Arc<crate::audio_editor::tests::Fake>) -> (Studio, std::path::PathBuf) {
         let (mut s, dir) = studio(name, true);
