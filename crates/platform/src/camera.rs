@@ -12,7 +12,7 @@
 //! On Windows and Linux a [`Watch`] tells when a camera is plugged in or out ([`watch`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use studiocraft_media::message;
@@ -20,7 +20,7 @@ use studiocraft_media::video::VideoFrame;
 
 use crate::PlatformError;
 use crate::camera_frames::Converter;
-use crate::screen_frames::{FrameSlot, State};
+use crate::screen_frames::{FrameSlot, State, picture_bytes};
 
 pub use crate::camera_watch::{CameraEvents, Watch, watch, watch_with};
 
@@ -280,6 +280,7 @@ impl Capturing {
             stop: AtomicBool::new(false),
             opened: OnceLock::new(),
             fps: AtomicU32::new(0),
+            size: AtomicUsize::new(0),
         });
         cameras.open.push((key, Arc::clone(&shared)));
         let _ = reader.capture.set(Arc::clone(&shared));
@@ -430,6 +431,9 @@ struct Shared {
     /// The frame rate the camera last gave, with its open format or with a frame; 0 while it is
     /// not known.
     fps: AtomicU32,
+    /// Bytes of a picture the readers' buffers are made for: the size the camera last sent twice
+    /// in a row, or that of its open format before that; 0 while it is not known.
+    size: AtomicUsize,
 }
 
 impl Shared {
@@ -440,8 +444,11 @@ impl Shared {
         }
     }
 
-    /// Add `reader`; `Err` when the list cannot be locked.
+    /// Add `reader`, with room in its slot for the camera's pictures; `Err` when the list cannot be
+    /// locked.
     fn join(&self, reader: &Arc<Reader>) -> Result<(), ()> {
+        // Before the reader is listed: the next frame can arrive as soon as it is.
+        reader.slot.prepare(self.size.load(Ordering::Acquire));
         self.readers.lock().map_err(|_| ())?.push(Arc::clone(reader));
         self.changed.fetch_add(1, Ordering::AcqRel);
         Ok(())
@@ -615,22 +622,25 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
             return Ok(());
         }
         shared.keep_rate(format);
+        shared.size.store(picture_bytes(format.width, format.height), Ordering::Release);
         let _ = shared.opened.set(Opened { format, offered });
         drop(cameras);
         done.notify_all();
     }
     let (mut bad, mut converter) = (0u32, Converter::default());
     let (mut readers, mut seen): (Vec<Arc<Reader>>, Option<u64>) = (Vec::with_capacity(SPARE_READERS), None);
-    let mut sized = None;
+    let (mut sized, mut last) = (None, shared.size.load(Ordering::Acquire));
     while !shared.stop.load(Ordering::Acquire) {
-        // The reader list grows here, between frames, so the frame callback does not allocate.
+        // The reader list and the readers' buffers grow here, between frames, so the frame
+        // callback does not allocate, except for the first two pictures of a larger size.
         // A busy list is sized at the next frame.
-        let changed = shared.changed.load(Ordering::Acquire);
-        if sized != Some(changed)
+        let now = (shared.changed.load(Ordering::Acquire), shared.size.load(Ordering::Acquire));
+        if sized != Some(now)
             && let Ok(list) = shared.readers.try_lock()
         {
             readers.reserve((list.len() + SPARE_READERS).saturating_sub(readers.len()));
-            sized = Some(changed);
+            list.iter().for_each(|r| r.slot.prepare(now.1));
+            sized = Some(now);
         }
         stream.next(&mut |bytes, format| {
             shared.keep_rate(format);
@@ -650,6 +660,12 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
             let mut frame = first.slot.spare();
             if converter.convert(bytes, format, &mut frame) {
                 bad = 0;
+                // One damaged frame can claim a far larger picture, so a new size counts once it
+                // comes twice in a row.
+                let size = frame.data.len();
+                if std::mem::replace(&mut last, size) == size {
+                    shared.size.store(size, Ordering::Release);
+                }
                 for r in rest {
                     let mut copy = r.slot.spare();
                     copy_picture(&frame, &mut copy);
@@ -1670,6 +1686,67 @@ mod tests {
         assert_eq!(first.opened.lock().unwrap().len(), 1, "the camera was opened once");
         assert!(second.opened.lock().unwrap().is_empty(), "the second capture opened nothing");
         assert_eq!((a.other_format(), b.other_format()), (None, None));
+    }
+
+    /// The two spares of the slot `c` reads, which stay in the slot. Call it while the capture
+    /// thread waits for a frame.
+    fn spares(c: &CameraCapture) -> [(usize, *const u8); 2] {
+        let frames = [c.reader.slot.spare(), c.reader.slot.spare()];
+        frames.map(|f| {
+            let spare = (f.data.capacity(), f.data.as_ptr());
+            c.reader.slot.recycle(f);
+            spare
+        })
+    }
+
+    #[test]
+    fn a_capture_that_joins_a_camera_has_its_buffers_before_the_next_frame() {
+        let camera = cam("Shared camera", "joining-buffers");
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
+        let mut a = CameraCapture::open_with(first.clone(), &camera.key(), Some(GRAY)).unwrap();
+        // The camera sends larger pictures than its open format has.
+        let wide = CameraFormat { width: 4, ..GRAY };
+        let mut f = VideoFrame::default();
+        for _ in 0..2 {
+            grab_after(&mut a, &tx, Step::Frame(vec![1, 2, 3, 4], wide), &mut f).unwrap();
+        }
+        first.until_waiting(3);
+        // Two captures join while the camera's thread waits for its next frame.
+        let mut joined = [second_capture(&camera, Some(GRAY)).0, second_capture(&camera, None).0];
+        let before = joined.each_ref().map(spares);
+        for (capacity, _) in before.iter().flatten() {
+            assert!(*capacity >= 16, "room for a 4 x 1 picture, not {capacity} bytes");
+        }
+        grab_after(&mut a, &tx, Step::Frame(vec![5, 6, 7, 8], wide), &mut f).unwrap();
+        for (c, before) in joined.iter_mut().zip(before) {
+            let mut f = VideoFrame::default();
+            grab_next(c, &mut f).unwrap();
+            assert_eq!((f.width, f.data[0], f.data.len()), (4, 5, 16));
+            assert!(before.iter().any(|(_, buffer)| *buffer == f.data.as_ptr()), "the picture is in a buffer made before it arrived");
+        }
+    }
+
+    #[test]
+    fn every_capture_has_room_for_the_size_the_camera_last_sent() {
+        let camera = cam("Shared camera", "larger-pictures");
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
+        let mut a = CameraCapture::open_with(first.clone(), &camera.key(), Some(GRAY)).unwrap();
+        first.until_waiting(1);
+        assert_eq!(spares(&a).map(|(capacity, _)| capacity >= 8), [true; 2], "room for the open format before the first frame");
+        let (mut fa, mut fb) = (VideoFrame::default(), VideoFrame::default());
+        let wide = CameraFormat { width: 8, ..GRAY };
+        grab_after(&mut a, &tx, Step::Frame(vec![1; 8], wide), &mut fa).unwrap();
+        first.until_waiting(2);
+        let (mut b, _second) = second_capture(&camera, None);
+        assert_eq!(spares(&b).map(|(capacity, _)| capacity < 32), [true; 2], "one larger picture makes no larger buffers");
+        grab_after(&mut a, &tx, Step::Frame(vec![2; 8], wide), &mut fa).unwrap();
+        first.until_waiting(3);
+        grab_next(&mut b, &mut fb).unwrap();
+        for c in [&a, &b] {
+            assert_eq!(spares(c).map(|(capacity, _)| capacity >= 32), [true; 2], "room for an 8 x 1 picture");
+        }
     }
 
     #[test]
