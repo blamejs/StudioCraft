@@ -872,6 +872,37 @@ fn tab_scrolls_the_windows_to_the_focused_field() {
     assert_eq!(hidden, none, "the focused fields that were not in view");
 }
 
+#[test]
+fn shift_tab_shows_the_start_of_a_text_field_taller_than_its_window() {
+    let size = egui::vec2(1280.0, 560.0);
+    let (mut a, ctx) = (app(), egui::Context::default());
+    run(&mut a, &ctx, "source.add", json!({"kind": "text", "settings": {"text": "Line\n".repeat(80)}})).unwrap();
+    let source = a.studio().collection().sources.last().unwrap().id;
+    a.open_properties(source);
+    for _ in 0..2 {
+        frame_at(&mut a, &ctx, size);
+    }
+    let stops = tab_through(&mut a, &ctx, size);
+    let field = stops.iter().position(|r| r.rect.height() > size.y).expect("a field taller than the window");
+    let after = stops[field + 1].id;
+    ctx.memory_mut(|m| m.request_focus(after));
+    for _ in 0..4 {
+        frame_at(&mut a, &ctx, size);
+    }
+    frame_with(&mut a, &ctx, size, press(Key::Tab, Modifiers::SHIFT));
+    // Shift+Tab gives the focus to a widget that is already drawn, so the list moves a frame later
+    // than after Tab.
+    for _ in 0..4 {
+        frame_at(&mut a, &ctx, size);
+    }
+    let back = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).expect("a focused widget");
+    assert_eq!(back.id, stops[field].id);
+    for (key, r) in [("Tab", &stops[field]), ("Shift+Tab", &back)] {
+        assert!(r.interact_rect.is_positive(), "{key} left the field out of view");
+        assert_eq!(r.interact_rect.top(), r.rect.top(), "{key} shows the start of the field");
+    }
+}
+
 fn rect_of(v: &Value) -> egui::Rect {
     let f = |k: &str| v[k].as_f64().unwrap_or(f64::NAN) as f32;
     egui::Rect::from_min_size(egui::pos2(f("x"), f("y")), egui::vec2(f("width"), f("height")))

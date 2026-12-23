@@ -7,9 +7,9 @@ use egui::style::ScrollAnimation;
 use egui::{Id, Response, Ui};
 
 /// Scrolls the scroll area that `ui` is the content of, just far enough to show the widget in it
-/// that took the keyboard focus. It scrolls once per focus move, so a list scrolled away from its
-/// focused widget stays where it is, and it does not scroll for a widget that took the focus from
-/// a click.
+/// that took the keyboard focus, or the start of a widget that is taller than the scroll area. It
+/// scrolls once per focus move, so a list scrolled away from its focused widget stays where it is,
+/// and it does not scroll for a widget that took the focus from a click.
 ///
 /// Call it in every frame, after the widgets of the scroll area. Scroll areas shown in the same
 /// frame must have parents with scope ids of their own.
@@ -30,16 +30,16 @@ pub fn scroll_to_focused(ui: &Ui) {
     ctx.data_mut(|d| {
         d.insert_temp(key, focused);
     });
-    // A widget that is clicked stays under the pointer.
-    let clicked = |r: &Response| {
-        ctx.input(|i| {
-            let p = &i.pointer;
-            (p.any_down() || p.any_released()) && p.interact_pos().is_some_and(|at| r.interact_rect.contains(at))
-        })
-    };
+    // A widget that is pressed or clicked stays under the pointer. `interact_pointer_pos` is set
+    // only for the widget that the press started on.
+    let clicked = |r: &Response| r.interact_pointer_pos().is_some();
     if let Some(r) = widget.filter(|r| r.layer_id == ui.layer_id() && is_inside(ui, r.id) && !clicked(r)) {
+        // Only as much of a widget taller than the list as fits, with the spacing egui leaves above
+        // and below it, so that the list shows its start from either direction.
+        let fits = (ui.clip_rect().height() - 2.0 * ui.spacing().item_spacing.y).max(0.0);
+        let start = r.rect.with_max_y(r.rect.bottom().min(r.rect.top() + fits));
         // An animation could still run when the focus moves again, and carry the next widget away.
-        ui.scroll_to_rect_animation(r.rect, None, ScrollAnimation::none());
+        ui.scroll_to_rect_animation(start, None, ScrollAnimation::none());
     }
 }
 
@@ -86,6 +86,11 @@ mod tests {
 
     /// Draws a button over a list of [`ROWS`] rows that has room for a few of them.
     fn frame(ctx: &egui::Context, events: Vec<Event>) -> Shown {
+        frame_with_row(ctx, events, 0, 0.0)
+    }
+
+    /// Draws what [`frame`] draws, with row `tall` at least `height` points high.
+    fn frame_with_row(ctx: &egui::Context, events: Vec<Event>, tall: usize, height: f32) -> Shown {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
         let raw = RawInput { events, screen_rect: Some(screen), ..RawInput::default() };
         let mut shown = Shown { view: Rect::NOTHING, buttons: Vec::new() };
@@ -95,7 +100,10 @@ mod tests {
             shown.view = area
                 .show(ui, |ui| {
                     // Each row is in a `Ui` of its own, as the rows of the docks are.
-                    shown.buttons.extend((0..ROWS).map(|i| ui.horizontal(|ui| ui.button(format!("Row {i}"))).inner));
+                    shown.buttons.extend((0..ROWS).map(|i| {
+                        let least = vec2(0.0, if i == tall { height } else { 0.0 });
+                        ui.horizontal(|ui| ui.add(egui::Button::new(format!("Row {i}")).min_size(least))).inner
+                    }));
                     scroll_to_focused(ui);
                 })
                 .inner_rect;
@@ -195,5 +203,68 @@ mod tests {
         let shown = press(&ctx, Key::Tab, Modifiers::NONE);
         assert_eq!(shown.focused(), Some(cut + 1));
         assert!(shown.shows(cut + 1), "the row after the pressed one is in view");
+    }
+
+    #[test]
+    fn a_row_that_takes_the_focus_from_a_click_stays_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let first = frame(&ctx, vec![]);
+        let end = first.view.bottom();
+        let cut = first.buttons.iter().position(|r| r.interact_rect.is_positive() && r.rect.bottom() > end);
+        let cut = cut.expect("a row is cut off at the bottom of the list");
+        let pos = first.buttons[cut].interact_rect.center();
+        let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&ctx, vec![button(true)]);
+        // The row takes the focus in the frame of the release, which reports the click.
+        ctx.memory_mut(|m| m.request_focus(first.buttons[cut].id));
+        assert!(frame(&ctx, vec![button(false)]).buttons[cut].clicked());
+        frame(&ctx, vec![]);
+        let shown = frame(&ctx, vec![]);
+        assert_eq!(shown.focused(), Some(cut));
+        assert_eq!(shown.buttons[cut].rect, first.buttons[cut].rect, "the clicked row did not move");
+    }
+
+    #[test]
+    fn tab_scrolls_to_a_row_under_a_pointer_that_was_pressed_elsewhere() {
+        let ctx = egui::Context::default();
+        let first = frame(&ctx, vec![]);
+        let end = first.view.bottom();
+        let cut = first.buttons.iter().position(|r| r.interact_rect.is_positive() && r.rect.bottom() > end);
+        let cut = cut.expect("a row is cut off at the bottom of the list");
+        let pos = first.buttons[0].rect.center();
+        frame(&ctx, vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        frame(&ctx, vec![Event::PointerMoved(first.buttons[cut].interact_rect.center())]);
+        let mut shown = frame(&ctx, vec![]);
+        assert_eq!(shown.buttons[cut].rect, first.buttons[cut].rect, "the held pointer did not scroll the list");
+        for _ in 0..=cut {
+            shown = press(&ctx, Key::Tab, Modifiers::NONE);
+        }
+        assert_eq!(shown.focused(), Some(cut));
+        assert!(shown.shows(cut), "the row under the held pointer is in view");
+    }
+
+    #[test]
+    fn a_row_taller_than_the_list_shows_its_start_from_either_direction() {
+        const TALL: usize = 5;
+        for height in [60.0, 70.0, 80.0, 300.0] {
+            for (from, modifiers) in [(TALL, Modifiers::NONE), (TALL + 2, Modifiers::SHIFT)] {
+                let ctx = egui::Context::default();
+                let draw = |events| frame_with_row(&ctx, events, TALL, height);
+                draw(vec![]);
+                let before = draw(vec![]).buttons[from].id;
+                ctx.memory_mut(|m| m.request_focus(before));
+                for _ in 0..3 {
+                    draw(vec![]);
+                }
+                draw(vec![Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers }]);
+                draw(vec![]);
+                let shown = draw(vec![]);
+                assert_eq!(shown.focused(), Some(TALL + 1));
+                let (row, view) = (shown.buttons[TALL + 1].rect, shown.view);
+                assert!(row.top() >= view.top(), "the start of the row of {height} points is in view: {row:?} in {view:?}");
+                let covered = row.bottom().min(view.bottom()) - row.top();
+                assert!(covered >= row.height().min(view.height() - 10.0), "the row fills the list: {row:?} in {view:?}");
+            }
+        }
     }
 }
