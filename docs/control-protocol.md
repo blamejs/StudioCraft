@@ -503,7 +503,8 @@ is required. The outputs are renamed this way:
 - The recording: while the recording runs or its file is being finished, the marker gets the new
   name in the timeline that is written when the file is finished. Once `<recording name>.otio` is
   written, that file is written again with the new name through a temporary file and a rename.
-  While the timeline file is still being written, the rename is an error for the recording.
+  While the timeline file is still being written, the rename is an error for the recording; a
+  rename that waits for an earlier one goes on waiting until that file is saved.
 - The stream's copy: the same as the recording, with `<copy name>.otio`, which is written once the
   stream has stopped and the copy's file is finished.
 - The take of audio tracks: while the take runs, the rename goes to the take's journal, so the
@@ -519,10 +520,27 @@ It returns `{"index", "name", "seconds", "recording", "stream_copy", "audio_trac
 output did not keep the marker. When one output does not take the new name, the others keep it. A file that no longer has a marker with the old name
 at the marker's place, as after it was edited in another app, is not written, and that output
 reports an error. In the take's session file, that marker must also be the one the take set there,
-not another marker with the same name that was moved into its place. A file that another app saves
-after the rename has read it is not written either, and that output reports that the file changed
-after it was read. An index the session does not hold, a name outside the rules, and no output taking
-the new name are errors; the marker then keeps its name.
+not another marker with the same name that was moved into its place. An index the session does not
+hold, a name outside the rules, and no output taking the new name are errors; the marker then keeps
+its name.
+
+A file that another app saves after the rename has read it keeps that app's save, and that output
+reports that the file changed after it was read. This holds for a save at any moment until the new
+file has taken the old one's name, with these limits:
+
+- On Linux and macOS, an app that opened the file before the rename and writes into it afterward
+  loses that write. On Windows an app cannot write into the file while it is replaced, and the
+  rename is an error while another app has the file open for writing.
+- On a volume that cannot exchange the names of two files, as many network and FAT volumes, a save
+  in the moment between the last check of the file and its replacement is lost.
+- When the other app's save cannot get its name back, or the app saves twice in that time, the
+  error names the file that holds the other save.
+
+The files are read and written on a thread, one rename at a time, and the window does not wait for
+them. `engine.execute` answers once the files are written. When that takes longer than 25 seconds,
+the reply is an error that says the command still runs, and the rename goes on. At most 64 renames
+can wait for their turn; one more is an error. A rename that is still waiting when a new session
+starts is an error too. An error that arrives later is also shown in the status bar.
 
 ### `recordings.list`
 

@@ -481,7 +481,11 @@ impl Headless {
             self.hold_pause_media(text)?;
         }
         match self.studio.execute(cmd) {
-            Ok((result, _)) => Ok(result),
+            // No window waits here, so a command that ends later is waited for.
+            Ok((result, _)) => match self.studio.take_pending_result() {
+                Some(pending) => Ok(self.studio.wait_for_result(&pending)?),
+                None => Ok(result),
+            },
             Err(e) => {
                 if let Some(text) = pause_media_before {
                     self.hold_pause_media(text)?;

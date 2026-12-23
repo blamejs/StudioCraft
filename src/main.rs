@@ -53,6 +53,7 @@ fn end_session(marker: Option<SessionMarker>, keep_unclean: bool) {
 struct Shell {
     app: StudioApp,
     harness: Option<harness::Harness>,
+    /// After `app`, which is dropped first: the bridge then answers the commands `app` ended.
     control: Option<control::Control>,
     /// The `--control` port while Safe Mode keeps the control server from starting.
     held_control: Option<u16>,

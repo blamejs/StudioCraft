@@ -21,7 +21,7 @@ use craft_keymap::{Binding, CommandRef, Mods};
 use egui::{ColorImage, PointerButton, Pos2};
 use serde_json::{Map, Value, json};
 use studiocraft_studio::capture::{MAX_PNG_SIDE, png, scaled_size};
-use studiocraft_studio::{Capture, View};
+use studiocraft_studio::{Capture, PendingResult, View};
 use studiocraft_ui_egui::StudioApp;
 
 use crate::input::{self, EventQueue};
@@ -44,6 +44,9 @@ pub const MAX_CLICKS: u64 = 3;
 const IDLE: Duration = Duration::from_secs(300);
 /// How long a request waits for the window.
 const ANSWER: Duration = Duration::from_secs(30);
+/// How long a request waits for a command that ends later. Shorter than [`ANSWER`], so the caller
+/// learns that the command still runs.
+const COMMAND_WAIT: Duration = Duration::from_secs(25);
 /// How long `render.preview` waits for the compositor's picture.
 const PREVIEW_WAIT: Duration = Duration::from_secs(5);
 
@@ -121,8 +124,8 @@ impl Control {
         Ok(Control { requests, bridge: Bridge::default() })
     }
 
-    /// Answer the requests that arrived since the last frame, and the screenshots whose picture
-    /// arrived.
+    /// Answer the requests that arrived since the last frame, the screenshots whose picture
+    /// arrived and the commands that ended since.
     pub fn serve(&mut self, ctx: &egui::Context, app: &mut StudioApp) {
         while let Ok(r) = self.requests.try_recv() {
             if let Some(reply) = self.bridge.handle(ctx, app, &r.method, &r.params, &r.reply) {
@@ -130,6 +133,7 @@ impl Control {
             }
         }
         self.bridge.collect_screenshots(Instant::now());
+        self.bridge.collect_results(Instant::now());
     }
 
     /// Add the next frame's queued input.
@@ -146,11 +150,20 @@ struct PendingShot {
     deadline: Instant,
 }
 
-/// The control channel's state between frames: queued input and waiting screenshots.
+/// An `engine.execute` whose command ends later.
+struct PendingCommand {
+    result: PendingResult,
+    reply: SyncSender<Value>,
+    deadline: Instant,
+}
+
+/// The control channel's state between frames: queued input, waiting screenshots and commands
+/// that have not ended.
 #[derive(Default)]
 pub struct Bridge {
     events: EventQueue,
     shots: Vec<PendingShot>,
+    commands: Vec<PendingCommand>,
 }
 
 /// The request's parameters as an object; a missing one is empty.
@@ -280,7 +293,8 @@ impl Bridge {
         self.events.inject(raw);
     }
 
-    /// Answer one request, or `None` when the answer goes to `reply` later (`ui.screenshot`).
+    /// Answer one request, or `None` when the answer goes to `reply` later (`ui.screenshot`, and
+    /// `engine.execute` of a command that ends later).
     pub fn handle(&mut self, ctx: &egui::Context, app: &mut StudioApp, method: &str, params: &Value, reply: &SyncSender<Value>) -> Option<Value> {
         let p = match object(params) {
             Ok(p) => p,
@@ -289,7 +303,27 @@ impl Bridge {
         if method == "ui.screenshot" {
             return self.screenshot(ctx, p, reply).err().map(err);
         }
-        Some(answer(self.answer(ctx, app, method, p)))
+        let result = self.answer(ctx, app, method, p);
+        let pending = if matches!(method, "engine.execute" | "run") { app.take_pending_result() } else { None };
+        self.now_or_later(result, pending, reply, Instant::now())
+    }
+
+    /// The answer to a request that gave `result` at `now`, or `None` when the command ends later:
+    /// the answer then goes to `reply` once `pending` has it.
+    fn now_or_later(
+        &mut self,
+        result: Result<Value, String>,
+        pending: Option<PendingResult>,
+        reply: &SyncSender<Value>,
+        now: Instant,
+    ) -> Option<Value> {
+        match (result, pending) {
+            (Ok(_), Some(result)) => {
+                self.commands.push(PendingCommand { result, reply: reply.clone(), deadline: now + COMMAND_WAIT });
+                None
+            }
+            (result, _) => Some(answer(result)),
+        }
     }
 
     fn answer(&mut self, ctx: &egui::Context, app: &mut StudioApp, method: &str, p: &Params) -> Result<Value, String> {
@@ -403,6 +437,27 @@ impl Bridge {
             let _ = s.reply.send(reply);
             false
         });
+    }
+
+    /// Answer the commands that have ended, and the ones that ran past the time of a request.
+    pub fn collect_results(&mut self, now: Instant) {
+        self.commands.retain(|c| {
+            let reply = match c.result.try_take() {
+                Some(result) => answer(result),
+                None if now >= c.deadline => err(format!("the command has not ended within {} s and still runs", COMMAND_WAIT.as_secs())),
+                None => return true,
+            };
+            let _ = c.reply.send(reply);
+            false
+        });
+    }
+}
+
+/// The window drops the app first, which waits for the commands that still run, so their results
+/// are there when the bridge is dropped.
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.collect_results(Instant::now());
     }
 }
 
@@ -612,6 +667,44 @@ mod tests {
         let shot = ok_result(&v);
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)));
         assert!(shot["png_base64"].as_str().is_some_and(|s| s.starts_with("iVBORw0KGgo")));
+    }
+
+    #[test]
+    fn a_command_that_ends_later_is_answered_with_its_result() {
+        let (reply, answers) = sync_channel(8);
+        let mut bridge = Bridge::default();
+        let (done, pending) = PendingResult::channel();
+        let start = Instant::now();
+        let at_once = bridge.now_or_later(Ok(json!({"pending": true})), Some(pending), &reply, start);
+        assert_eq!(at_once, None, "the first value is not the answer");
+        bridge.collect_results(start);
+        assert_eq!(answers.try_recv(), Err(TryRecvError::Empty), "the command still runs");
+        done.send(Ok(json!({"name": "Kickoff"}))).unwrap();
+        bridge.collect_results(start);
+        assert_eq!(ok_result(&answers.try_recv().unwrap()), &json!({"name": "Kickoff"}));
+        // An error, a studio that closed and a command that runs too long each give one answer.
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        done.send(Err("the file changed".into())).unwrap();
+        bridge.collect_results(start);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the file changed");
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        drop(done);
+        bridge.collect_results(start);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the studio closed before the command ended");
+        let (_running, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        bridge.collect_results(start + COMMAND_WAIT);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the command has not ended within 25 s and still runs");
+        assert_eq!(bridge.now_or_later(Err("no".into()), None, &reply, start), Some(err("no")), "an error is answered at once");
+        assert!(bridge.commands.is_empty());
+        // The app that closes ends the commands that still run before the bridge is dropped.
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        done.send(Ok(json!({"name": "Late"}))).unwrap();
+        drop(bridge);
+        assert_eq!(answers.try_recv().as_ref().map(ok_result), Ok(&json!({"name": "Late"})), "a client gets its answer");
     }
 
     #[test]

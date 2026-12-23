@@ -56,6 +56,7 @@ pub use outputs::{
     stream_saves_copy,
 };
 pub use pause::{countdown_text, media_extensions as pause_media_extensions, paused_text};
+pub use recording_markers::PendingResult;
 pub use studiocraft_audio_tracks::{State as AudioTracksState, Status as AudioTracksStatus, StopReason as AudioTracksStopReason};
 pub use studiocraft_outputs::encoders::HARDWARE as HARDWARE_ENCODER;
 pub use studiocraft_outputs::stream::diagnose;
@@ -384,6 +385,8 @@ pub struct Studio {
     face_models: face_models::FaceModels,
     /// Markers set during the recording, and the timeline files of recordings that stopped.
     recording_markers: recording_markers::RecordingMarkers,
+    /// The result of the last command while that command still runs.
+    pending_result: Option<PendingResult>,
     /// The scan of the recording folder for `recordings.list`, and its last result.
     recordings: recordings::Recordings,
     /// The running pause, while the program is paused.
@@ -542,6 +545,7 @@ impl Studio {
             captions: captions::Captions::new(captions),
             face_models: face_models::FaceModels::default(),
             recording_markers: recording_markers::RecordingMarkers::default(),
+            pending_result: None,
             recordings: recordings::Recordings::default(),
             pause: None,
             pause_layers: None,
@@ -591,8 +595,10 @@ impl Studio {
         self.clock
     }
 
-    /// Run a command from the interface, a hotkey, a script or the control channel.
+    /// Run a command from the interface, a hotkey, a script or the control channel. The result of
+    /// one that ends later is in [`Studio::take_pending_result`] until the next command.
     pub fn execute(&mut self, cmd: Command) -> Result<(Value, Option<UiAction>), StudioError> {
+        self.pending_result = None;
         if let Command::StudioTransition { kind, ms } = &cmd
             && (kind.is_some() || ms.is_some())
         {
@@ -687,6 +693,7 @@ impl Studio {
 
     /// Run a command by its id and JSON parameters (hotkeys, scripts, the control channel).
     pub fn run(&mut self, id: &str, params: &Value) -> Result<(Value, Option<UiAction>), StudioError> {
+        self.pending_result = None;
         let cmd = Command::from_parts(id, params).map_err(|e| StudioError::Engine(EngineError::Invalid(e)))?;
         self.execute(cmd)
     }

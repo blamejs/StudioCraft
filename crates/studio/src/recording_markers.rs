@@ -20,7 +20,10 @@
 //! recording or the copy runs, or while its file is being finished, its marker gets the new name
 //! before its timeline is written; once the timeline is written, the file is written again with
 //! the new name through a temporary file and a rename. The take of audio tracks renames its marker
-//! as [`studiocraft_audio_tracks::TakeMarkers::rename`] describes.
+//! as [`studiocraft_audio_tracks::TakeMarkers::rename`] describes. A thread writes the files
+//! ([`renames`]).
+
+mod renames;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +36,9 @@ use studiocraft_audio_tracks::TakeMarkers;
 use studiocraft_media::clock::{duration_of, tick_of};
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::{FrameRate, Tick};
+
+pub use renames::PendingResult;
+use renames::{InTimeline, Renames};
 
 use crate::outputs::OutputKind;
 use crate::{Notice, Studio, StudioError};
@@ -430,6 +436,8 @@ const NO_SESSION: &str = "no recording, stream copy or take of audio tracks is r
 pub(crate) struct MarkerSession {
     /// The session's start on the studio clock, while it runs.
     start: Option<Tick>,
+    /// Counts the sessions, so a rename that ends later finds out that its session was replaced.
+    number: u64,
     markers: Vec<SessionMarker>,
 }
 
@@ -443,6 +451,7 @@ impl MarkerSession {
         let runs = started.is_some() || take_runs;
         if runs && self.start.is_none() {
             self.start = Some(started.unwrap_or(now));
+            self.number = self.number.wrapping_add(1);
             self.markers.clear();
         } else if !runs {
             self.start = None;
@@ -536,31 +545,6 @@ impl MarkerSession {
         })
     }
 
-    /// Note that the session's marker `index` was renamed to `name` in each output that `results`
-    /// reports as done. Returns the marker as `marker.list` lists it, with each output's result.
-    /// When no output renamed it, the marker keeps its name and the error names each cause.
-    pub(crate) fn renamed(&mut self, index: usize, name: String, results: Results) -> Result<Value, String> {
-        let Some(m) = index.checked_sub(1).and_then(|i| self.markers.get_mut(i)) else {
-            return Err(format!("there is no marker {index}"));
-        };
-        let done = |p: &Placed| matches!(p, Placed::Kept(_));
-        if !results.named().iter().any(|(_, p)| done(p)) {
-            return Err(not_done("the marker was not renamed", &results)
-                .unwrap_or_else(|| format!("no recording, stream copy or take of audio tracks holds marker {index}")));
-        }
-        if let Some(r) = m.in_recording.as_mut().filter(|_| done(&results.recording)) {
-            r.name.clone_from(&name);
-        }
-        if let Some(r) = m.in_copy.as_mut().filter(|_| done(&results.stream_copy)) {
-            r.name.clone_from(&name);
-        }
-        if let Some(t) = m.in_take.as_mut().filter(|_| done(&results.audio_tracks)) {
-            t.name.clone_from(&name);
-        }
-        m.name = name;
-        Ok(results.into_json(m.json()))
-    }
-
     /// The session's markers, oldest first, and whether the session runs.
     pub(crate) fn json(&self) -> Value {
         json!({"running": self.running(), "markers": self.markers.iter().map(SessionMarker::json).collect::<Vec<_>>()})
@@ -607,7 +591,7 @@ pub(crate) fn rename_in_timeline(path: &Path, ranges: &[Value], index: usize, ol
         return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    let file = std::fs::File::open(path).map_err(|e| at(&e))?;
+    let file = studiocraft_audio_tracks::replace::open(path).map_err(|e| at(&e))?;
     // The file can grow between the size check and the read; the read stops one byte past it.
     file.take(MAX_TIMELINE_BYTES.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| at(&e))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_TIMELINE_BYTES {
@@ -806,7 +790,9 @@ pub(crate) struct RecordingMarkers {
     writes: Vec<(PathBuf, JoinHandle<Result<(PathBuf, Vec<Value>), String>>)>,
     /// Each recording or copy of the session whose timeline was written, the timeline file, and
     /// the `marked_range` of each marker as it was written.
-    timelines: Vec<(PathBuf, PathBuf, Vec<Value>)>,
+    timelines: Vec<(PathBuf, PathBuf, Arc<[Value]>)>,
+    /// The renames that write files again.
+    renames: Renames,
 }
 
 impl Default for RecordingMarkers {
@@ -819,6 +805,7 @@ impl Default for RecordingMarkers {
             copies_finishing: Vec::new(),
             writes: Vec::new(),
             timelines: Vec::new(),
+            renames: Renames::default(),
         }
     }
 }
@@ -887,6 +874,7 @@ impl Studio {
         }
         self.write_finished_marker_files();
         self.report_marker_files(false);
+        self.poll_marker_renames(false);
     }
 
     /// Start writing the timelines of the recordings and copies whose files are finished.
@@ -997,60 +985,33 @@ impl Studio {
         self.recording_markers.session.push(next, now, results, (in_recording, in_copy, in_take)).map_err(StudioError::Output)
     }
 
-    /// Rename the session's marker `index` (from 1) to `name` in each output that holds it, for
-    /// `marker.rename`. An output that does not rename it is reported, and the other keeps the
-    /// new name. An output that already gives the marker that name is not written again.
-    pub(crate) fn rename_marker(&mut self, index: usize, name: String) -> Result<Value, StudioError> {
-        self.sync_recording_markers();
-        self.note_stream_copy();
-        let m = self.recording_markers.session.get(index).map_err(StudioError::Output)?.clone();
-        let mut rename_in = |held: &Option<InRecording>, kept: Option<f64>| match (held, kept) {
-            (Some(r), Some(seconds)) => match self.rename_recording_marker(r, &name) {
-                Ok(()) => Placed::Kept(seconds),
-                Err(e) => Placed::Failed(e),
-            },
-            _ => Placed::Off,
-        };
-        let recording = rename_in(&m.in_recording, m.recording);
-        let stream_copy = rename_in(&m.in_copy, m.stream_copy);
-        let audio_tracks = match (&m.in_take, m.audio_tracks) {
-            // A running take holds the name it was given; an ended take's file is checked.
-            (Some(t), Some(seconds)) if t.name == name && !t.markers.ended() => Placed::Kept(seconds),
-            (Some(t), Some(seconds)) => match t.markers.rename(t.number, &t.name, &name) {
-                Ok(()) => Placed::Kept(seconds),
-                Err(e) => Placed::Failed(e.to_string()),
-            },
-            _ => Placed::Off,
-        };
-        let results = Results { recording, stream_copy, audio_tracks };
-        self.recording_markers.session.renamed(index, name, results).map_err(StudioError::Output)
-    }
-
-    /// Rename the marker `r` of a recording or a stream's copy to `name`: in the running
-    /// recording's or copy's list or in the list of one whose file is being finished, or in its
-    /// timeline file once that is written. A written timeline file is checked even for a rename to
-    /// the name the marker has.
-    fn rename_recording_marker(&mut self, r: &InRecording, name: &str) -> Result<(), String> {
+    /// Rename the marker `r` of a recording or a stream's copy to `name` in the running
+    /// recording's or copy's list or in the list of one whose file is being finished. Once its
+    /// timeline is written, returns the rename that is left to do in that file, which checks the
+    /// file even for a rename to the name the marker has.
+    fn rename_recording_marker(&mut self, r: &InRecording, name: &str) -> Result<Option<InTimeline>, String> {
         let rm = &mut self.recording_markers;
         let (watch, finishing) = if r.copy { (&mut rm.stream, &mut rm.copies_finishing) } else { (&mut rm.watch, &mut rm.finishing) };
         if let Some(renamed) = watch.rename(&r.recording, r.index, &r.name, name) {
-            return renamed;
+            return renamed.map(|()| None);
         }
         if let Some(e) = finishing.iter_mut().find(|e| e.recording == r.recording) {
             if let Some(cause) = &e.failed {
                 // Its file will not be finished, so no timeline would carry the new name.
                 return Err(format!("{} failed: {cause}", noun(r.copy)));
             }
-            return rename_listed(&mut e.markers, r.index, &r.name, name, r.copy);
+            return rename_listed(&mut e.markers, r.index, &r.name, name, r.copy).map(|()| None);
         }
         if rm.writes.iter().any(|(recording, _)| *recording == r.recording) {
             if r.name == name {
-                return Ok(());
+                return Ok(None);
             }
             return Err("the timeline file is still being written; rename the marker once it is saved".into());
         }
         match rm.timelines.iter().find(|(recording, _, _)| *recording == r.recording) {
-            Some((_, timeline, ranges)) => rename_in_timeline(timeline, ranges, r.index, &r.name, name),
+            Some((_, timeline, ranges)) => {
+                Ok(Some(InTimeline { path: timeline.clone(), ranges: Arc::clone(ranges), index: r.index, old: r.name.clone() }))
+            }
             None => Err(format!("{} has no timeline file", noun(r.copy))),
         }
     }
@@ -1065,7 +1026,7 @@ impl Studio {
 
     /// End the markers of the running recording and the running stream's copy at `closed`, the
     /// time the app closed, write the timelines still to be written, and wait for every timeline
-    /// file. Runs after the outputs have finished their files.
+    /// file and every rename. Runs after the outputs have finished their files.
     pub(crate) fn finish_recording_markers_blocking(&mut self, closed: Tick) {
         if let Some(ended) = self.recording_markers.watch.observe(None, || None, closed) {
             self.recording_markers.finishing.push(ended);
@@ -1080,6 +1041,9 @@ impl Studio {
             self.write_marker_file(ended, true);
         }
         self.report_marker_files(true);
+        // Once the timelines are written: a rename that waits is then done in the file, and is an
+        // error when the recording was not finished and has none.
+        self.poll_marker_renames(true);
     }
 
     /// Report the timeline files that have been written: those finished, or with `wait` all of them.
@@ -1095,7 +1059,7 @@ impl Studio {
             match h.join().unwrap_or_else(|_| Err("the marker file could not be written".into())) {
                 Ok((path, ranges)) => {
                     self.notices.push(Notice::new("Markers saved to {path}", vec![("path", path.display().to_string())], false));
-                    self.recording_markers.timelines.push((recording, path, ranges));
+                    self.recording_markers.timelines.push((recording, path, ranges.into()));
                 }
                 Err(e) => self.notices.push(Notice::new("The markers could not be saved: {error}", vec![("error", e)], true)),
             }
@@ -1421,17 +1385,24 @@ mod tests {
         assert_eq!(s.get(0).err(), Some("there is no marker 0: the session holds markers 1 to 1".into()));
         assert_eq!(s.get(2).err(), Some("there is no marker 2: the session holds markers 1 to 1".into()));
         let r = |recording, audio_tracks| Results { recording, stream_copy: Placed::Off, audio_tracks };
-        let v = s.renamed(1, "Kickoff".into(), r(Placed::Kept(1.0), Placed::Failed("full".into()))).unwrap();
+        let v = s.markers[0].renamed("Kickoff".into(), r(Placed::Kept(1.0), Placed::Failed("full".into()))).unwrap();
         assert_eq!(
             (v["name"].clone(), v["recording"].clone(), v["audio_tracks"].clone()),
             (json!("Kickoff"), json!({"seconds": 1.0}), json!({"error": "full"}))
         );
-        let e = s.renamed(1, "Late".into(), r(Placed::Failed("r".into()), Placed::Failed("a".into()))).unwrap_err();
+        let e = s.markers[0].renamed("Late".into(), r(Placed::Failed("r".into()), Placed::Failed("a".into()))).unwrap_err();
         assert_eq!(e, "the marker was not renamed (the recording: r; the audio tracks: a)");
-        let e = s.renamed(1, "Late".into(), r(Placed::Off, Placed::Off)).unwrap_err();
+        let e = s.markers[0].renamed("Late".into(), r(Placed::Off, Placed::Off)).unwrap_err();
         assert_eq!(e, "no recording, stream copy or take of audio tracks holds marker 1");
         assert_eq!(names(&s), ["Kickoff"], "a rename no output made keeps the name");
-        assert_eq!(s.renamed(2, "Late".into(), r(Placed::Kept(1.0), Placed::Off)).unwrap_err(), "there is no marker 2");
+    }
+
+    /// Rename the marker `r` as `marker.rename` does, its timeline file on this thread.
+    fn rename_with_file(studio: &mut Studio, r: &InRecording, name: &str) -> Result<(), String> {
+        match studio.rename_recording_marker(r, name)? {
+            Some(t) => rename_in_timeline(&t.path, &t.ranges, t.index, &t.old, name),
+            None => Ok(()),
+        }
     }
 
     #[test]
@@ -1467,7 +1438,7 @@ mod tests {
         });
         let save = InRecording { recording: recording.clone(), index: 1, name: "Save".into(), copy: false };
         // The file is being finished: the marker is renamed in the list the timeline is made from.
-        studio.rename_recording_marker(&save, "Final save").unwrap();
+        assert_eq!(studio.rename_recording_marker(&save, "Final save"), Ok(None), "no file is left to write");
         assert_eq!(studio.recording_markers.finishing[0].markers[1].name, "Final save");
         assert!(studio.rename_recording_marker(&save, "Again").is_err(), "the recording no longer has the old name");
         let save = InRecording { name: "Final save".into(), ..save };
@@ -1482,23 +1453,23 @@ mod tests {
         };
         assert_eq!(names(), ["Goal", "Final save"]);
         // Once the timeline is written, the file is written again with the new name.
-        studio.rename_recording_marker(&save, "Last save").unwrap();
+        rename_with_file(&mut studio, &save, "Last save").unwrap();
         assert_eq!(names(), ["Goal", "Last save"]);
         let before = std::fs::read(&timeline).unwrap();
-        let e = studio.rename_recording_marker(&save, "Again").unwrap_err();
+        let e = rename_with_file(&mut studio, &save, "Again").unwrap_err();
         assert!(e.ends_with("the timeline has no marker \"Final save\" in that place"), "{e}");
         assert_eq!(std::fs::read(&timeline).unwrap(), before, "the file is left as it is");
         // The same name is checked against the file and writes nothing.
         let last = InRecording { name: "Last save".into(), ..save };
-        studio.rename_recording_marker(&last, "Last save").unwrap();
+        rename_with_file(&mut studio, &last, "Last save").unwrap();
         assert_eq!(std::fs::read(&timeline).unwrap(), before, "the file is not written again");
         let edited = String::from_utf8(before.clone()).unwrap().replace("\"Last save\"", "\"Edited\"");
         std::fs::write(&timeline, &edited).unwrap();
-        let e = studio.rename_recording_marker(&last, "Last save").unwrap_err();
+        let e = rename_with_file(&mut studio, &last, "Last save").unwrap_err();
         assert!(e.ends_with("the timeline has no marker \"Last save\" in that place"), "{e}");
         assert_eq!(std::fs::read_to_string(&timeline).unwrap(), edited, "the edited file is left as it is");
         std::fs::remove_file(&timeline).unwrap();
-        assert!(studio.rename_recording_marker(&last, "Last save").is_err(), "a timeline that is gone");
+        assert!(rename_with_file(&mut studio, &last, "Last save").is_err(), "a timeline that is gone");
         assert!(!timeline.exists());
         let other = InRecording { recording: dir.path().join("other.mkv"), index: 0, name: "Goal".into(), copy: false };
         assert_eq!(studio.rename_recording_marker(&other, "Kickoff").unwrap_err(), "the recording has no timeline file");
@@ -1517,7 +1488,7 @@ mod tests {
         let goal = InRecording { recording, index: 0, name: "Goal".into(), copy: false };
         let e = studio.rename_recording_marker(&goal, "Kickoff").unwrap_err();
         assert_eq!(e, "the timeline file is still being written; rename the marker once it is saved");
-        assert_eq!(studio.rename_recording_marker(&goal, "Goal"), Ok(()), "the timeline being written has the name");
+        assert_eq!(studio.rename_recording_marker(&goal, "Goal"), Ok(None), "the timeline being written has the name");
         go.send(()).unwrap();
         studio.report_marker_files(true);
     }
@@ -1891,9 +1862,215 @@ mod tests {
         assert!(studio.take_notices().iter().any(|n| n.text() == format!("Markers saved to {}", timeline.display())));
         // The session has ended, and its marker is renamed in the written file.
         assert_eq!(studio.marker_list()["running"], json!(false));
-        studio.rename_marker(1, "Start".into()).unwrap();
+        let v = studio.rename_marker(1, "Start".into()).unwrap();
+        assert_eq!(v, json!({"index": 1, "name": "Start", "pending": true}));
+        let result = studio.take_pending_result().unwrap();
+        let v = studio.wait_for_result(&result).unwrap();
+        assert_eq!(v["name"], json!("Start"));
+        assert!(v["stream_copy"]["seconds"].as_f64().is_some(), "{v}");
         assert_eq!(timeline_names(&timeline), ["Goal", "Marker 2", "Start"]);
         assert_eq!(studio.add_recording_marker(None).unwrap_err().to_string(), "neither a recording nor a stream's copy is running");
+    }
+
+    /// A studio after a stream whose copy has the marker "Goal", with the copy's timeline file.
+    fn after_a_stream(dir: &Path) -> (Studio, PathBuf) {
+        let mut studio = streaming_with_copy(&dir.join("Stream 2026-11-23 10-00-00.mkv"), 90, true);
+        studio.sync_recording_markers();
+        studio.add_marker(Some("Goal".into())).unwrap();
+        stop_stream(&mut studio);
+        studio.take_notices();
+        (studio, dir.join("Stream 2026-11-23 10-00-00.otio"))
+    }
+
+    /// Hold the next rename's thread back until the returned sender is dropped.
+    fn hold_the_next_rename(studio: &mut Studio) -> std::sync::mpsc::Sender<()> {
+        let (go, gate) = std::sync::mpsc::channel();
+        studio.recording_markers.renames.gate = Some(gate);
+        go
+    }
+
+    /// Receives once the next rename's thread has handed over what it did.
+    fn next_hand_over(studio: &mut Studio) -> std::sync::mpsc::Receiver<()> {
+        let (send, handed_over) = std::sync::mpsc::sync_channel(1);
+        studio.recording_markers.renames.handed_over = Some(send);
+        handed_over
+    }
+
+    fn listed_names(studio: &mut Studio) -> Vec<String> {
+        let v = studio.marker_list();
+        v["markers"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_written_timeline_is_renamed_on_a_thread_and_the_result_comes_with_a_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        let go = hold_the_next_rename(&mut studio);
+        let handed_over = next_hand_over(&mut studio);
+        // The rename's thread does not run yet, and the command and the ticks do not wait for it.
+        let (v, _) = studio.run("marker.rename", &json!({"index": 1, "name": "Kickoff"})).unwrap();
+        assert_eq!(v, json!({"index": 1, "name": "Kickoff", "pending": true}));
+        let result = studio.take_pending_result().unwrap();
+        studio.tick();
+        assert_eq!(result.try_take(), None);
+        assert_eq!((timeline_names(&timeline), listed_names(&mut studio)), (vec!["Goal".to_string()], vec!["Goal".to_string()]));
+        drop(go);
+        handed_over.recv().unwrap();
+        studio.tick();
+        let v = result.try_take().expect("the next tick delivers the result").unwrap();
+        assert_eq!((&v["index"], &v["name"]), (&json!(1), &json!("Kickoff")));
+        assert_eq!((timeline_names(&timeline), listed_names(&mut studio)), (vec!["Kickoff".to_string()], vec!["Kickoff".to_string()]));
+        // The next command has no result to come, one that is not known included.
+        for (next, known) in [("marker.list", true), ("no.such", false)] {
+            studio.rename_marker(1, "Opening".into()).unwrap();
+            assert_eq!(studio.run(next, &json!({})).is_ok(), known);
+            assert!(studio.take_pending_result().is_none(), "{next}");
+        }
+    }
+
+    #[test]
+    fn renames_of_written_files_run_one_after_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        let go = hold_the_next_rename(&mut studio);
+        let mut results = Vec::new();
+        for name in ["Kickoff", "Opening", "Start"] {
+            studio.rename_marker(1, name.into()).unwrap();
+            results.push(studio.take_pending_result().unwrap());
+        }
+        assert_eq!(studio.recording_markers.renames.waiting(), 2);
+        drop(go);
+        // Closing waits for every rename: each one finds the name the one before it wrote.
+        studio.finish_recording_markers_blocking(studio.clock.now());
+        let names: Vec<Value> = results.iter().map(|r| r.try_take().unwrap().unwrap()["name"].clone()).collect();
+        assert_eq!(names, [json!("Kickoff"), json!("Opening"), json!("Start")]);
+        assert_eq!((timeline_names(&timeline), listed_names(&mut studio)), (vec!["Start".to_string()], vec!["Start".to_string()]));
+    }
+
+    #[test]
+    fn a_rename_that_waits_goes_on_waiting_while_its_timeline_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        let go = hold_the_next_rename(&mut studio);
+        let handed_over = next_hand_over(&mut studio);
+        studio.rename_marker(1, "Kickoff".into()).unwrap();
+        let first = studio.take_pending_result().unwrap();
+        studio.rename_marker(1, "Opening".into()).unwrap();
+        let second = studio.take_pending_result().unwrap();
+        // The timeline's own writing has not ended when the second rename's turn comes.
+        let (recording, path, ranges) = studio.recording_markers.timelines.pop().unwrap();
+        let (save, saving) = std::sync::mpsc::channel::<()>();
+        let write = std::thread::spawn(move || {
+            let _ = saving.recv();
+            Ok((path, ranges.to_vec()))
+        });
+        studio.recording_markers.writes.push((recording, write));
+        drop(go);
+        handed_over.recv().unwrap();
+        studio.tick();
+        assert_eq!(first.try_take().unwrap().unwrap()["name"], json!("Kickoff"));
+        assert_eq!((second.try_take(), studio.recording_markers.renames.waiting()), (None, 1), "it waits for the file");
+        // One asked for now has its turn after it.
+        studio.rename_marker(1, "Start".into()).unwrap();
+        let third = studio.take_pending_result().unwrap();
+        drop(save);
+        assert_eq!(studio.wait_for_result(&second).unwrap()["name"], json!("Opening"));
+        assert_eq!(third.try_take(), None, "a wait ends with its own result");
+        assert_eq!(studio.wait_for_result(&third).unwrap()["name"], json!("Start"));
+        assert_eq!((timeline_names(&timeline), listed_names(&mut studio)), (vec!["Start".to_string()], vec!["Start".to_string()]));
+    }
+
+    #[test]
+    fn a_rename_that_waits_past_the_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, _) = after_a_stream(dir.path());
+        let go = hold_the_next_rename(&mut studio);
+        for n in 0..=renames::MAX_WAITING {
+            studio.rename_marker(1, format!("Name {n}")).unwrap();
+        }
+        assert_eq!(studio.rename_marker(1, "Late".into()).unwrap_err().to_string(), "64 renames are waiting to be written");
+        assert!(studio.rename_marker(2, "Late".into()).unwrap_err().to_string().starts_with("there is no marker 2"));
+        drop(go);
+    }
+
+    #[test]
+    fn a_rename_that_fails_on_its_thread_is_reported_and_keeps_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        std::fs::remove_file(&timeline).unwrap();
+        studio.rename_marker(1, "Kickoff".into()).unwrap();
+        let result = studio.take_pending_result().unwrap();
+        let e = studio.wait_for_result(&result).unwrap_err().to_string();
+        let causes = e.strip_prefix("the marker was not renamed (").and_then(|e| e.strip_suffix(')')).unwrap();
+        assert!(causes.starts_with("the stream's copy: "), "{e}");
+        let shown: Vec<String> = studio.take_notices().iter().filter(|n| n.error).map(|n| n.text()).collect();
+        assert_eq!(shown, [format!("The marker was not renamed: {causes}")], "the status bar shows the error once it is known");
+        assert_eq!(listed_names(&mut studio), ["Goal"]);
+    }
+
+    #[test]
+    fn a_rename_that_waits_when_the_app_closes_is_not_done_in_a_file_that_was_not_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut studio = streaming_with_copy(&dir.path().join("Stream 2026-11-23 10-00-00.mkv"), 90, false);
+        studio.sync_recording_markers();
+        studio.add_marker(Some("Goal".into())).unwrap();
+        // The marker is also in a recording whose timeline is written, so a rename takes a thread.
+        let gone = PathBuf::from("Gone.mkv");
+        studio.recording_markers.timelines.push((gone.clone(), dir.path().join("Gone.otio"), Vec::new().into()));
+        let marker = &mut studio.recording_markers.session.markers[0];
+        marker.recording = Some(1.0);
+        marker.in_recording = Some(InRecording { recording: gone, index: 0, name: "Goal".into(), copy: false });
+        let go = hold_the_next_rename(&mut studio);
+        studio.rename_marker(1, "Kickoff".into()).unwrap();
+        studio.rename_marker(1, "Opening".into()).unwrap();
+        let waiting = studio.take_pending_result().unwrap();
+        drop(go);
+        // As the app closes: the copy could not write its last packets.
+        studio.outputs.stop_all_blocking();
+        studio.finish_recording_markers_blocking(studio.clock.now());
+        let e = waiting.try_take().unwrap().unwrap_err();
+        assert!(e.ends_with("; the stream's copy: the stream's copy has no timeline file)"), "{e}");
+    }
+
+    #[test]
+    fn a_late_rename_that_one_output_does_not_make_is_shown_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        // The marker is also in a recording that has no timeline file.
+        let marker = &mut studio.recording_markers.session.markers[0];
+        marker.recording = Some(1.0);
+        marker.in_recording = Some(InRecording { recording: "Gone.mkv".into(), index: 0, name: "Goal".into(), copy: false });
+        studio.rename_marker(1, "Kickoff".into()).unwrap();
+        let result = studio.take_pending_result().unwrap();
+        let v = studio.wait_for_result(&result).unwrap();
+        assert_eq!(v["recording"], json!({"error": "the recording has no timeline file"}));
+        assert_eq!(timeline_names(&timeline), ["Kickoff"]);
+        let shown: Vec<String> = studio.take_notices().iter().filter(|n| n.error).map(|n| n.text()).collect();
+        assert_eq!(shown, ["The marker was not renamed in every file: the recording: the recording has no timeline file"]);
+    }
+
+    #[test]
+    fn a_rename_that_ends_in_the_next_session_does_not_touch_its_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut studio, timeline) = after_a_stream(dir.path());
+        let go = hold_the_next_rename(&mut studio);
+        studio.rename_marker(1, "Kickoff".into()).unwrap();
+        let running = studio.take_pending_result().unwrap();
+        studio.rename_marker(1, "Opening".into()).unwrap();
+        let waiting = studio.take_pending_result().unwrap();
+        // The next stream starts while the file is still being written, with a marker of its own.
+        let next = studiocraft_plugin::StreamCopyState { path: dir.path().join("Stream 2.mkv"), finished: true, ..Default::default() };
+        let now = studio.clock.now();
+        let _ = crate::outputs::tests::stream_with_copy(&mut studio.outputs, now, Arc::new(EncoderStats::default()), next);
+        studio.add_marker(Some("Next".into())).unwrap();
+        drop(go);
+        assert_eq!(studio.wait_for_result(&running).unwrap()["name"], json!("Kickoff"));
+        assert_eq!(timeline_names(&timeline), ["Kickoff"]);
+        assert_eq!(waiting.try_take(), Some(Err("the marker was not renamed (a new session has started)".into())));
+        let shown: Vec<String> = studio.take_notices().iter().filter(|n| n.error).map(|n| n.text()).collect();
+        assert_eq!(shown, ["The marker was not renamed: a new session has started"]);
+        assert_eq!(listed_names(&mut studio), ["Next"]);
+        stop_stream(&mut studio);
     }
 
     #[test]
@@ -2086,7 +2263,7 @@ mod tests {
         let e = s.push(s.next(None).unwrap(), t(6000), results, (None, None, None)).unwrap_err();
         assert_eq!(e, "the marker was not kept (the recording: r; the stream's copy: c)");
         let results = Results { recording: Placed::Off, stream_copy: Placed::Kept(5.0), audio_tracks: Placed::Off };
-        let v = s.renamed(1, "Goal".into(), results).unwrap();
+        let v = s.markers[0].renamed("Goal".into(), results).unwrap();
         assert_eq!((v["name"].clone(), v["recording"].clone(), v["stream_copy"].clone()), (json!("Goal"), Value::Null, json!({"seconds": 5.0})));
         assert_eq!(s.json()["markers"][0]["stream_copy"], Value::Null, "the copy did not keep the marker when it was set");
     }
