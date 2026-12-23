@@ -626,13 +626,14 @@ connection to {name}; reconnecting" when a destination that is still trying lose
 and "Reconnected to {name}" when it is live again. Each destination gets at most one loss notice a
 minute (StudioCraft's own value), and a reconnect notice only after a loss notice; `session.events`
 keeps every lost connection.
-Each try looks the server's name up again, so a changed DNS record is used on the next try. A try
-waits at most 10 s for the lookup and then counts as a failed try, and stopping a destination or
-the stream does not wait for a lookup. The system may keep working on a lookup it never answers;
-each destination has at most two lookups outstanding and StudioCraft at most 32, and a try that
-finds either limit reached starts no lookup and counts as failed. An answer that arrives after its
-try gave up is not used. A server given as an IP address is not looked up, so these limits do not
-apply to it.
+Each try asks the system to look the server's name up again. The system and the DNS server can
+answer from a cache, so a changed DNS record is used on the first try after the cached answer
+expires. A try waits at most 10 s for the lookup and then counts as a failed try, and stopping a
+destination or the stream does not wait for a lookup. The system may keep working on a lookup it
+never answers; each destination has at most two lookups outstanding and StudioCraft at most 32, and
+a try that finds either limit reached starts no lookup and counts as failed. An answer that arrives
+after its try gave up is not used. A server given as an IP address is not looked up, so these limits
+do not apply to it.
 Before trying again, a destination asks the system whether it has a network route to the server.
 The check sends nothing. For a server given as an IP address with no route, the destination shows
 "Waiting for the network" and does not try; each longest wait spent without a route counts as a
@@ -882,7 +883,10 @@ MOV or Lossless recording cannot use it. Software only uses
 x264 without testing the hardware encoders. Automatic tests each candidate with a one-frame
 encode, in an order set by the graphics adapter's vendor, and uses x264 when none works, or
 H.264 (built in) for a stream. One test stops after 5 s, and the tests of one start stop after
-10 s together; a candidate left untested is tested at the next start. The results are kept in
+10 s together; a candidate left untested is tested at the next start. A stream that waits for its
+tests is not started when the destinations it was started for change, and a message asks to start
+it again. Turning a destination on or off changes them, and so does changing the server or key of
+one that is on. The results are kept in
 `hardware-encoder-tests.txt` in the settings folder, for the `ffmpeg` program, its version, the
 graphics driver and the StudioCraft version they were found with. A change to any of them, or a
 new graphics device after a device loss, tests the encoders again. Tools › Test Hardware Encoders
@@ -965,8 +969,10 @@ frame.
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
 content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
-key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
-and the focus ring have at least 3:1.
+key or F6. When Tab or an arrow key moves the focus to a widget that is scrolled out of view in a
+dock, in Settings, in a source's properties or in the Streaming window, the list scrolls to show
+it. A text field taller than the list shows its start. Every text pair in both palettes has a
+contrast of at least 4.5:1, and every state mark and the focus ring have at least 3:1.
 
 ### Menu row and output controls
 

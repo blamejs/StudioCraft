@@ -9,6 +9,8 @@ use studiocraft_platform::PlatformError;
 use studiocraft_platform::camera::{self, CameraCapture, CameraFormat, CameraInfo, Watch, best_match};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
+use crate::{stopped, unavailable};
+
 /// How long a camera that failed waits before it is opened again.
 const REOPEN: Duration = Duration::from_secs(2);
 
@@ -173,7 +175,7 @@ impl<C: Camera> Instance<C> {
             Ok(c) => self.opened(c),
             Err(e) => {
                 self.cap = None;
-                self.error = Some(PluginError::Unavailable(e.to_string()));
+                self.error = Some(unavailable(e));
             }
         }
     }
@@ -218,7 +220,7 @@ impl<C: Camera> Instance<C> {
                     self.opened(c);
                     self.last_frame = now;
                 }
-                Err(e) => return self.lost(io, now, PluginError::Unavailable(e.to_string())),
+                Err(e) => return self.lost(io, now, unavailable(e)),
             }
         }
         let Some(cap) = self.cap.as_mut() else { return Ok(()) };
@@ -237,7 +239,7 @@ impl<C: Camera> Instance<C> {
             Err(PlatformError::Waiting) => self.lost(io, now, PluginError::Failed("the camera sent no picture".into())),
             Err(PlatformError::Unchanged) if now.saturating_duration_since(self.last_frame) < STALL => Ok(()),
             Err(PlatformError::Unchanged) => self.lost(io, now, PluginError::Failed("the camera stopped sending pictures".into())),
-            Err(e) => self.lost(io, now, PluginError::Failed(e.to_string())),
+            Err(e) => self.lost(io, now, stopped(e)),
         }
     }
 }

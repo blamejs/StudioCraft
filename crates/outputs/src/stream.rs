@@ -107,11 +107,13 @@ use crate::native::{
 use crate::writer::FINISH_TIMEOUT;
 use copy::StreamCopy;
 use split::{Input, Split};
+use timed::Polled;
 
 pub mod copy;
 pub mod diagnose;
 pub mod ingests;
 mod split;
+mod timed;
 
 /// Seconds of the stream each destination's ring holds.
 pub const RING_SECONDS: u32 = 4;
@@ -1575,7 +1577,6 @@ fn ip_literal(host: &str, port: u16) -> Option<std::net::SocketAddr> {
 /// dropped. An IP address is used as it is, with no lookup, so the lookup limits do not apply to
 /// it.
 fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Missed> {
-    use std::sync::mpsc::{TryRecvError, sync_channel};
     if let Some(addr) = ip_literal(host, port) {
         return Ok(vec![addr]);
     }
@@ -1591,10 +1592,9 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
         return Err(Missed::Lookup(Failure::new(Cause::LookupsPending, "too many lookups of server names have not finished")));
     }
     let (wait, start) = (hub.timing.lookup, hub.seams.clock.now());
-    let (tx, rx) = sync_channel(1);
+    let (tx, rx) = timed::channel(&hub.seams.clock, 1);
     let waiter = std::thread::current();
     let (resolve, owner, name) = (Arc::clone(&hub.seams.resolve), Arc::clone(d), host.to_string());
-    let clock = Arc::clone(&hub.seams.clock);
     // The process's limit was reserved above, so this destination has a free slot.
     let Some(slot) = d.looking_up.iter().position(|s| s.compare_exchange(0, tag, Ordering::SeqCst, Ordering::SeqCst).is_ok()) else {
         ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
@@ -1604,8 +1604,7 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
     let spawned = std::thread::Builder::new().name("stream lookup".into()).spawn(move || {
         let answer = resolve(&name, port);
         // The answer carries when it came, so a try that wakes late still uses an answer in time.
-        // Fails when the try stopped waiting, which drops the answer.
-        let _ = tx.send((answer, clock.now()));
+        tx.send(answer);
         // The slot is free before the process's count drops, so a lookup the count lets in finds one.
         owner.looking_up[slot].store(0, Ordering::SeqCst);
         ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
@@ -1621,31 +1620,33 @@ fn lookup(hub: &Hub, d: &Arc<Dest>, host: &str, port: u16) -> Result<Vec<std::ne
     }
     let late = || Missed::Lookup(Failure::new(Cause::LookupNoAnswer, format!("the server's name was not looked up within {} s", wait.as_secs())));
     // An answer counts when it came before the deadline, however late the try wakes to take it.
-    let take = |(answer, at): (std::io::Result<Vec<std::net::SocketAddr>>, Instant)| {
+    let take = |answer: std::io::Result<Vec<std::net::SocketAddr>>, at: Instant| {
         if at.saturating_duration_since(start) >= wait {
             return Err(late());
         }
         answer.map_err(|e| Missed::Rtmp(craft_rtmp::Error::Resolve(e)))
     };
     loop {
-        let received = rx.try_recv();
+        let polled = rx.poll();
         // `spawn` wakes the thread after it gives a new setup, so the try ends at once.
         if d.stopping() || hub.control.is_ended() || d.renew.load(Ordering::SeqCst) {
             return Err(Missed::Stopped);
         }
-        match received {
-            Ok(answer) => return take(answer),
-            Err(TryRecvError::Disconnected) => {
+        let (now, sending) = match polled {
+            Polled::Message(answer, at) => return take(answer, at),
+            Polled::Ended => {
                 return Err(Missed::Lookup(Failure::new(Cause::LookupFailed, "the lookup of the server's name ended without an answer")));
             }
-            Err(TryRecvError::Empty) => {}
-        }
-        let waited = hub.seams.clock.now().saturating_duration_since(start);
-        if waited >= wait {
-            // An answer that came while the clock was read may still be in time.
-            return rx.try_recv().map_or_else(|_| Err(late()), take);
-        }
-        std::thread::park_timeout((wait - waited).min(LOOKUP_POLL));
+            Polled::Nothing { now, sending } => (now, sending),
+        };
+        let left = wait.saturating_sub(now.saturating_duration_since(start));
+        // An answer being sent may be in time. Its thread wakes this one once it is sent.
+        let pause = match (left.is_zero(), sending) {
+            (true, false) => return Err(late()),
+            (true, true) => LOOKUP_POLL,
+            (false, _) => left.min(LOOKUP_POLL),
+        };
+        std::thread::park_timeout(pause);
     }
 }
 

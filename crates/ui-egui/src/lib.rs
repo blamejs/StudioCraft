@@ -43,6 +43,8 @@ use craft_menu::Gate;
 use craft_ui::layout::{ResizeHandle, ResizeHandleStyle, SplitAxis};
 use egui::{Color32, RichText, Ui};
 use serde_json::{Value, json};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_media::mix::MeterBallistics;
 use studiocraft_model::{FitMode, ItemId, Profile, SceneCollection, SceneId, SettingsSchema, SourceId, Transform, Vec2};
 use studiocraft_platform::display::DisplayInfo;
@@ -303,7 +305,7 @@ impl StudioApp {
         let registry = match builtin_registry(&ffmpeg, &captions) {
             Ok(r) => r,
             Err(e) => {
-                notices.push(tmsg!("A plug-in could not be loaded: {error}", error = e));
+                notices.push(message!("A plug-in could not be loaded: {error}").with("error", Message::from(e)).into());
                 studiocraft_plugin::Registry::new()
             }
         };
@@ -590,7 +592,7 @@ impl StudioApp {
         if changed {
             (p.video.base_width, p.video.base_height) = (width, height);
             (p.video.output_width, p.video.output_height) = (v.output_width, v.output_height);
-            self.studio.set_profile(p).map_err(|e| e.to_string())?;
+            self.studio.set_profile(p)?;
         }
         // Saved even when the size was already in use, so a save that failed before is retried.
         if let Err(e) = self.store.save_profile(self.studio.profile()) {
@@ -771,7 +773,7 @@ impl StudioApp {
     }
 
     fn engine_command(&mut self, ctx: &egui::Context, cmd: &CommandRef) -> Result<Value, Msg> {
-        let (result, ui) = self.studio.run(&cmd.id, &cmd.params).map_err(|e| e.to_string())?;
+        let (result, ui) = self.studio.run(&cmd.id, &cmd.params)?;
         match ui {
             Some(UiAction::OpenSettings) => self.open_settings(Tab::Stream),
             Some(UiAction::Exit) => self.request_exit(ctx),
@@ -837,7 +839,7 @@ impl StudioApp {
                 true
             }
             Err(e) => {
-                self.notify(e.to_string(), true);
+                self.notify(e, true);
                 false
             }
         }
@@ -1042,7 +1044,7 @@ impl StudioApp {
         // The command refuses values out of range; a fit or a nudge stops at the limits instead.
         let t = f(t, native, canvas).sanitized();
         self.studio.seal_history();
-        let r = self.studio.run("item.transform", &json!({"item": item, "transform": t, "fit": fit})).map_err(|e| e.to_string())?;
+        let r = self.studio.run("item.transform", &json!({"item": item, "transform": t, "fit": fit}))?;
         self.studio.seal_history();
         Ok(r.0)
     }
@@ -1053,7 +1055,7 @@ impl StudioApp {
         let (item, _, t) = self.selection().ok_or_else(|| tmsg!("select a source first"))?;
         let fit = self.studio.collection().scene(self.studio.engine().edit_scene()).and_then(|s| s.item(item)).and_then(|it| it.fit);
         self.studio.seal_history();
-        let r = self.studio.run("item.transform", &json!({"item": item, "transform": f(t), "fit": fit})).map_err(|e| e.to_string())?;
+        let r = self.studio.run("item.transform", &json!({"item": item, "transform": f(t), "fit": fit}))?;
         self.studio.seal_history();
         Ok(r.0)
     }
@@ -1062,11 +1064,11 @@ impl StudioApp {
         match cmd.id.as_str() {
             "file.show_recordings" => {
                 let folder = studiocraft_studio::recording_folder(&self.studio.profile().output.folder);
-                studiocraft_platform::shell::open_folder(&folder).map_err(|e| e.to_string())?;
+                studiocraft_platform::shell::open_folder(&folder)?;
             }
             "file.show_settings_folder" => {
                 let dir = self.store.dir().ok_or_else(|| tmsg!("settings are kept in memory only (--no-prefs)"))?.to_path_buf();
-                studiocraft_platform::shell::open_folder(&dir).map_err(|e| e.to_string())?;
+                studiocraft_platform::shell::open_folder(&dir)?;
             }
             "view.stats" => return Ok(self.toggle_pref(|p| &mut p.stats)),
             "view.scopes" => {
@@ -1249,7 +1251,7 @@ impl StudioApp {
                 let (offered, missing) = match studiocraft_platform::ffmpeg::locate(&configured) {
                     Ok(found) => (studiocraft_platform::ffmpeg::encoders(&found), None),
                     Err(_) if !configured.is_empty() => (Vec::new(), Some(tmsg!("ffmpeg at {path} was not found", path = configured))),
-                    Err(e) => (Vec::new(), Some(Msg::plain(e.to_string()))),
+                    Err(e) => (Vec::new(), Some(e.into())),
                 };
                 self.encoders_ffmpeg = missing;
                 // Recordings run the built-in encoders.
@@ -1279,7 +1281,7 @@ impl StudioApp {
             }
             "selection.remove" => {
                 let (item, _, _) = self.selection().ok_or_else(|| tmsg!("select a source first"))?;
-                self.studio.run("item.remove", &json!({"item": item})).map_err(|e| e.to_string())?;
+                self.studio.run("item.remove", &json!({"item": item}))?;
                 self.selected = None;
             }
             "selection.fit" => return self.selection_fit(FitMode::Fit),
@@ -1311,7 +1313,7 @@ impl StudioApp {
             }
             id @ ("help.discord" | "help.website" | "help.github" | "help.issues") => {
                 let url = commands::community_link(id).ok_or_else(|| tmsg!("there is no link for `{command}`", command = id))?;
-                studiocraft_platform::shell::open_url(url).map_err(|e| e.to_string())?;
+                studiocraft_platform::shell::open_url(url)?;
                 return Ok(json!({"url": url}));
             }
             other => return Err(tmsg!("unknown command `{command}`", command = other)),
@@ -1358,7 +1360,7 @@ impl StudioApp {
                 let previous = self.studio.profile().clone();
                 self.store.save_profile(&previous).map_err(|e| tmsg!("The profile could not be saved: {error}", error = e))?;
                 // The new profile is applied first, so no file is written for one that cannot be.
-                self.studio.set_profile(p.clone()).map_err(|e| e.to_string())?;
+                self.studio.set_profile(p.clone())?;
                 // On a disk that ignores case, `Show` and `show` are one file: a rename that
                 // changes only the case renames that file, and the save then writes over it.
                 let case_only = what == Named::RenameProfile && old != name && old.eq_ignore_ascii_case(name);
@@ -1464,7 +1466,7 @@ impl StudioApp {
         let p = self.store.load_profile(name)?;
         // A profile whose settings cannot be saved stays open, so they are not lost.
         self.store.save_profile(self.studio.profile()).map_err(|e| tmsg!("The profile could not be saved: {error}", error = e))?;
-        self.studio.set_profile(p).map_err(|e| e.to_string())?;
+        self.studio.set_profile(p)?;
         self.store.update(|pr| pr.profile = name.to_string());
         self.settings = None;
         Ok(())
@@ -1537,7 +1539,7 @@ impl StudioApp {
             Act::HoldStreamKey { name, key } => self.studio.hold_stream_key(&name, &key),
             Act::OpenUrl(url) => {
                 if let Err(e) = studiocraft_platform::shell::open_url(&url) {
-                    self.notify(e.to_string(), true);
+                    self.notify(e, true);
                 }
             }
         }
@@ -2331,7 +2333,7 @@ impl StudioApp {
             updates_ui::Asked::Nothing => {}
             updates_ui::Asked::OpenUrl(url) => {
                 if let Err(e) = studiocraft_platform::shell::open_url(&url) {
-                    self.notify(e.to_string(), true);
+                    self.notify(e, true);
                 }
             }
             updates_ui::Asked::Close => self.request_exit(ctx),
@@ -2491,7 +2493,8 @@ impl StudioApp {
     fn tick_studio(&mut self, ctx: &egui::Context) {
         self.studio.tick();
         for n in self.studio.take_notices() {
-            self.notify(Msg::new(n.template, n.args), n.error);
+            let error = n.error;
+            self.notify(n, error);
         }
         self.watch_window_gpu(ctx);
         self.camera_mic_found(ctx);
