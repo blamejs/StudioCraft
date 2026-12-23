@@ -384,7 +384,7 @@ fn a_refused_destination_does_not_stop_the_other() {
     assert_eq!(next(&seen_b), Seen::Publish("key-b".into()));
     let b = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_)));
     assert!(
-        matches!(&b.status, DestinationStatus::Failed(f) if f.cause == Cause::RejectedPublish && f.detail.contains("NetStream.Publish.BadName")),
+        matches!(&b.status, DestinationStatus::Failed(f) if f.cause == Cause::RejectedPublish && f.detail.to_string().contains("NetStream.Publish.BadName")),
         "{b:?}"
     );
     until_closed(&seen_b);
@@ -617,7 +617,7 @@ fn reconnect_off_fails_on_the_first_loss() {
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
     assert_eq!(f.cause, Cause::Lost, "{f:?}");
-    assert!(f.detail.contains("automatic reconnect is off") && !f.detail.contains("gave up"), "{f:?}");
+    assert!(f.detail.to_string().contains("automatic reconnect is off") && !f.detail.to_string().contains("gave up"), "{f:?}");
     drop(feed);
     assert!(out.stop().is_err());
     assert_eq!(next(&seen), Seen::Publish("k".into()));
@@ -626,7 +626,7 @@ fn reconnect_off_fails_on_the_first_loss() {
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
     assert_eq!(f.cause, Cause::Refused, "{f:?}");
-    assert!(f.detail.contains("automatic reconnect is off"), "{f:?}");
+    assert!(f.detail.to_string().contains("automatic reconnect is off"), "{f:?}");
     assert!(out.stop().is_err());
 }
 
@@ -638,7 +638,7 @@ fn max_tries_gives_up_at_the_count() {
         let mut out = Streaming::start_timed(&job, vec![target("a", &closed_url(), "k")], timing).unwrap();
         let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
         let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
-        assert!(f.detail.ends_with(&format!("gave up after {tries} tries")), "{tries}: {f:?}");
+        assert!(f.detail.to_string().ends_with(&format!("gave up after {tries} tries")), "{tries}: {f:?}");
         assert!(out.stop().is_err());
     }
 }
@@ -692,7 +692,7 @@ fn connections_lost_soon_after_they_are_made_count_as_failed_tries() {
     let feed = Feed::new(&out);
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
-    assert!(f.detail.contains("gave up after 3 tries") && !f.detail.contains("could not connect"), "{f:?}");
+    assert!(f.detail.to_string().contains("gave up after 3 tries") && !f.detail.to_string().contains("could not connect"), "{f:?}");
     assert_eq!(f.cause, Cause::Lost, "{f:?}");
     assert_eq!(d.reconnects, 3);
     drop(feed);
@@ -1217,7 +1217,7 @@ fn a_refused_destination_reports_refused() {
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
     assert_eq!(f.cause, Cause::Refused, "{f:?}");
-    assert!(f.detail.contains("gave up after 3 tries"), "{f:?}");
+    assert!(f.detail.to_string().contains("gave up after 3 tries"), "{f:?}");
     assert!(out.stop().is_err());
 }
 
@@ -1261,7 +1261,7 @@ fn causes_follow_the_error_kinds() {
     for (e, live, want) in cases {
         let f = failure(&e, live);
         assert_eq!(f.cause, want, "{e:?} (live {live})");
-        assert_eq!(f.detail, e.to_string());
+        assert_eq!(f.detail.to_string(), e.to_string());
     }
     // Every address tried keeps its own outcome, in order.
     let f = failure(&connect(&[K::NetworkUnreachable, K::ConnectionRefused]), false);
@@ -1286,7 +1286,7 @@ fn the_stream_fails_when_every_destination_fails() {
     let mut one = Streaming::start_timed(&job, vec![target("a", &closed_url(), "k")], quick()).unwrap();
     until(&one, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let OutputStatus::Failed(e) = one.status() else { panic!("{:?}", one.status()) };
-    assert!(e.contains("gave up after 3 tries"), "{e}");
+    assert!(e.to_string().contains("gave up after 3 tries"), "{e}");
     // The stop reports the failure, so it is not shown as a stream that ended well.
     let Err(stopped) = one.stop() else { panic!("a failed stream stopped without its failure") };
     assert!(stopped.to_string().contains("gave up after 3 tries"), "{stopped}");
@@ -1309,6 +1309,13 @@ fn the_stream_fails_when_every_destination_fails() {
     until(&both, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     until(&both, "b", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let OutputStatus::Failed(e) = both.status() else { panic!("{:?}", both.status()) };
+    // Each destination's own message is kept apart, so the interface translates it.
+    let Some((_, message::Value::Message(each))) = e.args().first() else { panic!("{e:?}") };
+    assert_eq!((e.template(), each.template()), ("every destination failed ({errors})", "{errors}; {error}"));
+    let Some((_, message::Value::Message(last))) = each.args().last() else { panic!("{each:?}") };
+    let Some((_, message::Value::Message(why))) = last.args().last() else { panic!("{last:?}") };
+    assert_eq!((last.template(), why.template()), ("{id}: {error}", "{error}; gave up after {tries} tries"));
+    let e = e.to_string();
     assert!(e.starts_with("every destination failed") && e.contains("a: ") && e.contains("b: "), "{e}");
     assert!(both.stop().is_err());
 }
@@ -1739,7 +1746,7 @@ fn a_lookup_past_its_deadline_is_a_failed_try() {
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Retrying { .. }));
     let DestinationStatus::Retrying { attempt: 2, failure } = &d.status else { panic!("{d:?}") };
     assert_eq!(failure.cause, Cause::LookupNoAnswer, "{failure:?}");
-    assert!(failure.detail.contains("not looked up within 10 s"), "{failure:?}");
+    assert!(failure.detail.to_string().contains("not looked up within 10 s"), "{failure:?}");
     out.stop().unwrap();
     drop(release);
 }
@@ -1762,7 +1769,7 @@ fn no_more_than_two_lookups_are_outstanding() {
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
     assert_eq!(f.cause, Cause::LookupsPending, "{f:?}");
-    assert!(f.detail.contains("an earlier lookup") && f.detail.contains("gave up after 3 tries"), "{f:?}");
+    assert!(f.detail.to_string().contains("an earlier lookup") && f.detail.to_string().contains("gave up after 3 tries"), "{f:?}");
     assert_eq!(out.hub.find("a").unwrap().lookups.load(Ordering::SeqCst), 2);
     assert!(asked.try_recv().is_err(), "the resolver was asked twice");
     drop((release_one, release_two));
@@ -1946,7 +1953,7 @@ fn offline_time_counts_against_the_tries() {
     clock.advance(Duration::from_secs(10));
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
-    assert!(f.detail.contains("gave up after 3 tries"), "{f:?}");
+    assert!(f.detail.to_string().contains("gave up after 3 tries"), "{f:?}");
     assert!(out.stop().is_err());
 }
 
@@ -2119,7 +2126,7 @@ fn an_encoder_end_after_a_stop_shows_the_destination_stopped() {
     // Neither stopped nor started again: the encoder's end is its failure.
     d.stop.store(false, Ordering::SeqCst);
     assert!(d.fail_ended(&out.hub, ended()));
-    assert!(matches!(d.status(), DestinationStatus::Failed(f) if f.detail.contains("video encoder")), "{:?}", d.status());
+    assert!(matches!(d.status(), DestinationStatus::Failed(f) if f.detail.to_string().contains("video encoder")), "{:?}", d.status());
     let _ = out.stop();
 }
 
@@ -2171,7 +2178,7 @@ fn a_try_started_by_try_now_counts_toward_the_tries() {
     assert!(out.retry_destination("a").unwrap());
     let d = until(&out, "a", |d| matches!(d.status, DestinationStatus::Failed(_)));
     let DestinationStatus::Failed(f) = &d.status else { panic!("{d:?}") };
-    assert!(f.cause == Cause::Refused && f.detail.contains("gave up after 2 tries"), "{f:?}");
+    assert!(f.cause == Cause::Refused && f.detail.to_string().contains("gave up after 2 tries"), "{f:?}");
     assert_eq!(d.next_try, None);
     assert!(!out.retry_destination("a").unwrap(), "a destination that gave up does not wait");
     assert!(out.stop().is_err());
@@ -2743,7 +2750,7 @@ fn a_copy_whose_disk_stalls_holds_back_neither_the_stream_nor_the_destination() 
     // The copy's first write waits the whole time the destination gets these.
     starts_with_headers_and_a_keyframe(&media(&seen, 60));
     let stalled = out.stream_copy().unwrap();
-    assert_eq!((stalled.bytes, stalled.finished, stalled.failure.as_deref()), (0, false, None), "{stalled:?}");
+    assert_eq!((stalled.bytes, stalled.finished, stalled.failure.as_ref()), (0, false, None), "{stalled:?}");
     assert!(matches!(out.status(), OutputStatus::Running), "{:?}", out.status());
     // The packets the copy loses while its first write waits are counted before that write
     // returns.
@@ -2815,7 +2822,7 @@ fn a_copy_that_cannot_be_written_stops_alone() {
     // The copy fails on its own thread, which records why and then ends.
     until_the_copy_ended(out.copy.as_ref().unwrap());
     let state = out.stream_copy().unwrap();
-    let failure = state.failure.unwrap_or_default();
+    let failure = state.failure.map(|f| f.to_string()).unwrap_or_default();
     assert!(failure.contains("could not be written") && failure.contains("read-only"), "{failure}");
     assert!(!state.finished);
     assert_eq!(until(&out, "a", |_| true).status, DestinationStatus::Live);
@@ -2948,7 +2955,7 @@ fn a_copy_that_a_stop_left_unfinished_stays_unfinished() {
     assert_eq!(dropped.recv(), Err(mpsc::RecvError));
     let state = c.state();
     assert!(!state.finished, "{state:?}");
-    assert!(state.failure.as_deref().is_some_and(|f| f.contains("was not finished")), "{state:?}");
+    assert!(state.failure.as_ref().is_some_and(|f| f.to_string().contains("was not finished")), "{state:?}");
 }
 
 #[test]
@@ -2964,7 +2971,7 @@ fn a_copy_that_wrote_no_video_frame_is_not_finished() {
     c.finish(Duration::from_secs(60));
     let state = c.state();
     assert!(!state.finished, "{state:?}");
-    assert!(state.failure.as_deref().is_some_and(|f| f.contains("holds no video frame")), "{state:?}");
+    assert!(state.failure.as_ref().is_some_and(|f| f.to_string().contains("holds no video frame")), "{state:?}");
 }
 
 #[test]
@@ -2978,7 +2985,7 @@ fn a_copy_whose_thread_panicked_is_a_failure() {
     c.finish(Duration::from_secs(60));
     let state = c.state();
     assert!(!state.finished, "{state:?}");
-    assert!(state.failure.as_deref().is_some_and(|f| f.contains("stopped unexpectedly")), "{state:?}");
+    assert!(state.failure.as_ref().is_some_and(|f| f.to_string().contains("stopped unexpectedly")), "{state:?}");
 }
 
 #[test]
@@ -2996,7 +3003,7 @@ fn a_copy_needs_the_keyframe_interval_of_a_recording() {
     let feed = Feed::new(&out);
     // The copy is refused before it starts, so its state says so at once.
     let state = out.stream_copy().unwrap();
-    let failure = state.failure.unwrap_or_default();
+    let failure = state.failure.map(|f| f.to_string()).unwrap_or_default();
     assert!(failure.contains("keyframe") && failure.contains(&format!("every {keyframe_s}")), "{failure}");
     assert!(!state.finished);
     assert_eq!(next(&seen), Seen::Publish("k".into()));
@@ -3095,13 +3102,13 @@ fn a_stream_with_a_copy_leaves_a_subscription_for_it() {
     assert!(e.to_string().contains(&format!("at most {} destinations", MAX_SUBSCRIBERS - 1)), "{e}");
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&job, targets[1..].to_vec(), quick(), "/videos/Stream.mkv".into(), open).unwrap();
-    assert!(out.stream_copy().is_some_and(|c| c.failure.is_none_or(|f| f.contains("not opened"))));
+    assert!(out.stream_copy().is_some_and(|c| c.failure.is_none_or(|f| f.to_string().contains("not opened"))));
     let _ = out.stop();
     // A copy refused for its keyframe interval takes no subscription, so all the destinations start.
     let long = crate::native::tests::job(RateControl::Bitrate { kbps: 400, keyframe_s: studiocraft_encode::h264::RECORDING_KEYFRAME_S + 1 });
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&long, targets, quick(), "/videos/Stream.mkv".into(), open).unwrap();
-    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.contains("keyframe")));
+    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.to_string().contains("keyframe")));
     let _ = out.stop();
 }
 
@@ -3113,7 +3120,7 @@ fn a_copy_that_took_no_subscription_leaves_its_place_to_a_destination() {
     let targets: Vec<Target> = (1..MAX_SUBSCRIBERS).map(|i| target(&format!("d{i}"), "rtmp://127.0.0.1:1/live", "k")).collect();
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&long, targets, slow, "/videos/Stream.mkv".into(), open).unwrap();
-    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.contains("keyframe")));
+    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.to_string().contains("keyframe")));
     assert_eq!(lock(&out.hub.dests).iter().filter(|d| d.running()).count(), MAX_SUBSCRIBERS - 1);
     // The refused copy holds no subscription, so the last one is free.
     assert!(out.start_destination_as(&setup("d0", "rtmp://127.0.0.1:1/live", "k")).unwrap());
@@ -3131,7 +3138,7 @@ fn a_copy_whose_file_failed_leaves_its_place_to_a_destination() {
     let mut out = Streaming::start_copying(&job, targets, slow, "/videos/Stream.mkv".into(), open).unwrap();
     // The copy's thread ends after its file fails to open, and its receiver goes with it.
     until_the_copy_ended(out.copy.as_ref().unwrap());
-    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.contains("not opened")));
+    assert!(out.stream_copy().and_then(|c| c.failure).is_some_and(|f| f.to_string().contains("not opened")));
     assert_eq!(lock(&out.hub.dests).iter().filter(|d| d.running()).count(), MAX_SUBSCRIBERS - 1);
     assert!(out.start_destination_as(&setup("d0", "rtmp://127.0.0.1:1/live", "k")).unwrap());
     assert_eq!(out.destinations().len(), MAX_SUBSCRIBERS);
@@ -3145,7 +3152,7 @@ fn destinations_that_are_off_do_not_count_against_the_copy() {
     targets[0].enabled = false;
     let open: copy::Open = Box::new(|| Err(io::Error::other("not opened")));
     let mut out = Streaming::start_copying(&job, targets, quick(), "/videos/Stream.mkv".into(), open).unwrap();
-    assert!(out.stream_copy().is_some_and(|c| c.failure.is_none_or(|f| f.contains("not opened"))));
+    assert!(out.stream_copy().is_some_and(|c| c.failure.is_none_or(|f| f.to_string().contains("not opened"))));
     let _ = out.stop();
 }
 
@@ -3279,10 +3286,10 @@ fn a_destination_whose_encoder_cannot_start_fails_alone() {
     assert_eq!(next(&seen), Seen::Publish("ka".into()));
     starts_with_headers_and_a_keyframe(&media(&seen, 3));
     let DestinationStatus::Failed(b) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert_eq!(b.detail, "its video encoder could not start: there is no video encoder `none-such` for a destination to run");
+    assert_eq!(b.detail.to_string(), "its video encoder could not start: there is no video encoder `none-such` for a destination to run");
     assert_eq!(b.cause, Cause::Encoder);
     let DestinationStatus::Failed(c) = until(&out, "c", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert!(c.detail.contains("must be 100 to 200000 kbps, not 50"), "{}", c.detail);
+    assert!(c.detail.to_string().contains("must be 100 to 200000 kbps, not 50"), "{}", c.detail);
     assert_eq!(c.cause, Cause::Encoder);
     assert!(lock(&out.own).is_empty());
     media(&seen, 20);
@@ -3322,7 +3329,7 @@ fn a_destination_fails_when_its_own_encoder_stops_and_the_stream_goes_on() {
     // Its encoder ends while the stream runs.
     stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
+    assert!(f.detail.to_string().starts_with("its video encoder stopped"), "{}", f.detail);
     until_closed(&seen_b);
     // The stream's encoder and its destination go on.
     media(&seen_a, 20);
@@ -3382,7 +3389,7 @@ fn a_stopped_destination_started_with_another_encoder_lets_go_of_its_own_first()
     // It fails for its encoder, as a destination whose encoder cannot start at the stream's start.
     let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { unreachable_state() };
     assert_eq!(f.cause, Cause::Encoder);
-    assert_eq!(f.detail, format!("its video encoder could not start: {e}"));
+    assert_eq!(f.detail.to_string(), format!("its video encoder could not start: {e}"));
     // Started again as it was, it sends with the encoder it held, which still runs.
     out.start_destination("b", None).unwrap();
     assert!(Arc::ptr_eq(&feed_of(&out, "b"), &old));
@@ -3507,7 +3514,7 @@ fn a_destination_started_again_whose_encoder_cannot_start_fails_for_it() {
     let e = out.start_destination("b", None).unwrap_err();
     let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { unreachable_state() };
     assert_eq!(f.cause, Cause::Encoder);
-    assert_eq!(f.detail, format!("its video encoder could not start: {e}"));
+    assert_eq!(f.detail.to_string(), format!("its video encoder could not start: {e}"));
     // The other destination goes on.
     media(&seen, 10);
     assert_eq!(until(&out, "a", |d| d.status == DestinationStatus::Live).status, DestinationStatus::Live);
@@ -3595,7 +3602,7 @@ fn a_destination_whose_own_encoder_stops_while_it_connects_fails_for_the_encoder
     hold.open();
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
     assert_eq!(f.cause, Cause::Encoder);
-    assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
+    assert!(f.detail.to_string().starts_with("its video encoder stopped"), "{}", f.detail);
     drop(feed);
     let _ = out.stop();
     until_closed(&seen_b);
@@ -3680,7 +3687,7 @@ fn a_destination_whose_own_encoder_fails_as_the_stream_stops_fails_alone() {
     assert_eq!(until(&out, "a", |_| true).status, DestinationStatus::Stopped);
     let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { panic!("b ended as if all of its video was sent") };
     assert_eq!(f.cause, Cause::Encoder);
-    assert!(f.detail.contains("lost its last frames"), "{}", f.detail);
+    assert!(f.detail.to_string().contains("lost its last frames"), "{}", f.detail);
     until_closed(&seen_a);
     until_closed(&seen_b);
 }
@@ -3723,7 +3730,7 @@ fn fails_while_its_destination_sends(before: bool) {
     assert!(dest.running(), "the destination's thread ended while it was held");
     let DestinationStatus::Failed(f) = until(&out, "b", |_| true).status else { panic!("b's encoder failed and nothing says so") };
     assert_eq!(f.cause, Cause::Encoder);
-    assert!(f.detail.contains("lost its last frames"), "{}", f.detail);
+    assert!(f.detail.to_string().contains("lost its last frames"), "{}", f.detail);
     drop((paused, go));
     until_closed(&seen_b);
 }
@@ -3759,7 +3766,7 @@ fn a_destination_waiting_to_try_again_fails_when_its_own_encoder_stops() {
     until(&out, "b", |d| matches!(d.status, DestinationStatus::Retrying { .. }));
     stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
+    assert!(f.detail.to_string().starts_with("its video encoder stopped"), "{}", f.detail);
     assert_eq!(f.cause, Cause::Encoder);
     drop(feed);
     let _ = out.stop();
@@ -3806,7 +3813,7 @@ fn a_destination_that_names_the_hardware_encoder_without_the_stream_fails_alone(
     let feed = Feed::new(&out);
     assert_eq!(next(&seen), Seen::Publish("ka".into()));
     let DestinationStatus::Failed(h) = until(&out, "h", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert!(h.detail.contains("can run the hardware encoder only when the stream does"), "{}", h.detail);
+    assert!(h.detail.to_string().contains("can run the hardware encoder only when the stream does"), "{}", h.detail);
     media(&seen, 10);
     drop(feed);
     out.stop().unwrap();
@@ -3828,12 +3835,12 @@ fn a_destination_waiting_for_the_network_fails_when_its_own_encoder_stops() {
     // Its encoder ends while it waits, and no route returns.
     stop_own_encoder(&out);
     let DestinationStatus::Failed(f) = until(&out, "b", |d| matches!(d.status, DestinationStatus::Failed(_))).status else { unreachable_state() };
-    assert!(f.detail.starts_with("its video encoder stopped"), "{}", f.detail);
+    assert!(f.detail.to_string().starts_with("its video encoder stopped"), "{}", f.detail);
     assert_eq!(f.cause, Cause::Encoder);
     drop(feed);
     // Its only destination failed, so the stop reports why.
-    let Err(PluginError::Failed(e)) = out.stop() else { panic!("the stream stopped without the failure") };
-    assert!(e.contains("its video encoder stopped"), "{e}");
+    let Err(PluginError::Message(e)) = out.stop() else { panic!("the stream stopped without the failure") };
+    assert!(e.to_string().contains("its video encoder stopped"), "{e}");
     until_closed(&seen);
 }
 
@@ -3923,8 +3930,8 @@ fn an_encoder_of_a_destination_runs_the_streams_frames_at_its_own_bitrate() {
         (own(99, "speed"), "not 99"),
         (own(200_001, "speed"), "not 200001"),
     ] {
-        let Err(PluginError::Failed(e)) = encoder_job(&job, Some(&bad), Tick(0)) else { panic!("{bad:?} was taken") };
-        assert!(e.contains(says), "{e}");
+        let Err(PluginError::Message(e)) = encoder_job(&job, Some(&bad), Tick(0)) else { panic!("{bad:?} was taken") };
+        assert!(e.to_string().contains(says), "{e}");
     }
     let Err(PluginError::Failed(e)) = encoder_job(&OutputJob { rate: RateControl::Quality(20), ..job.clone() }, Some(&own(500, "speed")), Tick(0))
     else {

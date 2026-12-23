@@ -14,13 +14,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use studiocraft_media::audio::PooledBlock;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame, VideoFrame};
 use studiocraft_model::{Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_platform::PlatformError;
 use studiocraft_platform::virtual_camera as device;
-use studiocraft_plugin::{Output, OutputInstance, OutputJob, OutputStatus, Plugin, PluginError};
+use studiocraft_plugin::{Message, Output, OutputInstance, OutputJob, OutputStatus, Plugin, PluginError};
 
 use crate::writer::IDLE;
 
@@ -68,11 +69,13 @@ impl Output for VirtualCamera {
         let v = job.video;
         let path = match settings.get("device") {
             None => "",
-            Some(d) => d.as_str().ok_or_else(|| PluginError::Failed(format!("the virtual camera's device must be text, not {d}")))?,
+            Some(d) => {
+                d.as_str().ok_or_else(|| PluginError::Message(message!("the virtual camera's device must be text, not {device}", device = d)))?
+            }
         };
         let camera = device::VirtualCamera::open(path, v.width, v.height, v.fps_num, v.fps_den).map_err(|e| match e {
             PlatformError::Unsupported => PluginError::Unavailable("the virtual camera works on Linux only for now".into()),
-            e => PluginError::Failed(format!("the virtual camera could not be started: {e}")),
+            e => PluginError::Message(message!("the virtual camera could not be started: {error}").with("error", Message::from(e))),
         })?;
         let info = camera.info();
         let target = if info.name == info.path { info.path.clone() } else { format!("{} ({})", info.name, info.path) };
@@ -87,11 +90,11 @@ const STOPPED: u8 = 2;
 const FAILED: u8 = 3;
 
 /// What the thread and the output share, without a lock: the stop request and the state in
-/// atomics, and the failure's text in a [`OnceLock`], whose `get` does not wait.
+/// atomics, and the failure in a [`OnceLock`], whose `get` does not wait.
 struct Shared {
     stop: AtomicBool,
     state: AtomicU8,
-    failure: OnceLock<String>,
+    failure: OnceLock<Message>,
 }
 
 impl Shared {
@@ -99,8 +102,8 @@ impl Shared {
         self.state.store(state, Ordering::Release);
     }
 
-    /// Record the failure `e`; the text is stored before the state says the output failed.
-    fn fail(&self, e: String) {
+    /// Record the failure `e`; it is stored before the state says the output failed.
+    fn fail(&self, e: Message) {
         let _ = self.failure.set(e);
         self.set(FAILED);
     }
@@ -109,7 +112,7 @@ impl Shared {
         match self.state.load(Ordering::Acquire) {
             RUNNING => OutputStatus::Running,
             STOPPED => OutputStatus::Stopped,
-            FAILED => OutputStatus::Failed(self.failure.get().cloned().unwrap_or_default()),
+            FAILED => OutputStatus::Failed(self.failure.get().cloned().unwrap_or_else(|| "".into())),
             _ => OutputStatus::Starting,
         }
     }
@@ -133,7 +136,7 @@ impl Running {
         let thread = std::thread::Builder::new()
             .name("virtual camera".into())
             .spawn(move || send(camera, &q, &s, &stats))
-            .map_err(|e| PluginError::Failed(format!("the virtual camera could not be started: {e}")))?;
+            .map_err(|e| PluginError::Message(message!("the virtual camera could not be started: {error}", error = e)))?;
         Ok(Running { video, audio: Arc::new(Fifo::new(1)), shared, thread: Some(thread), target })
     }
 }
@@ -171,7 +174,7 @@ fn send(mut camera: Box<dyn Camera>, video: &Fifo<Arc<PooledFrame>>, shared: &Sh
             }
             Err(e) => {
                 count(dropped);
-                shared.fail(e.to_string());
+                shared.fail(e.into());
                 return;
             }
         }
@@ -209,7 +212,7 @@ impl OutputInstance for Running {
             }
         }
         match self.status() {
-            OutputStatus::Failed(e) => Err(PluginError::Failed(e)),
+            OutputStatus::Failed(e) => Err(PluginError::Message(e)),
             _ => Ok(()),
         }
     }

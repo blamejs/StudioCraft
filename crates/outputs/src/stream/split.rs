@@ -28,6 +28,7 @@ use craft_packet::MAX_SUBSCRIBERS;
 use crossbeam_queue::ArrayQueue;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{AudioBlock, AudioPool, BLOCK_SAMPLES, PooledBlock};
+use studiocraft_media::message;
 use studiocraft_media::pool::Pool;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::video::PooledFrame;
@@ -140,7 +141,7 @@ impl Split {
         let thread = std::thread::Builder::new()
             .name("stream split".into())
             .spawn(move || run(&v, &a, &j, &n, &s, first))
-            .map_err(|e| PluginError::Failed(format!("no thread to share the stream's frames between its encoders: {e}")))?;
+            .map_err(|e| PluginError::Message(message!("no thread to share the stream's frames between its encoders: {error}", error = e)))?;
         Ok(Split { video, audio, joins, fed, held, newest, stop, thread: Some(thread) })
     }
 
@@ -158,7 +159,7 @@ impl Split {
     /// its queues. An error when the split already feeds [`MAX_ENCODERS`] encoders that are held:
     /// the stream's and one for each destination it can have.
     pub(crate) fn add(&self, input: &Input) -> Result<(), PluginError> {
-        let refused = || PluginError::Failed(format!("a stream can run at most {MAX_ENCODERS} video encoders"));
+        let refused = || PluginError::Message(message!("a stream can run at most {most} video encoders", most = MAX_ENCODERS));
         let mut fed = self.fed.lock().unwrap_or_else(PoisonError::into_inner);
         // A retired encoder that still holds its queues stays listed for the frames it holds.
         fed.retain(|e| e.video.strong_count() > 0);
@@ -403,13 +404,13 @@ mod tests {
             assert!(split.add(a).is_ok(), "encoder {}", i + 2);
         }
         let one_more = input();
-        let Err(PluginError::Failed(e)) = split.add(&one_more) else { panic!("one encoder too many") };
-        assert_eq!(e, format!("a stream can run at most {MAX_ENCODERS} video encoders"));
+        let Err(PluginError::Message(e)) = split.add(&one_more) else { panic!("one encoder too many") };
+        assert_eq!(e.to_string(), format!("a stream can run at most {MAX_ENCODERS} video encoders"));
         assert_eq!(MAX_ENCODERS, MAX_SUBSCRIBERS + 1);
         // An encoder that was dropped no longer counts, so another can take its place.
         drop(held.pop());
         assert!(split.add(&one_more).is_ok());
-        let Err(PluginError::Failed(_)) = split.add(&input()) else { panic!("one encoder too many") };
+        let Err(PluginError::Message(_)) = split.add(&input()) else { panic!("one encoder too many") };
     }
 
     #[test]
@@ -491,7 +492,7 @@ mod tests {
             assert!(split.add(&again).is_ok(), "replacement {}", i + 1);
             held.push(again);
         }
-        let Err(PluginError::Failed(_)) = split.add(&input()) else { panic!("one encoder too many") };
+        let Err(PluginError::Message(_)) = split.add(&input()) else { panic!("one encoder too many") };
     }
 
     #[test]

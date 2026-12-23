@@ -15,12 +15,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_model::{Destination, KeyRef, Profile, SourceId};
 use studiocraft_outputs::Target;
 use studiocraft_plugin::{Availability, DestinationState, DestinationStatus, OutputStatus};
 
 use crate::outputs::recording_folder;
-use crate::{CaptionState, Notice, Studio};
+use crate::{CaptionState, Studio};
 
 /// The free space in the recording folder below which the check reports a problem: 10 GB, a value
 /// StudioCraft chose (about 70 minutes of a recording at 20 Mb/s).
@@ -72,7 +74,8 @@ pub struct Item {
     pub state: Check,
     /// The sentence in English, with `{name}` placeholders the interface translates.
     pub template: &'static str,
-    pub args: Vec<(&'static str, String)>,
+    /// The values of the placeholders. An error is a [`Message`], translated on its own.
+    pub args: Vec<(&'static str, message::Value)>,
     /// The command that fixes a problem; `None` for an item that passes or is unknown, and for a
     /// problem no command fixes.
     pub fix: Option<&'static str>,
@@ -83,7 +86,14 @@ pub struct Item {
 impl Item {
     fn new(id: impl Into<String>, state: Check, template: &'static str, args: Vec<(&'static str, String)>, fix: Option<&'static str>) -> Item {
         let fix = if state == Check::Problem { fix } else { None };
+        let args = args.into_iter().map(|(name, value)| (name, value.into())).collect();
         Item { id: id.into(), state, template, args, fix, extra: Vec::new() }
+    }
+
+    /// This item with `{error}` standing for `why`, cut to [`MAX_ERROR_CHARS`].
+    fn error(mut self, why: &Message) -> Item {
+        self.args.push(("error", clip(why).into()));
+        self
     }
 
     fn with(mut self, key: &'static str, value: Value) -> Item {
@@ -92,13 +102,14 @@ impl Item {
     }
 
     fn json(&self) -> Value {
-        let args: Map<String, Value> = self.args.iter().map(|(k, v)| ((*k).to_string(), Value::String(v.clone()))).collect();
+        let text = Message::new(self.template, self.args.clone()).to_string();
         let mut o = Map::new();
         o.insert("id".into(), json!(self.id));
         o.insert("state".into(), json!(self.state.id()));
-        o.insert("text".into(), json!(Notice::new(self.template, self.args.clone(), false).text()));
+        o.insert("text".into(), json!(text));
         o.insert("template".into(), json!(self.template));
-        o.insert("args".into(), Value::Object(args));
+        o.insert("args".into(), english_args(&self.args));
+        o.insert("messages".into(), messages(&self.args));
         o.insert("fix".into(), json!(self.fix));
         for (k, v) in &self.extra {
             o.insert((*k).to_string(), v.clone());
@@ -107,19 +118,36 @@ impl Item {
     }
 }
 
+/// Each value of `args` in English, by name.
+fn english_args(args: &[(&'static str, message::Value)]) -> Value {
+    Value::Object(args.iter().map(|(k, v)| ((*k).to_string(), json!(v.to_string()))).collect())
+}
+
+/// The values of `args` that are messages themselves, by name, each `{template, args, messages}`.
+fn messages(args: &[(&'static str, message::Value)]) -> Value {
+    let nested = args.iter().filter_map(|(k, v)| match v {
+        message::Value::Message(m) => {
+            let m = json!({"template": m.template(), "args": english_args(m.args()), "messages": messages(m.args())});
+            Some(((*k).to_string(), m))
+        }
+        message::Value::Text(_) => None,
+    });
+    Value::Object(nested.collect())
+}
+
 /// How a destination ended up on an earlier stream.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reach {
     Live,
     /// It was retrying or had failed, with the error.
-    Failed(String),
+    Failed(Message),
 }
 
 /// What the free space query gave.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Space {
     Free(u64),
-    Failed(String),
+    Failed(Message),
     /// The query has not ended yet, for example on a network folder that does not answer.
     Reading,
 }
@@ -132,8 +160,8 @@ const MAX_QUERIES: usize = 4;
 
 /// A free space query for one folder: still running, or ended with an answer not yet asked for.
 enum Query {
-    Running(Receiver<std::io::Result<u64>>),
-    Done(std::io::Result<u64>),
+    Running(Receiver<Result<u64, Message>>),
+    Done(Result<u64, Message>),
 }
 
 /// The free space query, on a thread of its own so a folder that does not answer does not hold
@@ -156,7 +184,7 @@ impl SpaceProbe {
             if let Query::Running(rx) = q {
                 match rx.try_recv() {
                     Ok(r) => *q = Query::Done(r),
-                    Err(TryRecvError::Disconnected) => *q = Query::Done(Err(std::io::Error::other("the free space could not be read"))),
+                    Err(TryRecvError::Disconnected) => *q = Query::Done(Err(not_read())),
                     Err(TryRecvError::Empty) => {}
                 }
             }
@@ -173,7 +201,7 @@ impl SpaceProbe {
                     self.running.push((asked, Query::Running(rx)));
                     Space::Reading
                 }
-                Err(RecvTimeoutError::Disconnected) => Space::Failed("the free space could not be read".into()),
+                Err(RecvTimeoutError::Disconnected) => Space::Failed(not_read()),
             };
         }
         if self.running.len() >= MAX_QUERIES {
@@ -189,7 +217,7 @@ impl SpaceProbe {
             let _ = tx.send(free_space(read.as_ref(), &path));
         });
         if let Err(e) = spawned {
-            return Space::Failed(format!("no thread to read the free space: {e}"));
+            return Space::Failed(message!("no thread to read the free space: {error}", error = e));
         }
         match rx.recv_timeout(self.wait) {
             Ok(r) => space_of(r),
@@ -197,16 +225,21 @@ impl SpaceProbe {
                 self.running.push((folder.to_path_buf(), Query::Running(rx)));
                 Space::Reading
             }
-            Err(RecvTimeoutError::Disconnected) => Space::Failed("the free space could not be read".into()),
+            Err(RecvTimeoutError::Disconnected) => Space::Failed(not_read()),
         }
     }
 }
 
-fn space_of(r: std::io::Result<u64>) -> Space {
+fn space_of(r: Result<u64, Message>) -> Space {
     match r {
         Ok(b) => Space::Free(b),
-        Err(e) => Space::Failed(e.to_string()),
+        Err(e) => Space::Failed(e),
     }
+}
+
+/// The error of a query whose thread ended without an answer.
+fn not_read() -> Message {
+    message!("the free space could not be read")
 }
 
 /// Most folders [`free_space`] goes up from a folder that does not exist yet.
@@ -214,20 +247,20 @@ const MAX_UP: usize = 64;
 
 /// The free space for `folder`: a recording creates a missing folder, so a missing one is measured
 /// on the nearest folder above it that exists. A file in its place is an error.
-fn free_space(read: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync), folder: &Path) -> std::io::Result<u64> {
+fn free_space(read: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync), folder: &Path) -> Result<u64, Message> {
     for p in folder.ancestors().take(MAX_UP) {
         // A relative folder ends in the current folder.
         let p = if p.as_os_str().is_empty() { Path::new(".") } else { p };
         match std::fs::metadata(p) {
-            Ok(m) if m.is_dir() => return read(p),
-            Ok(_) => return Err(std::io::Error::other(format!("{} is not a folder", p.display()))),
+            Ok(m) if m.is_dir() => return read(p).map_err(|e| e.to_string().into()),
+            Ok(_) => return Err(message!("{path} is not a folder", path = p.display())),
             // A path below a file is not found on Windows and not a folder on Unix; the file is
             // reported when the walk reaches it.
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.to_string().into()),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no part of {} exists", folder.display())))
+    Err(message!("no part of {path} exists", path = folder.display()))
 }
 
 /// What the check keeps between calls.
@@ -319,11 +352,13 @@ pub(crate) fn same_start(asked: &HashMap<String, Option<u64>>, p: &Profile, held
     enabled_prints(p, held).count() == asked.len() && enabled_prints(p, held).all(|(id, print)| asked.get(id) == Some(&print))
 }
 
-/// `text` cut to [`MAX_ERROR_CHARS`] characters.
-fn clip(text: &str) -> String {
+/// `error` as it is when its English text has at most [`MAX_ERROR_CHARS`] characters, and otherwise
+/// that text cut to them.
+fn clip(error: &Message) -> Message {
+    let text = error.to_string();
     match text.char_indices().nth(MAX_ERROR_CHARS) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text.to_string(),
+        Some((i, _)) => Message::plain(format!("{}…", &text[..i])),
+        None => error.clone(),
     }
 }
 
@@ -342,13 +377,13 @@ pub(crate) struct Input<'a> {
     pub prints: &'a HashMap<String, u64>,
     pub reached: &'a HashMap<String, (u64, Reach)>,
     /// The stream's encoder: its name and availability, or why it cannot start.
-    pub encoder: Result<(String, Availability), String>,
+    pub encoder: Result<(String, Availability), Message>,
     /// Whether the studio draws with a graphics device, which every stream needs.
     pub video: bool,
     pub folder: &'a Path,
     pub space: Space,
     /// Each source that is not working: id, name, and why.
-    pub broken: Vec<(SourceId, String, String)>,
+    pub broken: Vec<(SourceId, String, Message)>,
     /// Sources whose plug-in is not installed: id, name and kind.
     pub missing: Vec<(SourceId, String, String)>,
     pub captions: CaptionState,
@@ -373,7 +408,7 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
     const FIX: Option<&str> = Some("view.streaming");
     let s = &i.profile.stream;
     if let Err(e) = s.check() {
-        out.push(Item::new("destinations", Check::Problem, "The stream destinations cannot be used: {error}", vec![("error", e)], FIX));
+        out.push(Item::new("destinations", Check::Problem, "The stream destinations cannot be used: {error}", vec![], FIX).error(&e.into()));
         return;
     }
     let on: Vec<&Destination> = s.destinations.iter().filter(|d| d.enabled).collect();
@@ -416,7 +451,7 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
             let error = if keyless { Target { key: "key".into(), ..target }.check().err() } else { Some(e) };
             out.push(match error {
                 None => item(Check::Problem, "Destination {name} has no stream key", vec![]),
-                Some(e) => item(Check::Problem, "Destination {name} cannot be used: {error}", vec![("error", clip(&e))]),
+                Some(e) => item(Check::Problem, "Destination {name} cannot be used: {error}", vec![]).error(&e.into()),
             });
             continue;
         }
@@ -425,14 +460,12 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
                 Some(DestinationStatus::Live) => item(Check::Pass, "Destination {name} is live", vec![]),
                 Some(DestinationStatus::Connecting) => item(Check::Unknown, "Destination {name} is connecting", vec![]),
                 Some(DestinationStatus::Retrying { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![]).error(&failure.detail)
                 }
                 Some(DestinationStatus::WaitingForNetwork { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![]).error(&failure.detail)
                 }
-                Some(DestinationStatus::Failed(failure)) => {
-                    item(Check::Problem, "Destination {name} failed: {error}", vec![("error", clip(&failure.detail))])
-                }
+                Some(DestinationStatus::Failed(failure)) => item(Check::Problem, "Destination {name} failed: {error}", vec![]).error(&failure.detail),
                 Some(DestinationStatus::Stopped) => item(Check::Problem, "Destination {name} is turned on but not sending", vec![]),
                 None => item(Check::Unknown, "Destination {name} is not part of the running stream", vec![]),
             });
@@ -441,7 +474,7 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
         out.push(match i.reached.get(&d.id) {
             Some((p, Reach::Live)) if *p == print(&d.server, key) => item(Check::Pass, "Destination {name} was live on the last stream", vec![]),
             Some((p, Reach::Failed(error))) if *p == print(&d.server, key) => {
-                item(Check::Problem, "Destination {name} failed on the last stream: {error}", vec![("error", clip(error))])
+                item(Check::Problem, "Destination {name} failed on the last stream: {error}", vec![]).error(error)
             }
             _ => item(Check::Unknown, "Destination {name} has not connected yet", vec![]),
         });
@@ -461,7 +494,7 @@ fn encoder(i: &Input, out: &mut Vec<Item>) {
         Ok((name, _)) => {
             Item::new("encoder", Check::Unknown, "The encoder {encoder} is tested when the stream starts", vec![("encoder", name.clone())], FIX)
         }
-        Err(e) => Item::new("encoder", Check::Problem, "The stream cannot start: {error}", vec![("error", e.clone())], FIX),
+        Err(e) => Item::new("encoder", Check::Problem, "The stream cannot start: {error}", vec![], FIX).error(e),
     });
 }
 
@@ -489,9 +522,10 @@ fn space(i: &Input, out: &mut Vec<Item>) {
             "recording_space",
             Check::Problem,
             "The free space in the recording folder {folder} could not be read: {error}",
-            vec![("folder", folder), ("error", clip(e))],
+            vec![("folder", folder)],
             FIX,
-        ),
+        )
+        .error(e),
         Space::Reading => {
             Item::new("recording_space", Check::Unknown, "The free space in {folder} is still being read", vec![("folder", folder)], FIX)
         }
@@ -520,9 +554,10 @@ fn sources(i: &Input, out: &mut Vec<Item>) -> usize {
             format!("source:{}", id.0),
             Check::Problem,
             "The source {name} is not working: {error}",
-            vec![("name", name.clone()), ("error", clip(error))],
+            vec![("name", name.clone())],
             Some("selection.properties"),
         )
+        .error(error)
         .with("source", json!(id.0))
     });
     out.extend(missing.chain(broken).take(MAX_SOURCE_ITEMS));
@@ -539,7 +574,7 @@ fn captions(i: &Input, out: &mut Vec<Item>) {
         _ if !i.speech => {
             Item::new("captions", Check::Problem, "A Live Captions source is in the scenes, and this build has no speech recognition", vec![], None)
         }
-        CaptionState::Failed(e) => item(Check::Problem, "Live captions stopped: {error}", vec![("error", clip(e))]),
+        CaptionState::Failed(e) => item(Check::Problem, "Live captions stopped: {error}", vec![]).error(e),
         CaptionState::Stopping | CaptionState::Stopped => {
             item(Check::Problem, "Live captions are off, and a Live Captions source is in the scenes", vec![])
         }
@@ -551,7 +586,7 @@ impl Studio {
     pub fn golive_json(&mut self) -> Value {
         let profile = &self.profile;
         let running = self.outputs.stream_destinations_of(profile.name.as_str());
-        let encoder = crate::outputs::stream_encoder(self.engine.registry(), profile).map_err(|e| e.to_string());
+        let encoder = crate::outputs::stream_encoder(self.engine.registry(), profile).map_err(Message::from);
         let folder = recording_folder(&profile.output.folder);
         let space = self.golive.space.query(&folder);
         let registry = self.engine.registry();
@@ -560,10 +595,10 @@ impl Studio {
         for s in &self.engine.collection().sources {
             if registry.source(&s.kind).is_err() {
                 missing.push((s.id, s.name.clone(), s.kind.clone()));
-            } else if let Some(e) = self.sources.error(s.id) {
+            } else if let Some(e) = self.sources.error_message(s.id) {
                 broken.push((s.id, s.name.clone(), e));
             } else if self.sources.io(s.id).is_none() {
-                broken.push((s.id, s.name.clone(), "it did not start".into()));
+                broken.push((s.id, s.name.clone(), message!("it did not start")));
             }
         }
         let input = Input {
@@ -750,7 +785,9 @@ mod tests {
         let after = items_of(&f);
         assert_eq!(find(&after, "destination:a").state, Check::Problem, "it was retrying when last seen");
         assert_eq!(find(&after, "destination:e").state, Check::Problem, "it was waiting for the network when last seen");
-        assert_eq!(find(&after, "destination:b").args, vec![("name", "b".into()), ("error", "bad key".into())]);
+        let refused = find(&after, "destination:b");
+        assert_eq!(refused.args, vec![("name", "b".to_string().into()), ("error", Message::plain("bad key").into())]);
+        assert_eq!(refused.json()["args"], json!({"name": "b", "error": "bad key"}));
         assert_eq!(find(&after, "destination:c").state, Check::Unknown, "a stopped destination says nothing about its connection");
     }
 
@@ -767,7 +804,7 @@ mod tests {
         let items = items_of(&f);
         let d = find(&items, "destination:noserver");
         assert_eq!((d.state, d.template), (Check::Problem, "Destination {name} has no server"));
-        assert_eq!(d.args, vec![("name", "Own server".into())], "the name is shown when there is one");
+        assert_eq!(d.args, vec![("name", "Own server".to_string().into())], "the name is shown when there is one");
         assert_eq!(find(&items, "destination:nokey").template, "Destination {name} has no stream key");
         assert_eq!(find(&items, "destination:held").template, "The stream key of destination {name} is not entered for this session");
         assert!(items.iter().all(|i| i.id != "destination:off"));
@@ -789,7 +826,9 @@ mod tests {
         assert_eq!((d.state, d.template, d.fix), (Check::Problem, "No stream destination is turned on", Some("view.streaming")));
         let f = Fixture::new(vec![dest("x", "rtmp://a/live", KeyRef::None, true), dest("x", "rtmp://b/live", KeyRef::None, true)]);
         let items = items_of(&f);
-        assert_eq!(find(&items, "destinations").template, "The stream destinations cannot be used: {error}");
+        let bad = find(&items, "destinations");
+        assert_eq!(bad.template, "The stream destinations cannot be used: {error}");
+        assert_eq!(bad.json()["messages"]["error"]["template"], bad.json()["args"]["error"], "the error is a message of its own");
         assert!(items.iter().all(|i| !i.id.starts_with("destination:")));
     }
 
@@ -823,7 +862,7 @@ mod tests {
         let low = items(&i).0;
         let low = find(&low, "recording_space");
         assert_eq!((low.state, low.fix), (Check::Problem, Some("app.settings")));
-        assert_eq!(low.args[0], ("free", "10.0 GB".into()));
+        assert_eq!(low.args[0], ("free", "10.0 GB".to_string().into()));
         i.space = Space::Failed("denied".into());
         assert_eq!(find(&items(&i).0, "recording_space").state, Check::Problem);
         i.space = Space::Reading;
@@ -837,7 +876,7 @@ mod tests {
         let ok = items(&i).0;
         assert_eq!(find(&ok, "sources").state, Check::Pass);
         let long = "x".repeat(MAX_ERROR_CHARS + 50);
-        i.broken = (1..=40).map(|n| (SourceId(n), format!("Window {n}"), long.clone())).collect();
+        i.broken = (1..=40).map(|n| (SourceId(n), format!("Window {n}"), long.as_str().into())).collect();
         i.missing = vec![(SourceId(99), "Old".into(), "gone_kind".into())];
         let (list, more) = items(&i);
         let sources: Vec<&Item> = list.iter().filter(|it| it.id.starts_with("source:")).collect();
@@ -845,8 +884,33 @@ mod tests {
         assert_eq!((sources[0].id.as_str(), sources[0].fix), ("source:99", None), "no command installs a plug-in");
         assert_eq!(sources[1].fix, Some("selection.properties"));
         assert_eq!(sources[1].extra, vec![("source", json!(1))]);
-        assert_eq!(sources[1].args[1].1.chars().count(), MAX_ERROR_CHARS + 1, "the error is cut, with an ellipsis");
+        assert_eq!(sources[1].args[1].1.to_string().chars().count(), MAX_ERROR_CHARS + 1, "the error is cut, with an ellipsis");
         assert!(list.iter().all(|it| it.id != "sources"));
+    }
+
+    #[test]
+    fn an_items_error_keeps_its_own_template_and_values() {
+        let f = Fixture::new(vec![]);
+        let mut i = f.input(None);
+        let lost = message!("{window} was closed", window = "Game");
+        i.broken = vec![(SourceId(1), "Capture".into(), message!("no picture: {error}").with("error", lost))];
+        let v = find(&items(&i).0, "source:1").json();
+        assert_eq!(v["text"], json!("The source Capture is not working: no picture: Game was closed"));
+        assert_eq!(v["args"], json!({"name": "Capture", "error": "no picture: Game was closed"}));
+        assert_eq!(
+            v["messages"],
+            json!({"error": {
+                "template": "no picture: {error}",
+                "args": {"error": "Game was closed"},
+                "messages": {"error": {"template": "{window} was closed", "args": {"window": "Game"}, "messages": {}}},
+            }})
+        );
+        // A cut error has no template of its own left, so its text is given whole.
+        let long = "x".repeat(MAX_ERROR_CHARS + 1);
+        i.broken = vec![(SourceId(1), "Capture".into(), message!("{window} was closed", window = long))];
+        let cut = format!("{}…", "x".repeat(MAX_ERROR_CHARS));
+        let v = find(&items(&i).0, "source:1").json();
+        assert_eq!(v["messages"]["error"], json!({"template": cut, "args": {}, "messages": {}}));
     }
 
     #[test]

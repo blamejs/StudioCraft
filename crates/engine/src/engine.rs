@@ -29,7 +29,7 @@ pub const MAX_MARKER_NAME_CHARS: usize = 256;
 fn check_marker_name(name: Option<&str>) -> Result<(), EngineError> {
     match name {
         Some(n) if n.trim().is_empty() || n.chars().count() > MAX_MARKER_NAME_CHARS || n.chars().any(char::is_control) => Err(EngineError::Invalid(
-            format!("a marker's name is 1 to {MAX_MARKER_NAME_CHARS} characters, not only spaces, with no control characters"),
+            message!("a marker's name is 1 to {max} characters, not only spaces, with no control characters", max = MAX_MARKER_NAME_CHARS),
         )),
         _ => Ok(()),
     }
@@ -64,18 +64,20 @@ pub enum EngineError {
     Locked(String),
     #[error("{0} sources can't be filtered with {1} filters")]
     FilterMismatch(&'static str, &'static str),
+    /// What was asked for is not valid. The interface translates the template and fills the values
+    /// in; a check of the saved settings gives its English text whole.
     #[error("{0}")]
-    Invalid(String),
+    Invalid(Message),
     #[error(transparent)]
     Plugin(#[from] PluginError),
 }
 
-/// The error as a message the interface translates. The text of [`EngineError::Invalid`] is looked
-/// up whole, so one with a value in it is shown in English.
+/// The error as a message the interface translates.
 impl From<EngineError> for Message {
     fn from(e: EngineError) -> Message {
         match e {
             EngineError::Plugin(e) => e.into(),
+            EngineError::Invalid(m) => m,
             EngineError::NoScene(scene) => message!("there is no scene {scene}", scene = scene),
             EngineError::NoSource(source) => message!("there is no source {source}", source = source),
             EngineError::NoItem(item) => message!("the scene has no item {item}", item = item),
@@ -86,7 +88,7 @@ impl From<EngineError> for Message {
             EngineError::Locked(name) => message!("`{name}` is locked; unlock it first", name = name),
             EngineError::FilterMismatch("audio", "video") => message!("audio sources can't be filtered with video filters"),
             EngineError::FilterMismatch("video", "audio") => message!("video sources can't be filtered with audio filters"),
-            e @ (EngineError::FilterMismatch(..) | EngineError::Invalid(_)) => Message::plain(e.to_string()),
+            e @ EngineError::FilterMismatch(..) => Message::plain(e.to_string()),
         }
     }
 }
@@ -317,7 +319,7 @@ impl Engine {
                     self.registry.transition(kind)?;
                 }
                 if ms.is_some_and(|ms| ms > MAX_TRANSITION_MS) {
-                    return Err(EngineError::Invalid(format!("a transition lasts at most {MAX_TRANSITION_MS} ms")));
+                    return Err(EngineError::Invalid(message!("a transition lasts at most {max} ms", max = MAX_TRANSITION_MS)));
                 }
                 let target = self.edit_scene();
                 let changed = target != self.collection.program_scene;
@@ -341,17 +343,21 @@ impl Engine {
             }
             Command::SceneThumbnails { scenes, fps } => {
                 if scenes.len() > MAX_THUMBNAIL_SCENES {
-                    return Err(EngineError::Invalid(format!("{} scenes are given; at most {MAX_THUMBNAIL_SCENES} are drawn at once", scenes.len())));
+                    return Err(EngineError::Invalid(message!(
+                        "{count} scenes are given; at most {max} are drawn at once",
+                        count = scenes.len(),
+                        max = MAX_THUMBNAIL_SCENES
+                    )));
                 }
                 let fps = fps.unwrap_or(DEFAULT_THUMBNAIL_FPS);
                 if !(MIN_THUMBNAIL_FPS..=MAX_THUMBNAIL_FPS).contains(&fps) {
-                    return Err(EngineError::Invalid(format!("fps is {fps}; it must be from {MIN_THUMBNAIL_FPS} to {MAX_THUMBNAIL_FPS}")));
+                    return Err(EngineError::Invalid(out_of_range("fps", fps, MIN_THUMBNAIL_FPS, MAX_THUMBNAIL_FPS)));
                 }
                 let mut ids = Vec::with_capacity(scenes.len());
                 for r in &scenes {
                     let id = self.scene_id(r)?;
                     if ids.contains(&id) {
-                        return Err(EngineError::Invalid(format!("scene {id} is given more than once")));
+                        return Err(EngineError::Invalid(message!("scene {scene} is given more than once", scene = id)));
                     }
                     ids.push(id);
                 }
@@ -443,38 +449,39 @@ impl Engine {
             }
             Command::PauseStart { media, countdown_s, text, zero_text, at_zero, anchor, size_pct, fit, background, mute_scene } => {
                 if let Some(m) = &media {
-                    PauseSettings::check_media(m).map_err(EngineError::Invalid)?;
+                    PauseSettings::check_media(m).map_err(|e| EngineError::Invalid(e.into()))?;
                 }
                 let range = |name: &str, v: Option<u32>, r: std::ops::RangeInclusive<u32>| match v {
-                    Some(v) if !r.contains(&v) => Err(EngineError::Invalid(format!("{name} is {v}; it must be from {} to {}", r.start(), r.end()))),
+                    Some(v) if !r.contains(&v) => Err(EngineError::Invalid(out_of_range(name, v, *r.start(), *r.end()))),
                     _ => Ok(v),
                 };
                 let countdown_s = range("countdown_s", countdown_s, PauseSettings::COUNTDOWN_S)?;
                 let size_pct = range("size_pct", size_pct, PauseSettings::SIZE_PCT)?;
                 if let Some(t) = &text {
-                    PauseSettings::check_text(t).map_err(EngineError::Invalid)?;
+                    PauseSettings::check_text(t).map_err(|e| EngineError::Invalid(e.into()))?;
                 }
                 if let Some(t) = &zero_text
                     && t.chars().count() > PauseSettings::MAX_TEXT
                 {
-                    return Err(EngineError::Invalid(format!("the text at zero is longer than {} characters", PauseSettings::MAX_TEXT)));
+                    return Err(EngineError::Invalid(message!("the text at zero is longer than {max} characters", max = PauseSettings::MAX_TEXT)));
                 }
                 if let Some(b) = &background
                     && studiocraft_model::settings::parse_color(b).is_none()
                 {
-                    return Err(EngineError::Invalid(format!("background is `{b}`; it must be a color like #rrggbbaa")));
+                    return Err(EngineError::Invalid(message!("background is `{value}`; it must be a color like #rrggbbaa", value = b)));
                 }
                 let at_zero = match at_zero.as_deref() {
                     None => None,
                     Some(id) => Some(
-                        PauseAtZero::from_id(id).ok_or_else(|| EngineError::Invalid(format!("at_zero is `{id}`; it must be `keep` or `resume`")))?,
+                        PauseAtZero::from_id(id)
+                            .ok_or_else(|| EngineError::Invalid(message!("at_zero is `{value}`; it must be `keep` or `resume`", value = id)))?,
                     ),
                 };
                 let anchor = match anchor.as_deref() {
                     None => None,
                     Some(id) => Some(PauseAnchor::from_id(id).ok_or_else(|| {
                         let names: Vec<&str> = PauseAnchor::ALL.iter().map(|a| a.id()).collect();
-                        EngineError::Invalid(format!("anchor is `{id}`; it must be one of {}", names.join(", ")))
+                        EngineError::Invalid(message!("anchor is `{value}`; it must be one of {names}", value = id, names = names.join(", ")))
                     })?),
                 };
                 let fit = match fit.as_deref() {
@@ -482,7 +489,9 @@ impl Engine {
                     Some("fit") => Some(FitMode::Fit),
                     Some("fill") => Some(FitMode::Fill),
                     Some("stretch") => Some(FitMode::Stretch),
-                    Some(id) => return Err(EngineError::Invalid(format!("fit is `{id}`; it must be `fit`, `fill` or `stretch`"))),
+                    Some(id) => {
+                        return Err(EngineError::Invalid(message!("fit is `{value}`; it must be `fit`, `fill` or `stretch`", value = id)));
+                    }
                 };
                 let values = PauseValues { media, countdown_s, text, zero_text, at_zero, anchor, size_pct, fit, background, mute_scene };
                 Ok(Outcome::runtime(RuntimeAction::PauseStart(values)))
@@ -491,7 +500,7 @@ impl Engine {
             Command::PauseToggle {} => Ok(Outcome::runtime(RuntimeAction::PauseToggle)),
             Command::PauseExtend { seconds } => {
                 if seconds == 0 || seconds > *PauseSettings::COUNTDOWN_S.end() {
-                    return Err(EngineError::Invalid(format!("seconds is {seconds}; it must be from 1 to {}", PauseSettings::COUNTDOWN_S.end())));
+                    return Err(EngineError::Invalid(out_of_range("seconds", seconds, 1, *PauseSettings::COUNTDOWN_S.end())));
                 }
                 Ok(Outcome::runtime(RuntimeAction::PauseExtend { seconds }))
             }
@@ -503,8 +512,13 @@ impl Engine {
             Command::AppLinks { link } => {
                 let result = match link {
                     Some(key) => {
-                        let url = links::get(&key)
-                            .ok_or_else(|| EngineError::Invalid(format!("there is no link `{key}`; use one of {}", links::KEYS.join(", "))))?;
+                        let url = links::get(&key).ok_or_else(|| {
+                            EngineError::Invalid(message!(
+                                "there is no link `{link}`; use one of {links}",
+                                link = key,
+                                links = links::KEYS.join(", ")
+                            ))
+                        })?;
                         json!({"url": url})
                     }
                     None => links::all(),
@@ -515,13 +529,13 @@ impl Engine {
             Command::PluginList {} => Ok(Outcome { changed: false, runtime: None, result: self.registry.describe() }),
             Command::SourceSchema { kind, settings } => {
                 let schema = self.registry.source(&kind)?.schema_for(&settings.unwrap_or_default());
-                let result = serde_json::to_value(schema).map_err(|e| EngineError::Invalid(e.to_string()))?;
+                let result = serde_json::to_value(schema).map_err(|e| EngineError::Invalid(e.to_string().into()))?;
                 Ok(Outcome { changed: false, runtime: None, result: json!({"schema": result}) })
             }
             Command::AppAudioList {} => Ok(Outcome { changed: false, runtime: None, result: self.app_audio_list() }),
             Command::AppAudioStatus {} => Ok(Outcome { changed: false, runtime: None, result: self.app_audio_status() }),
             Command::AppAudioLanes {} => {
-                let result = serde_json::to_value(self.app_audio_lanes()).map_err(|e| EngineError::Invalid(e.to_string()))?;
+                let result = serde_json::to_value(self.app_audio_lanes()).map_err(|e| EngineError::Invalid(e.to_string().into()))?;
                 Ok(Outcome { changed: false, runtime: None, result })
             }
             cmd => self.edit(cmd),
@@ -630,7 +644,7 @@ impl Engine {
                 let id = self.source_id(r)?;
                 match c.source(id) {
                     Some(s) if s.kind == staged::KIND => vec![id],
-                    Some(s) => return Err(EngineError::Invalid(format!("`{}` is not a Staged windows source", s.name))),
+                    Some(s) => return Err(EngineError::Invalid(message!("`{name}` is not a Staged windows source", name = s.name))),
                     None => return Err(EngineError::NoSource(id.to_string())),
                 }
             }
@@ -658,7 +672,7 @@ impl Engine {
         }
         if !found {
             return Err(EngineError::Invalid(match how {
-                Present::Slot(n) => format!("nothing is staged in slot {n}"),
+                Present::Slot(n) => message!("nothing is staged in slot {n}", n = n),
                 Present::Next | Present::Previous => "nothing is staged".into(),
             }));
         }
@@ -740,7 +754,7 @@ impl Engine {
             }
             Command::SourceAdd { scene, kind, name, settings, transform } => {
                 if let Some(t) = &transform {
-                    t.check().map_err(EngineError::Invalid)?;
+                    t.check().map_err(|e| EngineError::Invalid(e.into()))?;
                 }
                 let scene = self.scene_or_edit(&scene)?;
                 let plugin = self.registry.source(&kind)?;
@@ -809,7 +823,7 @@ impl Engine {
             }
             Command::PresentWindow { source, index } => {
                 if !(1..=staged::SLOTS).contains(&index) {
-                    return Err(EngineError::Invalid(format!("the slot must be a number from 1 to {}", staged::SLOTS)));
+                    return Err(EngineError::Invalid(message!("the slot must be a number from 1 to {max}", max = staged::SLOTS)));
                 }
                 self.present(c, source.as_ref(), Present::Slot(index))
             }
@@ -822,7 +836,11 @@ impl Engine {
                 s.audio.gain = if gain.is_finite() && (0.0..=MAX_GAIN).contains(&gain) {
                     gain
                 } else {
-                    return Err(EngineError::Invalid(format!("the volume must be a number from 0 to {MAX_GAIN} (+{MAX_GAIN_DB} dB)")));
+                    return Err(EngineError::Invalid(message!(
+                        "the volume must be a number from 0 to {max} (+{max_db} dB)",
+                        max = MAX_GAIN,
+                        max_db = MAX_GAIN_DB
+                    )));
                 };
                 Ok((Value::Null, Some(format!("source.volume:{id}"))))
             }
@@ -830,12 +848,17 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 let max = studiocraft_model::collection::MAX_SYNC_OFFSET_MS;
                 s.audio.sync_offset_ms = match u32::try_from(ms) {
                     Ok(ms) if ms <= max => ms,
-                    _ => return Err(EngineError::Invalid(format!("the sync offset must be a whole number of milliseconds from 0 to {max}"))),
+                    _ => {
+                        return Err(EngineError::Invalid(message!(
+                            "the sync offset must be a whole number of milliseconds from 0 to {max}",
+                            max = max
+                        )));
+                    }
                 };
                 Ok((Value::Null, Some(format!("source.sync_offset:{id}"))))
             }
@@ -844,7 +867,7 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 s.audio.monitor = MonitorMode::ALL
                     .into_iter()
@@ -856,7 +879,7 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 // A source that already records or not by its monitoring keeps following it: the
                 // command changes nothing and adds no undo step.
@@ -869,7 +892,7 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 s.audio.mix_tracks = tracks;
                 Ok((Value::Null, None))
@@ -879,10 +902,13 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 if !balance.is_finite() || !(-MAX_BALANCE..=MAX_BALANCE).contains(&balance) {
-                    return Err(EngineError::Invalid(format!("the balance must be a number from -{MAX_BALANCE} (left) to {MAX_BALANCE} (right)")));
+                    return Err(EngineError::Invalid(message!(
+                        "the balance must be a number from -{max} (left) to {max} (right)",
+                        max = MAX_BALANCE
+                    )));
                 }
                 // -0 is the center, saved as 0.
                 s.audio.balance = balance + 0.0;
@@ -892,7 +918,7 @@ impl Engine {
                 let id = self.source_id(&source)?;
                 let s = c.source_mut(id).ok_or_else(|| EngineError::NoSource(id.to_string()))?;
                 if self.registry.source(&s.kind).is_ok_and(|p| !p.caps().audio) {
-                    return Err(EngineError::Invalid(format!("`{}` has no audio", s.name)));
+                    return Err(EngineError::Invalid(message!("`{name}` has no audio", name = s.name)));
                 }
                 s.audio.mono = on;
                 Ok((Value::Null, None))
@@ -953,7 +979,7 @@ impl Engine {
                 Ok((Value::Null, None))
             }
             Command::ItemTransform { scene, item, transform, fit } => {
-                transform.check().map_err(EngineError::Invalid)?;
+                transform.check().map_err(|e| EngineError::Invalid(e.into()))?;
                 let scene = self.scene_or_edit(&scene)?;
                 let item = self.item_id(scene, &item)?;
                 let name = item_name(c, scene, item);
@@ -985,7 +1011,11 @@ impl Engine {
                 use studiocraft_model::profile::{MAX_SIDE, MIN_SIDE};
                 let side = |s: CanvasSize| (MIN_SIDE..=MAX_SIDE).contains(&s.width) && (MIN_SIDE..=MAX_SIDE).contains(&s.height);
                 if !side(from) || !side(to) {
-                    return Err(EngineError::Invalid(format!("`from` and `to` are canvas sizes with sides of {MIN_SIDE} to {MAX_SIDE} pixels")));
+                    return Err(EngineError::Invalid(message!(
+                        "`from` and `to` are canvas sizes with sides of {min} to {max} pixels",
+                        min = MIN_SIDE,
+                        max = MAX_SIDE
+                    )));
                 }
                 let mut known = std::collections::BTreeMap::new();
                 for s in &sizes {
@@ -993,10 +1023,10 @@ impl Engine {
                         return Err(EngineError::NoSource(s.source.to_string()));
                     }
                     if !(1..=MAX_SOURCE_SIDE).contains(&s.width) || !(1..=MAX_SOURCE_SIDE).contains(&s.height) {
-                        return Err(EngineError::Invalid(format!("a source's size has sides of 1 to {MAX_SOURCE_SIDE} pixels")));
+                        return Err(EngineError::Invalid(message!("a source's size has sides of 1 to {max} pixels", max = MAX_SOURCE_SIDE)));
                     }
                     if known.insert(s.source, (s.width, s.height)).is_some() {
-                        return Err(EngineError::Invalid(format!("`sizes` lists source {} twice", s.source)));
+                        return Err(EngineError::Invalid(message!("`sizes` lists source {source} twice", source = s.source)));
                     }
                 }
                 let only = match items {
@@ -1007,7 +1037,7 @@ impl Engine {
                                 return Err(EngineError::NoItem(id.to_string()));
                             }
                             if !only.insert(id) {
-                                return Err(EngineError::Invalid(format!("`items` lists item {id} twice")));
+                                return Err(EngineError::Invalid(message!("`items` lists item {item} twice", item = id)));
                             }
                         }
                         Some(only)
@@ -1091,7 +1121,7 @@ impl Engine {
             }
             Command::TransitionDuration { ms } => {
                 if ms > MAX_TRANSITION_MS {
-                    return Err(EngineError::Invalid(format!("a transition lasts at most {MAX_TRANSITION_MS} ms")));
+                    return Err(EngineError::Invalid(message!("a transition lasts at most {max} ms", max = MAX_TRANSITION_MS)));
                 }
                 c.transition.duration_ms = ms;
                 Ok((Value::Null, Some("transition.duration".into())))
@@ -1103,7 +1133,7 @@ impl Engine {
                 c.transition.settings = schema.normalize(&settings);
                 Ok((Value::Null, Some("transition.settings".into())))
             }
-            other => Err(EngineError::Invalid(format!("`{}` is not a scene collection change", other.id()))),
+            other => Err(EngineError::Invalid(message!("`{id}` is not a scene collection change", id = other.id()))),
         }
     }
 
@@ -1116,7 +1146,7 @@ impl Engine {
     fn route_app(&self, c: &mut SceneCollection, app: &str, routed: bool) -> Result<(Value, Option<String>), EngineError> {
         use crate::lanes::{APP_AUDIO_KIND, same_app, source_key};
         let key = craft_app_audio::AppKey::decode(app.trim())
-            .ok_or_else(|| EngineError::Invalid(format!("`{app}` is not an application; app_audio.lanes lists them")))?;
+            .ok_or_else(|| EngineError::Invalid(message!("`{app}` is not an application; app_audio.lanes lists them", app = app)))?;
         let list = self.app_audio.snapshot();
         let mut matched: Vec<(SourceId, craft_app_audio::AppKey)> =
             c.sources.iter().filter_map(|s| source_key(s).filter(|k| same_app(k, &key, &list)).map(|k| (s.id, k))).collect();
@@ -1129,8 +1159,9 @@ impl Engine {
                 matched.retain(|(_, k)| *k == key);
             }
             if matched.is_empty() {
-                return Err(EngineError::Invalid(format!(
-                    "`{app}` is not running with audio and has no source; app_audio.lanes lists the applications"
+                return Err(EngineError::Invalid(message!(
+                    "`{app}` is not running with audio and has no source; app_audio.lanes lists the applications",
+                    app = app
                 )));
             }
         }
@@ -1187,14 +1218,18 @@ impl Engine {
                 let routed = heard.iter().filter(other).any(|g| c.global_audio.contains(g));
                 let shown = heard.iter().filter(other).any(in_scene);
                 let remedy = match (routed, shown) {
-                    (true, true) => format!("stop routing {} and hide its source in the program scene first", o.name),
-                    (true, false) => format!("stop routing {} first", o.name),
-                    _ => format!("hide {}'s source in the program scene first", o.name),
+                    (true, true) => message!("stop routing {name} and hide its source in the program scene first", name = o.name),
+                    (true, false) => message!("stop routing {name} first", name = o.name),
+                    _ => message!("hide {name}'s source in the program scene first", name = o.name),
                 };
-                return Err(EngineError::Invalid(format!(
-                    "the program already hears {}, and its capture or the capture of {} would record the other's processes; {remedy}",
-                    o.name, me.name
-                )));
+                return Err(EngineError::Invalid(
+                    message!(
+                        "the program already hears {other}, and its capture or the capture of {app} would record the other's processes; {remedy}",
+                        other = o.name,
+                        app = me.name
+                    )
+                    .with("remedy", remedy),
+                ));
             }
         }
         // An existing source is used: one the program already hears, then a routed one, then one
@@ -1216,7 +1251,7 @@ impl Engine {
         // A new source is made only for an application that is listed now; the source's settings
         // keep any value they are given, so they cannot tell an unknown name from a listed one.
         let Some(found) = list.find(&key) else {
-            return Err(EngineError::Invalid(format!("`{app}` is not running with audio; app_audio.lanes lists the applications")));
+            return Err(EngineError::Invalid(message!("`{app}` is not running with audio; app_audio.lanes lists the applications", app = app)));
         };
         let plugin = self.registry.source(APP_AUDIO_KIND)?;
         let settings = Settings::new().with("app", found.choice());
@@ -1308,8 +1343,16 @@ fn check_settings(schema: &SettingsSchema, given: &Settings, current: Option<&Se
         }
         choice_changed |= is_choice && differs;
     }
-    let problems = schema.problems(&changed);
-    if problems.is_empty() { Ok(()) } else { Err(EngineError::Invalid(problems.join("; "))) }
+    let problems = schema
+        .invalid(&changed)
+        .map(|(key, value)| message!("`{key}` has an invalid value {value}", key = key, value = value))
+        .reduce(|all, next| message!("{errors}; {error}").with("errors", all).with("error", next));
+    problems.map_or(Ok(()), |m| Err(EngineError::Invalid(m)))
+}
+
+/// The message for a number `value` of the parameter `name` outside `min` to `max`.
+fn out_of_range<N: std::fmt::Display>(name: &str, value: N, min: N, max: N) -> Message {
+    message!("{name} is {value}; it must be from {min} to {max}", name = name, value = value, min = min, max = max)
 }
 
 #[cfg(test)]

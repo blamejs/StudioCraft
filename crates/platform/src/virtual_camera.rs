@@ -8,6 +8,7 @@
 //!
 //! The conversions from NV12 ([`convert`]) are the same on every system.
 
+use studiocraft_media::message;
 use studiocraft_media::video::{PixelFormat, VideoFrame};
 
 use crate::PlatformError;
@@ -72,7 +73,12 @@ pub fn convert(frame: &VideoFrame, to: VirtualPixel, out: &mut Vec<u8>) -> Resul
     let (w, h) = (frame.width, frame.height);
     let size = to.frame_bytes(w, h);
     if frame.format != PixelFormat::Nv12 || !frame.is_consistent() || size.is_none() {
-        return Err(PlatformError::Failed(format!("a {w} x {h} {:?} frame cannot be sent to a camera", frame.format)));
+        return Err(PlatformError::Message(message!(
+            "a {width} x {height} {format} frame cannot be sent to a camera",
+            width = w,
+            height = h,
+            format = format_args!("{:?}", frame.format)
+        )));
     }
     let (Ok(w), Ok(h)) = (usize::try_from(w), usize::try_from(h)) else {
         return Err(PlatformError::Failed("the frame is too large".into()));
@@ -124,10 +130,14 @@ impl VirtualCamera {
     /// `width` x `height` pictures at `fps_num` / `fps_den` frames a second.
     pub fn open(path: &str, width: u32, height: u32, fps_num: u32, fps_den: u32) -> Result<VirtualCamera, PlatformError> {
         if VirtualPixel::Nv12.frame_bytes(width, height).is_none() {
-            return Err(PlatformError::Failed(format!("a virtual camera needs an even width and height, and the output is {width} x {height}")));
+            return Err(PlatformError::Message(message!(
+                "a virtual camera needs an even width and height, and the output is {width} x {height}",
+                width = width,
+                height = height
+            )));
         }
         if fps_num == 0 || fps_den == 0 {
-            return Err(PlatformError::Failed(format!("the frame rate {fps_num}/{fps_den} is not valid")));
+            return Err(PlatformError::Message(message!("the frame rate {num}/{den} is not valid", num = fps_num, den = fps_den)));
         }
         if !cfg!(target_os = "linux") {
             return Err(PlatformError::Unsupported);
@@ -159,9 +169,12 @@ impl VirtualCamera {
     /// when the device had no room for it, so it was skipped.
     pub fn write(&mut self, frame: &VideoFrame) -> Result<Option<usize>, PlatformError> {
         if (frame.width, frame.height) != (self.width, self.height) {
-            return Err(PlatformError::Failed(format!(
-                "the frame is {} x {} and the virtual camera {} x {}",
-                frame.width, frame.height, self.width, self.height
+            return Err(PlatformError::Message(message!(
+                "the frame is {width} x {height} and the virtual camera {camera_width} x {camera_height}",
+                width = frame.width,
+                height = frame.height,
+                camera_width = self.width,
+                camera_height = self.height
             )));
         }
         let data = if self.pixel == VirtualPixel::Nv12 && frame.is_consistent() && frame.format == PixelFormat::Nv12 {
@@ -178,6 +191,7 @@ impl VirtualCamera {
 mod imp {
     use std::io::Write;
 
+    use studiocraft_media::message;
     use v4l::capability::Flags;
     use v4l::format::{Colorspace, FieldOrder, Format, FourCC, Quantization};
     use v4l::fraction::Fraction;
@@ -231,17 +245,17 @@ mod imp {
             fps_num: u32,
             fps_den: u32,
         ) -> Result<(Device, VirtualPixel, Option<String>), PlatformError> {
-            let failed = |what: &str, e: std::io::Error| PlatformError::Failed(format!("{path} {what}: {e}"));
             let dev = v4l::Device::with_path(path).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => PlatformError::NotFound(path.to_string()),
-                _ => failed("could not be opened", e),
+                _ => PlatformError::Message(message!("{path} could not be opened: {error}", path = path, error = e)),
             })?;
-            let caps = dev.query_caps().map_err(|e| failed("did not describe itself", e))?;
+            let caps =
+                dev.query_caps().map_err(|e| PlatformError::Message(message!("{path} did not describe itself: {error}", path = path, error = e)))?;
             if caps.driver != LOOPBACK_DRIVER {
-                return Err(PlatformError::Failed(format!("{path} is not a v4l2loopback device")));
+                return Err(PlatformError::Message(message!("{path} is not a v4l2loopback device", path = path)));
             }
             if !caps.capabilities.contains(Flags::VIDEO_OUTPUT) {
-                return Err(PlatformError::Failed(format!("{path} does not take video; another app may be writing to it")));
+                return Err(PlatformError::Message(message!("{path} does not take video; another app may be writing to it", path = path)));
             }
             for pixel in VirtualPixel::ALL {
                 let mut want = Format::new(width, height, FourCC::new(&pixel.fourcc()));
@@ -258,28 +272,43 @@ mod imp {
                 }
                 let Some(size) = pixel.frame_bytes(width, height) else { continue };
                 let interval = Parameters::new(Fraction::new(fps_den, fps_num));
-                let params = dev.set_params(&interval).map_err(|e| failed("did not take the frame rate", e))?;
+                let params = dev
+                    .set_params(&interval)
+                    .map_err(|e| PlatformError::Message(message!("{path} did not take the frame rate: {error}", path = path, error = e)))?;
                 if !same_rate(params.interval.numerator, params.interval.denominator, fps_den, fps_num) {
-                    return Err(PlatformError::Failed(format!(
-                        "{path} runs at {}/{} seconds a frame and the output at {fps_den}/{fps_num}",
-                        params.interval.numerator, params.interval.denominator
+                    return Err(PlatformError::Message(message!(
+                        "{path} runs at {device_num}/{device_den} seconds a frame and the output at {num}/{den}",
+                        path = path,
+                        device_num = params.interval.numerator,
+                        device_den = params.interval.denominator,
+                        num = fps_den,
+                        den = fps_num
                     )));
                 }
                 let name = caps.card.trim();
                 return Ok((Device { dev, size }, pixel, (!name.is_empty()).then(|| name.to_string())));
             }
-            Err(PlatformError::Failed(format!("{path} takes none of YUYV, NV12 or YU12 pictures at {width} x {height}")))
+            Err(PlatformError::Message(message!(
+                "{path} takes none of YUYV, NV12 or YU12 pictures at {width} x {height}",
+                path = path,
+                width = width,
+                height = height
+            )))
         }
 
         pub(super) fn write(&mut self, data: &[u8]) -> Result<bool, PlatformError> {
             if data.len() != self.size {
-                return Err(PlatformError::Failed(format!("a picture of {} bytes was ready and the camera takes {}", data.len(), self.size)));
+                return Err(PlatformError::Message(message!(
+                    "a picture of {bytes} bytes was ready and the camera takes {size}",
+                    bytes = data.len(),
+                    size = self.size
+                )));
             }
             match self.dev.write(data) {
                 Ok(n) if n == data.len() => Ok(true),
-                Ok(n) => Err(PlatformError::Failed(format!("the camera took {n} of {} bytes", data.len()))),
+                Ok(n) => Err(PlatformError::Message(message!("the camera took {taken} of {bytes} bytes", taken = n, bytes = data.len()))),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => Ok(false),
-                Err(e) => Err(PlatformError::Failed(format!("the camera could not be written: {e}"))),
+                Err(e) => Err(PlatformError::Message(message!("the camera could not be written: {error}", error = e))),
             }
         }
     }

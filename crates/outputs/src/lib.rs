@@ -27,10 +27,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studiocraft_media::audio::PooledBlock;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::video::PooledFrame;
 use studiocraft_model::{Field, FieldKind, PathMode, ReconnectSettings, Settings, SettingsSchema};
-use studiocraft_plugin::{EncoderKind, Output, OutputInstance, OutputJob, OutputStatus, OwnEncoder, Plugin, PluginError, RateControl, Registry};
+use studiocraft_plugin::{
+    EncoderKind, Message, Output, OutputInstance, OutputJob, OutputStatus, OwnEncoder, Plugin, PluginError, RateControl, Registry,
+};
 
 use crate::native::Native;
 pub use crate::stream::{AutoCheck, Streaming, Target};
@@ -69,19 +72,24 @@ pub fn register_all(reg: &mut Registry) -> Result<(), PluginError> {
 /// video encoder the ffmpeg program runs.
 fn codec_args(job: &OutputJob, lossless_audio: Option<&str>) -> Result<Vec<String>, PluginError> {
     if job.video_encoder.kind() != EncoderKind::Video {
-        return Err(PluginError::Failed(format!("{} is not a video encoder", job.video_encoder.name())));
+        return Err(not_a_video_encoder(job));
     }
     let fps = f64::from(job.video.fps_num) / f64::from(job.video.fps_den.max(1));
-    let video = job
-        .video_encoder
-        .ffmpeg()
-        .ok_or_else(|| PluginError::Unavailable(format!("{} does not run inside the ffmpeg program", job.video_encoder.name())))?;
+    let video = job.video_encoder.ffmpeg().ok_or_else(|| {
+        let m = message!("{encoder} does not run inside the ffmpeg program");
+        PluginError::Unavailable(m.with("encoder", Message::plain(job.video_encoder.name())))
+    })?;
     let mut a = video.ffmpeg_args(&job.video_encoder_settings, job.rate, fps)?;
     match lossless_audio {
         Some(codec) => a.extend(["-c:a".to_string(), codec.to_string()]),
         None => a.extend(audio_args(job.audio_bitrate_kbps)),
     }
     Ok(a)
+}
+
+/// The error for a job whose video encoder writes no video.
+pub(crate) fn not_a_video_encoder(job: &OutputJob) -> PluginError {
+    PluginError::Message(message!("{encoder} is not a video encoder").with("encoder", Message::plain(job.video_encoder.name())))
 }
 
 /// The lossless audio codec for a container: FLAC in Matroska, ALAC in MP4 and QuickTime.
@@ -95,7 +103,7 @@ pub fn container_for(path: &Path) -> Result<&'static str, PluginError> {
         Some("mkv") => Ok("matroska"),
         Some("mp4") => Ok("mp4"),
         Some("mov") => Ok("mov"),
-        _ => Err(PluginError::Failed(format!("{} does not end in .mkv, .mp4 or .mov", path.display()))),
+        _ => Err(PluginError::Message(message!("{file} does not end in .mkv, .mp4 or .mov", file = path.display()))),
     }
 }
 
@@ -178,18 +186,17 @@ impl Output for Recording {
         }
         let container = container_for(path)?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| PluginError::Failed(format!("the folder {} could not be created: {e}", dir.display())))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| PluginError::Message(message!("the folder {path} could not be created: {error}", path = dir.display(), error = e)))?;
         }
         let target = path.display().to_string();
         if job.video_encoder.ffmpeg().is_none() {
             if job.video_encoder.kind() != EncoderKind::Video {
-                return Err(PluginError::Failed(format!("{} is not a video encoder", job.video_encoder.name())));
+                return Err(not_a_video_encoder(&job));
             }
             if container != "matroska" {
-                return Err(PluginError::Failed(format!(
-                    "{} records MKV files only; choose MKV as the format in Settings › Output",
-                    job.video_encoder.name()
-                )));
+                let m = message!("{encoder} records MKV files only; choose MKV as the format in Settings › Output");
+                return Err(PluginError::Message(m.with("encoder", Message::plain(job.video_encoder.name()))));
             }
             return Ok(Box::new(Running { backend: Backend::Native(Native::start(&job, path)?), target }));
         }
@@ -240,7 +247,7 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
     };
     let most = craft_packet::MAX_SUBSCRIBERS;
     if list.len() > most {
-        return Err(PluginError::Failed(format!("a stream can have at most {most} destinations, not {}", list.len())));
+        return Err(PluginError::Message(message!("a stream can have at most {most} destinations, not {count}", most = most, count = list.len())));
     }
     list.iter()
         .enumerate()
@@ -249,17 +256,17 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
                 match d.get(key) {
                     None | Some(serde_json::Value::Null) => Ok(String::new()),
                     Some(serde_json::Value::String(s)) => Ok(s.clone()),
-                    Some(_) => Err(PluginError::Failed(format!("destination {} has a {key} that is not text", i + 1))),
+                    Some(_) => Err(PluginError::Message(message!("destination {n} has a {key} that is not text", n = i + 1, key = key))),
                 }
             };
             let enabled = match d.get("enabled") {
                 None => true,
-                Some(v) => {
-                    v.as_bool().ok_or_else(|| PluginError::Failed(format!("destination {} has an enabled flag that is not true or false", i + 1)))?
-                }
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| PluginError::Message(message!("destination {n} has an enabled flag that is not true or false", n = i + 1)))?,
             };
             if !d.is_object() {
-                return Err(PluginError::Failed(format!("destination {} is not an object", i + 1)));
+                return Err(PluginError::Message(message!("destination {n} is not an object", n = i + 1)));
             }
             Ok(Target { id: text("id")?, server: text("server")?, key: text("key")?, enabled, encoder: own_encoder(d, i)? })
         })
@@ -270,18 +277,27 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
 /// itself; `None` when absent or null. A value of the wrong type is an error; `settings` may be
 /// left out for the encoder's defaults.
 fn own_encoder(d: &serde_json::Value, i: usize) -> Result<Option<OwnEncoder>, PluginError> {
-    let bad = |what: &str| PluginError::Failed(format!("destination {} has an own_encoder {what}", i + 1));
+    let n = i + 1;
     let o = match d.get("own_encoder") {
         None | Some(serde_json::Value::Null) => return Ok(None),
         Some(serde_json::Value::Object(o)) => o,
-        Some(_) => return Err(bad("that is not an object")),
+        Some(_) => return Err(PluginError::Message(message!("destination {n} has an own_encoder that is not an object", n = n))),
     };
-    let encoder = o.get("id").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| bad("without an encoder id"))?;
-    let kbps = o.get("kbps").and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("without a bitrate"))?;
+    let encoder = o
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PluginError::Message(message!("destination {n} has an own_encoder without an encoder id", n = n)))?;
+    let kbps = o
+        .get("kbps")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|k| u32::try_from(k).ok())
+        .ok_or_else(|| PluginError::Message(message!("destination {n} has an own_encoder without a bitrate", n = n)))?;
     let settings = match o.get("settings") {
         None | Some(serde_json::Value::Null) => Settings::new(),
-        Some(v @ serde_json::Value::Object(_)) => serde_json::from_value(v.clone()).map_err(|_| bad("whose settings cannot be read"))?,
-        Some(_) => return Err(bad("whose settings are not an object")),
+        Some(v @ serde_json::Value::Object(_)) => serde_json::from_value(v.clone())
+            .map_err(|_| PluginError::Message(message!("destination {n} has an own_encoder whose settings cannot be read", n = n)))?,
+        Some(_) => return Err(PluginError::Message(message!("destination {n} has an own_encoder whose settings are not an object", n = n))),
     };
     Ok(Some(OwnEncoder { encoder: encoder.to_string(), settings, kbps }))
 }
@@ -300,10 +316,9 @@ pub fn stream_reconnect(settings: &Settings) -> Result<ReconnectSettings, Plugin
     }
     for (key, field) in [("first_delay_s", &mut r.first_delay_s), ("max_delay_s", &mut r.max_delay_s), ("max_tries", &mut r.max_tries)] {
         if let Some(v) = obj.get(key) {
-            *field = v
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| PluginError::Failed(format!("the reconnect setting {key} is not a whole number from 0 to {}", u32::MAX)))?;
+            *field = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| {
+                PluginError::Message(message!("the reconnect setting {key} is not a whole number from 0 to {max}", key = key, max = u32::MAX))
+            })?;
         }
     }
     r.check().map_err(PluginError::Failed)?;
@@ -328,7 +343,7 @@ pub fn stream_checks(settings: &Settings) -> Result<AutoCheck, PluginError> {
             let service = match d.get("service") {
                 None => continue,
                 Some(serde_json::Value::String(s)) => s,
-                Some(_) => return Err(PluginError::Failed(format!("destination {} has a service that is not text", i + 1))),
+                Some(_) => return Err(PluginError::Message(message!("destination {n} has a service that is not text", n = i + 1))),
             };
             let id = d.get("id").and_then(|v| v.as_str()).unwrap_or_default();
             if let Some(s) = studiocraft_model::services::service(service) {
@@ -349,7 +364,7 @@ pub fn stream_copy(settings: &Settings) -> Result<Option<PathBuf>, PluginError> 
         Some(_) => return Err(PluginError::Failed("the stream's copy setting is not a file name".into())),
     };
     if container_for(&path)? != "matroska" {
-        return Err(PluginError::Failed(format!("the copy of a stream is an MKV file, and {} is not one", path.display())));
+        return Err(PluginError::Message(message!("the copy of a stream is an MKV file, and {file} is not one", file = path.display())));
     }
     Ok(Some(path))
 }

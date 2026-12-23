@@ -17,7 +17,7 @@ use studiocraft_model::{Destination, KeyRef, ReconnectSettings, StreamSettings, 
 use studiocraft_plugin::{Cause, DestinationState, DestinationStatus, Failure};
 use studiocraft_studio::HARDWARE_ENCODER as HARDWARE;
 use studiocraft_studio::OutputKind;
-use studiocraft_studio::diagnose::{Check, CheckState, Diagnosis, Evidence, Handshake, Outcome, Verdict};
+use studiocraft_studio::diagnose::{Check, CheckState, Diagnosis, Evidence, Outcome, Verdict};
 use studiocraft_studio::ingests::{self, IngestServer, ListState};
 
 use crate::i18n::Msg;
@@ -265,7 +265,7 @@ pub(crate) fn status_detail(running: bool, live: Option<&DestinationState>) -> O
         ) => failure,
         _ => return None,
     };
-    let mut text = Msg::plain(failure.detail.as_str()).shown();
+    let mut text = Msg::from(failure.detail.clone()).shown();
     for a in &failure.addresses {
         text.push('\n');
         let cause = match a.cause {
@@ -332,21 +332,7 @@ pub(crate) struct View<'a> {
 
 /// What a check of a destination found, in the interface language.
 pub(crate) fn verdict_msg(d: &Diagnosis) -> Msg {
-    let (template, mut args) = d.message();
-    for (k, v) in &mut args {
-        match (*k, d.reason, &d.handshake) {
-            ("reason", Some(c), _) => *v = cause_text(c).to_string(),
-            ("detail", _, Some(h)) => *v = handshake_text(h),
-            _ => {}
-        }
-    }
-    Msg::new(template, args)
-}
-
-/// What a port answered to the RTMP handshake, in the interface language.
-pub(crate) fn handshake_text(h: &Handshake) -> String {
-    let (template, args) = h.message();
-    Msg::new(template, args).shown()
+    Msg::from(d.message())
 }
 
 /// What one evidence line checked, in the interface language.
@@ -381,10 +367,10 @@ pub(crate) fn outcome_text(o: Outcome) -> &'static str {
 
 /// One evidence line of a check, in the interface language.
 pub(crate) fn evidence_text(e: &Evidence) -> String {
-    let answered = e.handshake.as_ref().map(handshake_text);
-    let detail = answered.as_deref().unwrap_or(e.detail.as_str());
-    let args = [("check", check_text(e.check)), ("target", e.target.as_str()), ("outcome", outcome_text(e.outcome)), ("detail", detail)];
-    let template = match (e.target.is_empty(), e.detail.is_empty()) {
+    let no_detail = e.detail.template().is_empty();
+    let detail = if no_detail { String::new() } else { Msg::from(e.detail.clone()).shown() };
+    let args = [("check", check_text(e.check)), ("target", e.target.as_str()), ("outcome", outcome_text(e.outcome)), ("detail", detail.as_str())];
+    let template = match (e.target.is_empty(), no_detail) {
         (true, true) => tl!("{check}: {outcome}"),
         (true, false) => tl!("{check}: {outcome} ({detail})"),
         (false, true) => tl!("{check} {target}: {outcome}"),
@@ -398,20 +384,20 @@ fn listed_check(state: &CheckState) -> Value {
     match state {
         CheckState::Running { automatic } => json!({"state": "running", "automatic": automatic}),
         CheckState::Done(d) => {
-            let (template, args) = d.message();
-            let args: serde_json::Map<String, Value> = args.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+            let message = d.message();
+            let args: serde_json::Map<String, Value> = message.args().iter().map(|(k, v)| (k.to_string(), json!(v.to_string()))).collect();
             let evidence: Vec<Value> = d
                 .evidence
                 .iter()
-                .map(|e| json!({"check": e.check.id(), "target": e.target, "outcome": e.outcome.id(), "detail": e.detail}))
+                .map(|e| json!({"check": e.check.id(), "target": e.target, "outcome": e.outcome.id(), "detail": e.detail.to_string()}))
                 .collect();
             let at_ms = d.at.duration_since(UNIX_EPOCH).map_or(0, |t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX));
             json!({
                 "state": "done",
                 "automatic": d.automatic,
                 "verdict": d.verdict.id(),
-                "message": d.english(),
-                "template": template,
+                "message": message.to_string(),
+                "template": message.template(),
                 "args": args,
                 "evidence": evidence,
                 "at_ms": at_ms,
@@ -695,7 +681,7 @@ fn ingest_choice(ui: &mut Ui, e: &mut Edit, svc: &'static Service, state: Option
         Some(ListState::Failed(error)) => {
             ui.vertical(|ui| {
                 list_button(ui, acts);
-                let text = craft_i18n::fmt(tl!("The list could not be read: {error}"), &[("error", error)]);
+                let text = craft_i18n::fmt(tl!("The list could not be read: {error}"), &[("error", &Msg::from(error.clone()).shown())]);
                 ui.colored_label(theme::palette(ui.ctx()).warn, RichText::new(text).small());
             });
         }
@@ -711,7 +697,7 @@ fn listed_ingests(svc: &Service, state: &ListState) -> Value {
             let servers: Vec<Value> = list.iter().map(|s| json!({"name": s.name, "server": s.server})).collect();
             json!({"service": svc.id, "state": "ready", "servers": servers})
         }
-        ListState::Failed(error) => json!({"service": svc.id, "state": "failed", "error": error}),
+        ListState::Failed(error) => json!({"service": svc.id, "state": "failed", "error": error.to_string()}),
     }
 }
 
@@ -1094,7 +1080,7 @@ fn listed(d: &Destination, running: bool, live: Option<&DestinationState>, held:
     };
     v["status"] = json!(status);
     if let Some(f) = failure {
-        v["error"] = json!(f.detail);
+        v["error"] = json!(f.detail.to_string());
         v["cause"] = json!(f.cause.id());
         if !f.addresses.is_empty() {
             let each: Vec<Value> = f.addresses.iter().map(|a| json!({"address": a.address, "cause": a.cause.id(), "error": a.detail})).collect();
@@ -1334,7 +1320,7 @@ impl StudioApp {
                     ));
                 };
                 let retry = opt_bool(cmd, "retry")?.unwrap_or(false);
-                let state = ingests::lists().request(svc, retry, || {}).map_err(Msg::plain)?;
+                let state = ingests::lists().request(svc, retry, || {})?;
                 Ok(listed_ingests(svc, &state))
             }
             "stream.destination_add" => {

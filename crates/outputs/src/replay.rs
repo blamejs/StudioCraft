@@ -26,11 +26,12 @@ use std::time::{Duration, Instant};
 use craft_media::matroska::{MkvWriter, MuxOptions, TrackSpec};
 use crossbeam_queue::ArrayQueue;
 use studiocraft_media::audio::PooledBlock;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::PooledFrame;
 use studiocraft_model::{Field, FieldKind, ReplaySettings, Settings, SettingsSchema};
-use studiocraft_plugin::{EncoderKind, Output, OutputInstance, OutputJob, OutputStatus, Plugin, PluginError, ReplayClip};
+use studiocraft_plugin::{EncoderKind, Message, Output, OutputInstance, OutputJob, OutputStatus, Plugin, PluginError, ReplayClip};
 
 use crate::native::{DISK_WAIT, Item, Native, PacketQueue, QUEUE_BYTES, QUEUE_SPAN_NS, Sink, Track, writing_app};
 use crate::writer::IDLE;
@@ -188,7 +189,7 @@ struct RingSink {
 }
 
 impl Sink for RingSink {
-    fn write(&mut self, item: Item) -> Result<(), String> {
+    fn write(&mut self, item: Item) -> Result<(), Message> {
         let Item { track, order_ns, pts_ns, keyframe, data, .. } = item;
         self.ring.push(Held { track, order_ns, pts_ns, keyframe, data: Arc::new(data) });
         self.stats.bytes.store(self.ring.bytes() as u64, Ordering::Relaxed);
@@ -201,7 +202,7 @@ impl Sink for RingSink {
             let _ = answer.push(self.ring.snapshot());
         }
     }
-    fn finish(self: Box<Self>) -> Result<(), String> {
+    fn finish(self: Box<Self>) -> Result<(), Message> {
         // Dropping answers the saves still waiting.
         Ok(())
     }
@@ -265,7 +266,7 @@ impl OutputInstance for ReplayBuffer {
         self.requests
             .asked
             .push(Arc::clone(&answer))
-            .map_err(|_| PluginError::Failed(format!("{MAX_SAVES} replays are already being saved; try again when one is done")))?;
+            .map_err(|_| PluginError::Message(message!("{count} replays are already being saved; try again when one is done", count = MAX_SAVES)))?;
         Ok(Box::new(PendingClip { answer, requests: Arc::clone(&self.requests), tracks: self.tracks.clone() }))
     }
 }
@@ -305,7 +306,8 @@ impl PendingClip {
 impl ReplayClip for PendingClip {
     fn write(self: Box<Self>, path: &Path) -> Result<(), PluginError> {
         let clip = self.clip()?;
-        let failed = |e: String| PluginError::Failed(format!("the replay could not be written to {}: {e}", path.display()));
+        let failed =
+            |e: String| PluginError::Message(message!("the replay could not be written to {file}: {error}", file = path.display(), error = e));
         let file = File::create(path).map_err(|e| failed(e.to_string()))?;
         let written = mux_clip(BufWriter::with_capacity(1 << 20, file), self.tracks, &clip)
             .and_then(|w| w.into_inner().map_err(|e| e.error().to_string()))
@@ -334,10 +336,14 @@ pub(crate) fn mux_clip<W: Write + Seek>(w: W, tracks: Vec<TrackSpec>, clip: &Cli
 /// is not a whole number in `range` is an error.
 fn whole(settings: &Settings, key: &str, range: std::ops::RangeInclusive<u32>, default: u32) -> Result<u32, PluginError> {
     let Some(v) = settings.get(key) else { return Ok(default) };
-    v.as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| range.contains(n))
-        .ok_or_else(|| PluginError::Failed(format!("the replay buffer's `{key}` must be a whole number from {} to {}", range.start(), range.end())))
+    v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| range.contains(n)).ok_or_else(|| {
+        PluginError::Message(message!(
+            "the replay buffer's `{key}` must be a whole number from {min} to {max}",
+            key = key,
+            min = range.start(),
+            max = range.end()
+        ))
+    })
 }
 
 /// The replay buffer output.
@@ -363,7 +369,8 @@ impl Plugin for Replay {
 impl Output for Replay {
     fn start(&self, settings: &Settings, job: OutputJob) -> Result<Box<dyn OutputInstance>, PluginError> {
         if job.video_encoder.kind() != EncoderKind::Video || job.video_encoder.ffmpeg().is_some() {
-            return Err(PluginError::Failed(format!("the replay buffer runs on the built-in H.264 encoder, not {}", job.video_encoder.name())));
+            let m = message!("the replay buffer runs on the built-in H.264 encoder, not {encoder}");
+            return Err(PluginError::Message(m.with("encoder", Message::plain(job.video_encoder.name()))));
         }
         let d = ReplaySettings::default();
         let seconds = whole(settings, "seconds", ReplaySettings::SECONDS, d.seconds)?;

@@ -25,11 +25,12 @@ use portable_atomic::AtomicU128;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{BLOCK_FRAMES, CHANNELS, PooledBlock, SAMPLE_RATE};
 use studiocraft_media::clock::duration_of;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame};
 use studiocraft_platform::ffmpeg;
-use studiocraft_plugin::{OutputJob, OutputStatus, PluginError};
+use studiocraft_plugin::{Message, OutputJob, OutputStatus, PluginError};
 
 /// How far, in seconds, a gap in one stream is filled past what the other stream has written,
 /// by repeating frames or inserting silence. The rest of a longer gap in both streams (the
@@ -48,7 +49,7 @@ struct Shared {
     started: AtomicBool,
     /// Late frames dropped by the writer (queue overflows are counted by the queue).
     late: AtomicU64,
-    failure: Mutex<Option<String>>,
+    failure: Mutex<Option<Message>>,
     /// When `failure` was set.
     failed_at: Mutex<Option<Instant>>,
     /// The last line ffmpeg reported that was not progress.
@@ -160,13 +161,13 @@ const COMPONENT_LINES: usize = 16;
 
 /// Why ffmpeg ended with exit status `code`: the components' error lines when ffmpeg ended with
 /// another line after them, then the last line.
-fn ended_text(shared: &Shared, code: impl std::fmt::Display) -> String {
+fn ended_text(shared: &Shared, code: impl std::fmt::Display) -> Message {
     let last = shared.last_message.lock().map(|m| m.clone()).unwrap_or_default();
     let component = shared.component_message.lock().map(|m| m.join("; ")).unwrap_or_default();
     match (component.is_empty() || component == last, last.is_empty()) {
-        (_, true) => format!("ffmpeg stopped unexpectedly ({code})"),
-        (true, false) => format!("ffmpeg stopped: {last}"),
-        (false, false) => format!("ffmpeg stopped: {component}; {last}"),
+        (_, true) => message!("ffmpeg stopped unexpectedly ({status})", status = code),
+        (true, false) => message!("ffmpeg stopped: {error}", error = last),
+        (false, false) => message!("ffmpeg stopped: {error}", error = format!("{component}; {last}")),
     }
 }
 
@@ -191,13 +192,13 @@ fn failure_ready(exited: bool, log_read: bool, since: Option<Duration>) -> bool 
 
 /// A writer's `failure` (ffmpeg stopped reading its input) with the components' error lines and
 /// ffmpeg's last line, which say why when an encoder or its device failed.
-fn failure_text(shared: &Shared, failure: String) -> String {
+fn failure_text(shared: &Shared, failure: Message) -> Message {
     let mut lines = shared.component_message.lock().map(|m| m.clone()).unwrap_or_default();
     let last = shared.last_message.lock().map(|m| m.clone()).unwrap_or_default();
     if !last.is_empty() && !lines.contains(&last) {
         lines.push(last);
     }
-    if lines.is_empty() { failure } else { format!("{failure}: {}", lines.join("; ")) }
+    if lines.is_empty() { failure } else { message!("{failure}: {error}", error = lines.join("; ")).with("failure", failure) }
 }
 
 /// `line` with every occurrence of `secret` replaced by `***`.
@@ -206,7 +207,7 @@ fn redact(line: &str, secret: &str) -> String {
 }
 
 impl Shared {
-    fn fail(&self, message: String) {
+    fn fail(&self, message: Message) {
         if let Ok(mut f) = self.failure.lock()
             && f.is_none()
         {
@@ -216,7 +217,7 @@ impl Shared {
 
     /// [`Shared::fail`] for a pipe ffmpeg stopped reading; ffmpeg's error lines that say why may
     /// still come.
-    fn fail_pipe(&self, message: String) {
+    fn fail_pipe(&self, message: Message) {
         if let Ok(mut f) = self.failure.lock()
             && f.is_none()
         {
@@ -242,7 +243,9 @@ pub(crate) fn audio_stream_count(job: &OutputJob) -> Result<usize, PluginError> 
     match job.audio_streams.len() {
         0 => Ok(1),
         n if n <= MAX_AUDIO_STREAMS => Ok(n),
-        n => Err(PluginError::Failed(format!("a recording can write at most {MAX_AUDIO_STREAMS} audio tracks, not {n}"))),
+        n => {
+            Err(PluginError::Message(message!("a recording can write at most {most} audio tracks, not {count}", most = MAX_AUDIO_STREAMS, count = n)))
+        }
     }
 }
 
@@ -379,16 +382,16 @@ impl Writer {
     pub fn start(job: &OutputJob, codec_args: &[String], output_args: &[String], secret: &str) -> Result<Writer, PluginError> {
         let streams = audio_stream_count(job)?;
         if !Path::new(&job.ffmpeg).is_file() {
-            return Err(PluginError::Unavailable(format!("ffmpeg was not found at {}", job.ffmpeg.display())));
+            return Err(PluginError::Unavailable(message!("ffmpeg was not found at {path}", path = job.ffmpeg.display())));
         }
-        let (audio_reader, audio_pipe) = std::io::pipe().map_err(|e| PluginError::Failed(format!("no pipe for audio: {e}")))?;
+        let (audio_reader, audio_pipe) = std::io::pipe().map_err(|e| PluginError::Message(message!("no pipe for audio: {error}", error = e)))?;
         let mut cmd = ffmpeg::command(&job.ffmpeg);
         cmd.args(input_args(job)).args(codec_args).args(output_args).stdin(Stdio::piped()).stdout(Stdio::from(audio_reader)).stderr(Stdio::piped());
         let spawned = cmd.spawn();
         // The command holds this process's copy of the audio pipe's read end. Dropping it leaves
         // ffmpeg the only reader, so a write fails once ffmpeg has exited.
         drop(cmd);
-        let mut child = spawned.map_err(|e| PluginError::Failed(format!("ffmpeg could not be started: {e}")))?;
+        let mut child = spawned.map_err(|e| PluginError::Message(message!("ffmpeg could not be started: {error}", error = e)))?;
         let (stdin, stderr) = (child.stdin.take(), child.stderr.take());
         let (Some(stdin), Some(stderr)) = (stdin, stderr) else {
             let _ = child.kill();
@@ -462,7 +465,7 @@ impl Writer {
         if self.shared.started.load(Ordering::Relaxed) { OutputStatus::Running } else { OutputStatus::Starting }
     }
 
-    fn ended_message(&self, code: std::process::ExitStatus) -> String {
+    fn ended_message(&self, code: std::process::ExitStatus) -> Message {
         ended_text(&self.shared, code)
     }
 
@@ -470,7 +473,7 @@ impl Writer {
     pub fn stop(&mut self) -> Result<(), PluginError> {
         if let Some(s) = &self.finished {
             return match s {
-                OutputStatus::Failed(e) => Err(PluginError::Failed(e.clone())),
+                OutputStatus::Failed(e) => Err(PluginError::Message(e.clone())),
                 _ => Ok(()),
             };
         }
@@ -521,18 +524,18 @@ impl Writer {
         }
         let result = match exited {
             Ok(code) if code.success() => Ok(()),
-            Ok(code) => Err(PluginError::Failed(self.ended_message(code))),
+            Ok(code) => Err(PluginError::Message(self.ended_message(code))),
             Err(e) => Err(e),
         };
         // A writer thread can fail while it finishes its queue after the stop.
         let failed_writing = self.shared.failure.lock().ok().and_then(|f| f.clone()).map(|f| failure_text(&self.shared, f));
         let result = match (failed_before, failed_writing, result) {
-            (OutputStatus::Failed(e), _, _) | (_, Some(e), _) => Err(PluginError::Failed(e)),
+            (OutputStatus::Failed(e), _, _) | (_, Some(e), _) => Err(PluginError::Message(e)),
             (_, None, r) => r,
         };
         self.finished = Some(match &result {
             Ok(()) => OutputStatus::Stopped,
-            Err(e) => OutputStatus::Failed(e.to_string()),
+            Err(e) => OutputStatus::Failed(e.clone().into()),
         });
         result
     }
@@ -628,6 +631,11 @@ pub(crate) fn audio_step(secs: f64, written: i64, frames: i64, rate: f64, timeli
     }
 }
 
+/// The failure for a video frame of `bytes` bytes in an output whose frames have `expected`.
+pub(crate) fn wrong_frame_size(bytes: usize, expected: usize) -> Message {
+    message!("a video frame of {bytes} bytes does not have the output's size ({expected} bytes)", bytes = bytes, expected = expected)
+}
+
 /// Writes the frames to `stdin`, ffmpeg's video input, until a stop.
 fn write_video(mut stdin: impl Write, q: &Fifo<Arc<PooledFrame>>, shared: &Shared, stats: &EncoderStats, start: Tick, fps: f64, frame_bytes: usize) {
     let mut next = 0u64;
@@ -648,7 +656,7 @@ fn write_video(mut stdin: impl Write, q: &Fifo<Arc<PooledFrame>>, shared: &Share
             continue;
         };
         if frame.data.len() != frame_bytes {
-            shared.fail(format!("a video frame of {} bytes does not have the output's size ({frame_bytes} bytes)", frame.data.len()));
+            shared.fail(wrong_frame_size(frame.data.len(), frame_bytes));
             return;
         }
         let Some(secs) = seconds_since(start, frame.pts) else { continue };
@@ -1137,7 +1145,7 @@ mod tests {
         let mut sink = Vec::new();
         write_video(&mut sink, &q, &shared, &stats, Tick(0), 10.0, frame_bytes);
         assert_eq!(sink.len(), frame_bytes, "only the frame of the output's size is written");
-        let failure = shared.failure.lock().unwrap().clone().unwrap_or_default();
+        let failure = shared.failure.lock().unwrap().as_ref().map(ToString::to_string).unwrap_or_default();
         assert!(failure.contains("does not have the output's size"), "{failure:?}");
     }
 
@@ -1155,7 +1163,7 @@ mod tests {
         read_log(text.as_bytes(), &shared, &stats);
         assert_eq!(stats.bytes.load(Ordering::Relaxed), 4096);
         assert_eq!(*shared.last_message.lock().unwrap(), "rtmp://x: Connection refused");
-        assert_eq!(ended_text(&shared, 1), "ffmpeg stopped: rtmp://x: Connection refused");
+        assert_eq!(ended_text(&shared, 1).to_string(), "ffmpeg stopped: rtmp://x: Connection refused");
     }
 
     #[test]
@@ -1164,22 +1172,22 @@ mod tests {
         let text = "[in#0 @ 0x3] Error during demuxing\n[h264_nvenc @ 0x1] Failed locking bitstream buffer: out of memory\n[out#0/mp4 @ 0x2] Error writing trailer\nConversion failed!\n";
         read_log(text.as_bytes(), &shared, &EncoderStats::default());
         let components = "[in#0 @ 0x3] Error during demuxing; [h264_nvenc @ 0x1] Failed locking bitstream buffer: out of memory; [out#0/mp4 @ 0x2] Error writing trailer";
-        assert_eq!(ended_text(&shared, 1), format!("ffmpeg stopped: {components}; Conversion failed!"));
-        assert_eq!(ended_text(&Shared::default(), 1), "ffmpeg stopped unexpectedly (1)");
+        assert_eq!(ended_text(&shared, 1).to_string(), format!("ffmpeg stopped: {components}; Conversion failed!"));
+        assert_eq!(ended_text(&Shared::default(), 1).to_string(), "ffmpeg stopped unexpectedly (1)");
         assert_eq!(
-            failure_text(&shared, "ffmpeg stopped reading video".into()),
+            failure_text(&shared, "ffmpeg stopped reading video".into()).to_string(),
             format!("ffmpeg stopped reading video: {components}; Conversion failed!")
         );
         let plain = Shared::default();
         read_log(b"Cannot load nvcuda.dll\n".as_slice(), &plain, &EncoderStats::default());
-        assert_eq!(failure_text(&plain, "ffmpeg stopped reading video".into()), "ffmpeg stopped reading video: Cannot load nvcuda.dll");
+        assert_eq!(failure_text(&plain, "ffmpeg stopped reading video".into()).to_string(), "ffmpeg stopped reading video: Cannot load nvcuda.dll");
         let many = Shared::default();
         let log: String = (0..40).map(|n| format!("[c{n} @ 1] e\n[c0 @ 1] e\n")).collect();
         read_log(log.as_bytes(), &many, &EncoderStats::default());
         let kept = many.component_message.lock().unwrap().clone();
         assert_eq!(kept.len(), COMPONENT_LINES, "a repeated line is kept once");
         assert_eq!(kept[1], "[c1 @ 1] e");
-        assert_eq!(failure_text(&Shared::default(), "ffmpeg stopped reading audio".into()), "ffmpeg stopped reading audio");
+        assert_eq!(failure_text(&Shared::default(), "ffmpeg stopped reading audio".into()).to_string(), "ffmpeg stopped reading audio");
     }
 
     #[test]

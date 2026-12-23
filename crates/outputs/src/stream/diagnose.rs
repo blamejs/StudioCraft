@@ -37,9 +37,10 @@ use std::time::{Duration, SystemTime};
 
 use craft_rtmp::Endpoint;
 use serde_json::Value;
+use studiocraft_media::message;
 use studiocraft_model::services::Service;
 use studiocraft_platform::net::Route;
-use studiocraft_plugin::{Cause, Failure};
+use studiocraft_plugin::{Cause, Failure, Message};
 
 use super::timed::{self, Polled, TimedSender};
 use super::{ALL_LOOKUPS, Clock, LOOKUP_WAIT, MAX_ALL_LOOKUPS, SystemClock, lock, reserve};
@@ -246,11 +247,9 @@ pub struct Evidence {
     /// The host, address or variable it looked at; empty for the route to any address.
     pub target: String,
     pub outcome: Outcome,
-    /// What the system or the server reported, in English.
-    pub detail: String,
-    /// What the port answered, for a [`Check::Handshake`] line that is not a completed or
-    /// unfinished handshake; `detail` holds it in English.
-    pub handshake: Option<Handshake>,
+    /// What the system or the server reported, or what the port answered to the RTMP handshake;
+    /// empty when there is nothing to add. The system's own text in it is in English.
+    pub detail: Message,
 }
 
 /// What a check found: its verdict, with the values its message names, and the evidence.
@@ -271,10 +270,9 @@ pub struct Diagnosis {
     pub status: Option<String>,
     /// Why the certificate was refused, for [`Verdict::CertificateNotAccepted`].
     pub reason: Option<Cause>,
-    /// The last failure's or the lookup's error, in English.
-    pub detail: String,
-    /// What the port answered, for [`Verdict::NotStreamServer`]; `detail` holds it in English.
-    pub handshake: Option<Handshake>,
+    /// The last failure's or the lookup's error, or what the port answered, for
+    /// [`Verdict::NotStreamServer`]. The system's own text in it is in English.
+    pub detail: Message,
     /// At most [`MAX_EVIDENCE`] lines.
     pub evidence: Vec<Evidence>,
     /// When the check reported.
@@ -284,102 +282,104 @@ pub struct Diagnosis {
 }
 
 impl Diagnosis {
-    /// The verdict's message: an English template with `{name}` placeholders, and their values,
-    /// to be translated when shown. A certificate's `reason` is English text for [`Diagnosis::reason`],
-    /// which the window shows in its own words.
-    pub fn message(&self) -> (&'static str, Vec<(&'static str, String)>) {
-        let host = ("host", self.host.clone());
-        let port = ("port", self.port.to_string());
-        let service = ("service", self.service.clone().unwrap_or_default());
+    /// The verdict's message, which the interface translates.
+    pub fn message(&self) -> Message {
+        let (host, port, detail) = (&self.host, self.port, self.detail.clone());
+        let service = self.service.as_deref().unwrap_or_default();
         match self.verdict {
-            Verdict::NoNetwork => ("This computer has no network route", vec![]),
-            Verdict::NameNotFound => ("The server name {host} does not exist; check the server address", vec![host]),
-            Verdict::DnsNoAnswer => ("The DNS server did not answer for {host}", vec![host]),
-            Verdict::LookupFailed => ("The server name {host} could not be looked up: {detail}", vec![host, ("detail", self.detail.clone())]),
-            Verdict::Rejected => ("The server refused the stream; check the stream key and the server address", vec![]),
-            Verdict::CertificateNotAccepted => (
+            Verdict::NoNetwork => message!("This computer has no network route"),
+            Verdict::NameNotFound => message!("The server name {host} does not exist; check the server address", host = host),
+            Verdict::DnsNoAnswer => message!("The DNS server did not answer for {host}", host = host),
+            Verdict::LookupFailed => message!("The server name {host} could not be looked up: {detail}", host = host).with("detail", detail),
+            Verdict::Rejected => message!("The server refused the stream; check the stream key and the server address"),
+            Verdict::CertificateNotAccepted => message!(
                 "The secure connection to {host} was not accepted ({reason}). The server address may be wrong, the server's certificate may be \
                  faulty, this computer's clock may be wrong, or something on this network may be intercepting secure connections",
-                vec![host, ("reason", certificate_reason(self.reason.unwrap_or(Cause::CertificateNotAccepted)).to_string())],
-            ),
-            Verdict::ServiceReportsProblem => (
+                host = host
+            )
+            .with("reason", certificate_reason(self.reason.unwrap_or(Cause::CertificateNotAccepted))),
+            Verdict::ServiceReportsProblem => message!(
                 "{service} reports a problem with {component}: {status}. This server may also be affected",
-                vec![service, ("component", self.component.clone().unwrap_or_default()), ("status", self.status.clone().unwrap_or_default())],
+                service = service,
+                component = self.component.as_deref().unwrap_or_default(),
+                status = self.status.as_deref().unwrap_or_default()
             ),
-            Verdict::NotStreamServer if self.tls => (
+            Verdict::NotStreamServer if self.tls => message!(
                 "{host} takes a secure connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may \
                  be wrong, the stream server behind it may not be working, or something on this network may be answering in its place",
-                vec![host, port, ("detail", self.detail.clone())],
-            ),
-            Verdict::NotStreamServer => (
+                host = host,
+                port = port
+            )
+            .with("detail", detail),
+            Verdict::NotStreamServer => message!(
                 "{host} takes a connection on port {port}, but does not answer as a stream server: {detail}. The server address or port may be \
                  wrong, the stream server behind it may not be working, or something on this network may be answering in its place",
-                vec![host, port, ("detail", self.detail.clone())],
+                host = host,
+                port = port
+            )
+            .with("detail", detail),
+            Verdict::IngestNotAnsweringOtherDoes => message!(
+                "{host} cannot be reached from this network, but {other} can",
+                host = host,
+                other = self.other.as_deref().unwrap_or_default()
             ),
-            Verdict::IngestNotAnsweringOtherDoes => {
-                ("{host} cannot be reached from this network, but {other} can", vec![host, ("other", self.other.clone().unwrap_or_default())])
-            }
-            Verdict::PortNotAnswering443Does => {
-                ("{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}", vec![host, port])
-            }
-            Verdict::Refused => {
-                ("{host} refused the connection on port {port}; nothing on that server accepts connections on that port", vec![host, port])
-            }
-            Verdict::ServiceNotAnswering => (
+            Verdict::PortNotAnswering443Does => message!(
+                "{host} answers on port 443 but not on port {port}. This network or the server may be blocking port {port}",
+                host = host,
+                port = port
+            ),
+            Verdict::Refused => message!(
+                "{host} refused the connection on port {port}; nothing on that server accepts connections on that port",
+                host = host,
+                port = port
+            ),
+            Verdict::ServiceNotAnswering => message!(
                 "None of the servers of {service} that were tried answer from this network. The service may be down, or something between this \
                  network and the service may be blocking it",
-                vec![service],
+                service = service
             ),
-            Verdict::ServerNotAnswering => {
-                ("{host} does not answer on port {port}. The server may be down, or this network may be blocking it", vec![host, port])
-            }
-            Verdict::ConnectsThenFails if self.tls => (
+            Verdict::ServerNotAnswering => message!(
+                "{host} does not answer on port {port}. The server may be down, or this network may be blocking it",
+                host = host,
+                port = port
+            ),
+            Verdict::ConnectsThenFails if self.tls => message!(
                 "A secure connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}",
-                vec![host, port, ("detail", self.detail.clone())],
-            ),
-            Verdict::ConnectsThenFails => (
+                host = host,
+                port = port
+            )
+            .with("detail", detail),
+            Verdict::ConnectsThenFails => message!(
                 "A connection to {host} on port {port} succeeds; the failure came after that, while the stream was set up or sent: {detail}",
-                vec![host, port, ("detail", self.detail.clone())],
-            ),
-            Verdict::Reachable if self.tls => ("A secure connection to {host} on port {port} succeeds", vec![host, port]),
-            Verdict::Reachable => ("A connection to {host} on port {port} succeeds", vec![host, port]),
-            Verdict::Unknown => ("The cause could not be determined", vec![]),
+                host = host,
+                port = port
+            )
+            .with("detail", detail),
+            Verdict::Reachable if self.tls => message!("A secure connection to {host} on port {port} succeeds", host = host, port = port),
+            Verdict::Reachable => message!("A connection to {host} on port {port} succeeds", host = host, port = port),
+            Verdict::Unknown => message!("The cause could not be determined"),
         }
     }
 
     /// The message in English.
     pub fn english(&self) -> String {
-        let (template, args) = self.message();
-        args.iter().fold(template.to_string(), |text, (k, v)| text.replace(&format!("{{{k}}}"), v))
+        self.message().to_string()
     }
 }
 
-/// Why a certificate was refused, in English.
-fn certificate_reason(c: Cause) -> &'static str {
+/// Why a certificate was refused.
+fn certificate_reason(c: Cause) -> Message {
     match c {
-        Cause::CertificateUntrusted => "the server's certificate is not from a trusted authority",
-        Cause::CertificateNameMismatch => "the server's certificate is for another name",
-        Cause::CertificateExpired => "the server's certificate has expired",
-        _ => "the server's certificate was not accepted",
+        Cause::CertificateUntrusted => message!("the server's certificate is not from a trusted authority"),
+        Cause::CertificateNameMismatch => message!("the server's certificate is for another name"),
+        Cause::CertificateExpired => message!("the server's certificate has expired"),
+        _ => message!("the server's certificate was not accepted"),
     }
 }
 
-/// Every message template [`Diagnosis::message`] and [`Handshake::message`] give, for the
-/// translation tests.
-pub fn templates() -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for v in Verdict::ALL {
-        for tls in [false, true] {
-            let d = Diagnosis { verdict: v, tls, ..blank() };
-            let (t, _) = d.message();
-            if !out.contains(&t) {
-                out.push(t);
-            }
-        }
-    }
-    let answers = [Handshake::NotRtmp(0), Handshake::Closed { received: 0 }, Handshake::NoAnswer { received: 0 }, Handshake::Failed(String::new())];
-    out.extend(answers.iter().map(|h| h.message().0));
-    out
+/// No detail: an empty message.
+fn nothing() -> Message {
+    Message::plain("")
 }
 
 fn blank() -> Diagnosis {
@@ -393,8 +393,7 @@ fn blank() -> Diagnosis {
         component: None,
         status: None,
         reason: None,
-        detail: String::new(),
-        handshake: None,
+        detail: nothing(),
         evidence: Vec::new(),
         at: SystemTime::UNIX_EPOCH,
         automatic: false,
@@ -457,14 +456,21 @@ pub enum CheckError {
     NoThread(String),
 }
 
+/// The error as a message the interface translates.
+impl From<CheckError> for Message {
+    fn from(e: CheckError) -> Message {
+        match e {
+            CheckError::Running => message!("a connection check of this destination is running"),
+            CheckError::Busy => message!("{count} connection checks are running; try again when one has finished", count = MAX_CHECKS),
+            CheckError::BadAddress(e) => message!("the server address is not valid: {error}", error = e),
+            CheckError::NoThread(e) => message!("no thread for the connection check: {error}", error = e),
+        }
+    }
+}
+
 impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CheckError::Running => f.write_str("a connection check of this destination is running"),
-            CheckError::Busy => write!(f, "{MAX_CHECKS} connection checks are running; try again when one has finished"),
-            CheckError::BadAddress(e) => write!(f, "the server address is not valid: {e}"),
-            CheckError::NoThread(e) => write!(f, "no thread for the connection check: {e}"),
-        }
+        Message::from(self.clone()).fmt(f)
     }
 }
 
@@ -489,7 +495,7 @@ pub(crate) trait Probes: Send + Sync {
         opened: &dyn Fn(),
     ) -> Result<craft_rtmp::Answer, craft_rtmp::Error>;
     /// The body of `url`, at most `limit` bytes, with no redirect followed and no proxy.
-    fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, String>;
+    fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, Message>;
 }
 
 /// The system's network.
@@ -530,14 +536,14 @@ impl Probes for System {
         craft_rtmp::reach_rtmp(&r, addr, opened)
     }
 
-    fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    fn fetch(&self, url: &str, limit: u64) -> Result<Vec<u8>, Message> {
         fetch(url, limit, PROBE_TIMEOUT)
     }
 }
 
 /// The body of `url`, at most `limit` bytes, within `timeout`. A redirect is an error and is not
 /// followed, and no proxy is used, whatever the environment says.
-pub(crate) fn fetch(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, Message> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .proxy(None)
@@ -549,12 +555,12 @@ pub(crate) fn fetch(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>,
     let response = agent.get(url).call().map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
-        return Err(format!("the server answered with a redirect (HTTP {status}), which is not followed"));
+        return Err(message!("the server answered with a redirect (HTTP {status}), which is not followed", status = status));
     }
     if status != 200 {
-        return Err(format!("the server answered HTTP {status}"));
+        return Err(message!("the server answered HTTP {status}", status = status));
     }
-    response.into_body().into_with_config().limit(limit).read_to_vec().map_err(|e| e.to_string())
+    response.into_body().into_with_config().limit(limit).read_to_vec().map_err(|e| e.to_string().into())
 }
 
 /// The time limits of a check. Tests shorten nothing: they move the clock.
@@ -903,7 +909,7 @@ impl Checks {
                         continue;
                     }
                     match answer {
-                        Ok(addrs) if addrs.is_empty() => r.lookup = Step::Done(Err(Failure::new(Cause::LookupFailed, "the name has no address"))),
+                        Ok(addrs) if addrs.is_empty() => r.lookup = Step::Done(Err(Failure::new(Cause::LookupFailed, no_address()))),
                         Ok(addrs) => self.addresses(&mut r, &job, &host, port, tls, addrs),
                         Err(e) => r.lookup = Step::Done(Err(super::failure(&craft_rtmp::Error::Resolve(e), false))),
                     }
@@ -929,7 +935,7 @@ impl Checks {
                         for (i, other) in list.iter().enumerate() {
                             r.others.push((other.clone(), Step::Unfinished));
                             if !job.other(i, other) {
-                                set(&mut r.others, i, Err(Failure::new(Cause::Other, "no thread for the check")));
+                                set(&mut r.others, i, Err(Failure::new(Cause::Other, no_thread())));
                             }
                         }
                     }
@@ -962,13 +968,13 @@ impl Checks {
             // Known only once the connection has opened, from the same thread.
             r.answers.push((*a, Step::NotRun));
             if !job.port(host, *a, tls, i) {
-                set(&mut r.port, i, Err(Failure::new(Cause::Other, "no thread for the check")));
+                set(&mut r.port, i, Err(Failure::new(Cause::Other, no_thread())));
             }
             if port != 443 {
                 let a443 = SocketAddr::new(a.ip(), 443);
                 r.port443.push((a443, Step::Unfinished));
                 if !job.reach(host, a443, true, move |out| Msg::Port443(i, out)) {
-                    set(&mut r.port443, i, Err(Failure::new(Cause::Other, "no thread for the check")));
+                    set(&mut r.port443, i, Err(Failure::new(Cause::Other, no_thread())));
                 }
             }
         }
@@ -977,7 +983,27 @@ impl Checks {
 
 /// The failure of a lookup that did not answer within `wait`.
 fn no_answer(wait: Duration) -> Failure {
-    Failure::new(Cause::LookupNoAnswer, format!("the server's name was not looked up within {} s", wait.as_secs()))
+    Failure::new(Cause::LookupNoAnswer, message!("the server's name was not looked up within {seconds} s", seconds = wait.as_secs()))
+}
+
+/// The detail of a lookup that found no address.
+fn no_address() -> Message {
+    message!("the name has no address")
+}
+
+/// The detail of a step whose thread did not start.
+fn no_thread() -> Message {
+    message!("no thread for the check")
+}
+
+/// The error of an ingest list that cannot be read as JSON.
+pub(super) fn list_not_json(e: &serde_json::Error) -> Message {
+    message!("the list of ingest servers is not valid JSON: {error}", error = e)
+}
+
+/// The error of an ingest list without its `ingests` array.
+pub(super) fn list_without_ingests() -> Message {
+    message!("the list of ingest servers has no `ingests` list")
 }
 
 /// Up to [`craft_rtmp::MAX_ADDRESSES`] of `addrs`, alternating between the address families from
@@ -1014,8 +1040,8 @@ enum Msg {
     Port(usize, Result<(), Failure>, Option<Spoke>),
     Port443(usize, Result<(), Failure>),
     Other(usize, Result<(), Failure>),
-    Ingests(Result<Vec<u8>, String>),
-    Status(Result<Vec<u8>, String>),
+    Ingests(Result<Vec<u8>, Message>),
+    Status(Result<Vec<u8>, Message>),
 }
 
 /// What the threads of one check share.
@@ -1053,7 +1079,7 @@ impl Job {
         });
         if !started {
             ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
-            return Step::Done(Err(Failure::new(Cause::Other, "no thread for the lookup")));
+            return Step::Done(Err(Failure::new(Cause::Other, message!("no thread for the lookup"))));
         }
         Step::Unfinished
     }
@@ -1078,8 +1104,8 @@ impl Job {
         })
     }
 
-    fn fetch<T>(&self, url: &'static str, limit: u64, msg: fn(Result<Vec<u8>, String>) -> Msg) -> Step<Result<T, String>> {
-        if self.spawn(move |p, _| msg(p.fetch(url, limit))) { Step::Unfinished } else { Step::Done(Err("no thread for the check".into())) }
+    fn fetch<T>(&self, url: &'static str, limit: u64, msg: fn(Result<Vec<u8>, Message>) -> Msg) -> Step<Result<T, Message>> {
+        if self.spawn(move |p, _| msg(p.fetch(url, limit))) { Step::Unfinished } else { Step::Done(Err(no_thread())) }
     }
 
     /// Looks `host`, another ingest server, up and connects to it on port 443 with TLS, as step
@@ -1096,7 +1122,7 @@ impl Job {
             ALL_LOOKUPS.fetch_sub(1, Ordering::SeqCst);
             let out = match addrs {
                 Ok(a) => {
-                    let mut out = Err(Failure::new(Cause::LookupFailed, "the name has no address"));
+                    let mut out = Err(Failure::new(Cause::LookupFailed, no_address()));
                     // Each address in turn, until one connects, all within one probe time.
                     let start = clock.now();
                     for addr in first_of_each(&a) {
@@ -1165,9 +1191,9 @@ impl Spoke {
 }
 
 /// What a port that took the connection answered to the RTMP handshake, when it did not complete
-/// it. The window shows it in the interface language, and the control channel in English.
+/// it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Handshake {
+pub(crate) enum Handshake {
     /// It answered with this first byte, where an RTMP server sends its version.
     NotRtmp(u8),
     /// It closed the connection after this many bytes of its handshake.
@@ -1179,30 +1205,25 @@ pub enum Handshake {
 }
 
 impl Handshake {
-    /// An English template with `{name}` placeholders, and their values, to be translated when
-    /// shown.
-    pub fn message(&self) -> (&'static str, Vec<(&'static str, String)>) {
-        let expected = ("expected", SERVER_HANDSHAKE.to_string());
+    /// The answer as a message the interface translates.
+    pub(crate) fn message(&self) -> Message {
         match self {
             Handshake::NotRtmp(b) => {
-                ("the server's first byte is {byte}, where an RTMP server sends its version, 0x03", vec![("byte", format!("0x{b:02X}"))])
+                message!("the server's first byte is {byte}, where an RTMP server sends its version, 0x03", byte = format!("0x{b:02X}"))
             }
-            Handshake::Closed { received } => (
+            Handshake::Closed { received } => message!(
                 "the server closed the connection after {received} of the {expected} bytes of its handshake",
-                vec![("received", received.to_string()), expected],
+                received = received,
+                expected = SERVER_HANDSHAKE
             ),
-            Handshake::NoAnswer { received } => (
+            Handshake::NoAnswer { received } => message!(
                 "the server sent {received} of the {expected} bytes of its handshake within {seconds} s",
-                vec![("received", received.to_string()), expected, ("seconds", PROBE_TIMEOUT.as_secs().to_string())],
+                received = received,
+                expected = SERVER_HANDSHAKE,
+                seconds = PROBE_TIMEOUT.as_secs()
             ),
-            Handshake::Failed(e) => ("the handshake failed: {error}", vec![("error", e.clone())]),
+            Handshake::Failed(e) => message!("the handshake failed: {error}", error = e),
         }
-    }
-
-    /// The answer in English.
-    pub fn english(&self) -> String {
-        let (template, args) = self.message();
-        args.iter().fold(template.to_string(), |text, (k, v)| text.replace(&format!("{{{k}}}"), v))
     }
 
     fn outcome(&self) -> Outcome {
@@ -1238,9 +1259,9 @@ pub(crate) struct Results {
     /// opened.
     pub(crate) answers: Vec<(SocketAddr, Step<Spoke>)>,
     pub(crate) port443: Vec<(SocketAddr, Step<Result<(), Failure>>)>,
-    pub(crate) ingests: Step<Result<Vec<String>, String>>,
+    pub(crate) ingests: Step<Result<Vec<String>, Message>>,
     pub(crate) others: Vec<(String, Step<Result<(), Failure>>)>,
-    pub(crate) status: Step<Result<Status, String>>,
+    pub(crate) status: Step<Result<Status, Message>>,
 }
 
 impl Results {
@@ -1270,10 +1291,10 @@ pub(crate) const MAX_INGESTS: usize = 512;
 
 /// Up to [`OTHER_INGESTS`] hosts of the ingest list `body` other than `host`: those available, in
 /// the order of their priority (lowest first) and then of the list, each once.
-pub(crate) fn other_ingests(body: &[u8], host: &str) -> Result<Vec<String>, String> {
-    let json: Value = serde_json::from_slice(body).map_err(|e| format!("the list of ingest servers is not valid JSON: {e}"))?;
+pub(crate) fn other_ingests(body: &[u8], host: &str) -> Result<Vec<String>, Message> {
+    let json: Value = serde_json::from_slice(body).map_err(|e| list_not_json(&e))?;
     let Some(list) = json.get("ingests").and_then(Value::as_array) else {
-        return Err("the list of ingest servers has no `ingests` list".into());
+        return Err(list_without_ingests());
     };
     let mut found: Vec<(f64, String)> = Vec::new();
     for entry in list.iter().take(MAX_INGESTS) {
@@ -1292,8 +1313,8 @@ pub(crate) fn other_ingests(body: &[u8], host: &str) -> Result<Vec<String>, Stri
 
 /// What the status summary `body` says about `component`, or about the whole service when it
 /// does not list `component`.
-pub(crate) fn status_report(body: &[u8], component: &str) -> Result<Status, String> {
-    let json: Value = serde_json::from_slice(body).map_err(|e| format!("the status summary is not valid JSON: {e}"))?;
+pub(crate) fn status_report(body: &[u8], component: &str) -> Result<Status, Message> {
+    let json: Value = serde_json::from_slice(body).map_err(|e| message!("the status summary is not valid JSON: {error}", error = e))?;
     let named = json
         .get("components")
         .and_then(Value::as_array)
@@ -1307,7 +1328,7 @@ pub(crate) fn status_report(body: &[u8], component: &str) -> Result<Status, Stri
     let description = overall.and_then(|s| s.get("description")).and_then(Value::as_str);
     match (indicator, description) {
         (Some(i), Some(d)) => Ok(Status { component: String::new(), status: d.chars().take(200).collect(), problem: i != "none" }),
-        _ => Err("the status summary names no status".into()),
+        _ => Err(message!("the status summary names no status")),
     }
 }
 
@@ -1364,7 +1385,7 @@ pub(crate) fn decide(host: &str, port: u16, tls: bool, service: Option<&str>, la
     d.verdict = if no_route {
         Verdict::NoNetwork
     } else if let Some(f) = failed_with(&r.lookup) {
-        d.detail.clone_from(&f.detail);
+        d.detail = f.detail.clone();
         match f.cause {
             Cause::LookupNotFound => Verdict::NameNotFound,
             Cause::LookupNoAnswer => Verdict::DnsNoAnswer,
@@ -1382,8 +1403,7 @@ pub(crate) fn decide(host: &str, port: u16, tls: bool, service: Option<&str>, la
         d.status = Some(s.status);
         Verdict::ServiceReportsProblem
     } else if any_ok && let Some(h) = not_spoken {
-        d.detail = h.english();
-        d.handshake = Some(h);
+        d.detail = h.message();
         Verdict::NotStreamServer
     } else if unreached && let Some(other) = other_ok {
         d.other = Some(other);
@@ -1403,7 +1423,7 @@ pub(crate) fn decide(host: &str, port: u16, tls: bool, service: Option<&str>, la
     } else if any_ok {
         match last.filter(|f| after_connecting(f.cause)) {
             Some(f) => {
-                d.detail.clone_from(&f.detail);
+                d.detail = f.detail.clone();
                 Verdict::ConnectsThenFails
             }
             // No failure, or one before a connection that now succeeds.
@@ -1423,44 +1443,46 @@ fn route_outcome(route: Route) -> Outcome {
     }
 }
 
-fn step_outcome<T>(s: &Step<Result<T, Failure>>) -> Option<(Outcome, String)> {
+fn step_outcome<T>(s: &Step<Result<T, Failure>>) -> Option<(Outcome, Message)> {
     match s {
         Step::NotRun => None,
-        Step::Unfinished => Some((Outcome::Unfinished, String::new())),
-        Step::Done(Ok(_)) => Some((Outcome::Ok, String::new())),
+        Step::Unfinished => Some((Outcome::Unfinished, nothing())),
+        Step::Done(Ok(_)) => Some((Outcome::Ok, nothing())),
         Step::Done(Err(f)) => Some((Outcome::Failed(f.cause), f.detail.clone())),
     }
 }
 
-fn fetch_outcome<T>(s: &Step<Result<T, String>>, ok: impl Fn(&T) -> (Outcome, String)) -> Option<(Outcome, String)> {
+fn fetch_outcome<T>(s: &Step<Result<T, Message>>, ok: impl Fn(&T) -> (Outcome, String)) -> Option<(Outcome, Message)> {
+    let ok = |v: &T| {
+        let (outcome, text) = ok(v);
+        (outcome, Message::plain(text))
+    };
     match s {
         Step::NotRun => None,
-        Step::Unfinished => Some((Outcome::Unfinished, String::new())),
+        Step::Unfinished => Some((Outcome::Unfinished, nothing())),
         Step::Done(Ok(v)) => Some(ok(v)),
         Step::Done(Err(e)) => Some((Outcome::Failed(Cause::Other), e.clone())),
     }
 }
 
 /// The first [`LISTED_ADDRESSES`] of `addrs`, followed by how many more there are.
-fn listed_addresses(addrs: &[SocketAddr]) -> String {
-    let mut out = addrs.iter().take(LISTED_ADDRESSES).map(|a| a.ip().to_string()).collect::<Vec<_>>().join(", ");
-    let more = addrs.len().saturating_sub(LISTED_ADDRESSES);
-    if more > 0 {
-        out.push_str(&format!(" and {more} more"));
+fn listed_addresses(addrs: &[SocketAddr]) -> Message {
+    let listed = addrs.iter().take(LISTED_ADDRESSES).map(|a| a.ip().to_string()).collect::<Vec<_>>().join(", ");
+    match addrs.len().saturating_sub(LISTED_ADDRESSES) {
+        0 => Message::plain(listed),
+        more => message!("{addresses} and {more} more", addresses = listed, more = more),
     }
-    out
 }
 
 /// The evidence lines of `r`, at most [`MAX_EVIDENCE`].
 fn evidence(host: &str, port: u16, tls: bool, r: &Results) -> Vec<Evidence> {
     let mut out = Vec::new();
-    let mut push =
-        |check: Check, target: String, (outcome, detail): (Outcome, String)| out.push(Evidence { check, target, outcome, detail, handshake: None });
+    let mut push = |check: Check, target: String, (outcome, detail): (Outcome, Message)| out.push(Evidence { check, target, outcome, detail });
     if let Some(route) = r.default_route {
-        push(Check::DefaultRoute, String::new(), (route_outcome(route), String::new()));
+        push(Check::DefaultRoute, String::new(), (route_outcome(route), nothing()));
     }
     for v in &r.proxies {
-        push(Check::Proxy, (*v).to_string(), (Outcome::Set, String::new()));
+        push(Check::Proxy, (*v).to_string(), (Outcome::Set, nothing()));
     }
     let lookup = match &r.lookup {
         Step::Done(Ok(addrs)) => Some((Outcome::Ok, listed_addresses(addrs))),
@@ -1470,7 +1492,7 @@ fn evidence(host: &str, port: u16, tls: bool, r: &Results) -> Vec<Evidence> {
         push(Check::Lookup, host.to_string(), l);
     }
     for (a, route) in &r.routes {
-        push(Check::Route, a.ip().to_string(), (route_outcome(*route), String::new()));
+        push(Check::Route, a.ip().to_string(), (route_outcome(*route), nothing()));
     }
     let connect = if tls { Check::SecureConnect } else { Check::Connect };
     for (a, s) in &r.port {
@@ -1481,9 +1503,9 @@ fn evidence(host: &str, port: u16, tls: bool, r: &Results) -> Vec<Evidence> {
     for (a, s) in &r.answers {
         let o = match s {
             Step::NotRun => continue,
-            Step::Unfinished => (Outcome::Unfinished, String::new()),
-            Step::Done(Spoke::Rtmp) => (Outcome::Ok, String::new()),
-            Step::Done(Spoke::Other(h)) => (h.outcome(), h.english()),
+            Step::Unfinished => (Outcome::Unfinished, nothing()),
+            Step::Done(Spoke::Rtmp) => (Outcome::Ok, nothing()),
+            Step::Done(Spoke::Other(h)) => (h.outcome(), h.message()),
         };
         push(Check::Handshake, SocketAddr::new(a.ip(), port).to_string(), o);
     }
@@ -1506,15 +1528,6 @@ fn evidence(host: &str, port: u16, tls: bool, r: &Results) -> Vec<Evidence> {
     });
     if let Some(o) = status {
         push(Check::StatusPage, String::new(), o);
-    }
-    // The handshake lines, in the order of `answers`, keep what the port answered when it did
-    // not complete the handshake.
-    let mut answered = r.answers.iter().filter(|(_, s)| !matches!(s, Step::NotRun)).map(|(_, s)| match s {
-        Step::Done(Spoke::Other(h)) => Some(h.clone()),
-        _ => None,
-    });
-    for e in out.iter_mut().filter(|e| e.check == Check::Handshake) {
-        e.handshake = answered.next().flatten();
     }
     out.truncate(MAX_EVIDENCE);
     out
