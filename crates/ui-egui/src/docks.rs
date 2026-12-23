@@ -14,6 +14,7 @@ use studiocraft_studio::Studio;
 
 use crate::icons::{self, Icon};
 use crate::kit::panel_header::{PanelHeaderStyle, panel_header};
+use crate::kit::scroll_focus::scroll_to_focused;
 use crate::theme;
 use crate::{Act, Rename};
 
@@ -206,6 +207,7 @@ pub fn scenes(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<A
                 }
             });
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -319,6 +321,7 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                 });
             });
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -528,6 +531,7 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
             }
             ui.add_space(6.0);
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -749,6 +753,7 @@ pub fn app_audio(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Ve
             }
             ui.add_space(6.0);
         }
+        scroll_to_focused(ui);
     });
     drawn
 }

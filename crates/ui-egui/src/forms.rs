@@ -12,6 +12,8 @@ use studiocraft_model::{AudioState, FieldKind, FilterId, MonitorMode, PathMode, 
 use studiocraft_plugin::{FilterTarget, Registry, Settings};
 use studiocraft_studio::Studio;
 
+use crate::kit::scroll_focus::scroll_to_focused;
+
 /// A path field asked for a file or folder dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Browse {
@@ -552,6 +554,7 @@ impl Properties {
                     ui.separator();
                     audio = audio_form(ui, self.source, &src.audio, studio.filter_latency_frames(self.source));
                 }
+                scroll_to_focused(ui);
             });
             ui.separator();
             ui.horizontal(|ui| {

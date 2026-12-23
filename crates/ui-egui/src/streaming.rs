@@ -21,6 +21,7 @@ use studiocraft_studio::diagnose::{Check, CheckState, Diagnosis, Evidence, Hands
 use studiocraft_studio::ingests::{self, IngestServer, ListState};
 
 use crate::i18n::Msg;
+use crate::kit::scroll_focus::scroll_to_focused;
 use crate::kit::tokens::Palette;
 use crate::logos::{self, Logos, ROW_TILE};
 use crate::settings::{destination_encoder_list, key_source};
@@ -459,6 +460,7 @@ pub(crate) fn show(ui: &mut Ui, view: &View, panel: &mut StreamingPanel, acts: &
             ui.separator();
         }
         encoders(ui, view.stream, view.running);
+        scroll_to_focused(ui);
     });
 }
 

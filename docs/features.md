@@ -965,8 +965,10 @@ frame.
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
 content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
-key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
-and the focus ring have at least 3:1.
+key or F6. When Tab or an arrow key moves the focus to a widget that is scrolled out of view in a
+dock, in Settings, in a source's properties or in the Streaming window, the list scrolls to show
+it. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark and the
+focus ring have at least 3:1.
 
 ### Menu row and output controls
 
