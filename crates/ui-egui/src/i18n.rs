@@ -182,6 +182,27 @@ impl From<Message> for Msg {
     }
 }
 
+/// A notice of the studio, with its values.
+impl From<studiocraft_studio::Notice> for Msg {
+    fn from(n: studiocraft_studio::Notice) -> Msg {
+        Msg(n.into())
+    }
+}
+
+/// Why the studio did not carry out a command, with its values.
+impl From<studiocraft_studio::StudioError> for Msg {
+    fn from(e: studiocraft_studio::StudioError) -> Msg {
+        Msg(e.into())
+    }
+}
+
+/// An error of the system, with its values.
+impl From<studiocraft_platform::PlatformError> for Msg {
+    fn from(e: studiocraft_platform::PlatformError) -> Msg {
+        Msg(e.into())
+    }
+}
+
 impl From<String> for Msg {
     fn from(text: String) -> Msg {
         Msg::plain(text)

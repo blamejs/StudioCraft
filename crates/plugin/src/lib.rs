@@ -38,6 +38,7 @@ pub use studiocraft_media::message::Message;
 pub use studiocraft_model::{Settings, SettingsSchema};
 pub use transition::{Transition, easing_field, easing_from};
 
+use studiocraft_media::message;
 use thiserror::Error;
 
 /// Why a plug-in could not do what was asked.
@@ -52,8 +53,8 @@ pub enum PluginError {
     #[error("{0}")]
     Failed(String),
     /// A failure whose text carries a value, such as a file's name or the system's reason. The
-    /// interface translates the template and fills the values in; an error with a value in one of
-    /// the other variants is shown in English.
+    /// interface translates the template and fills the values in; a text with a value in `Unavailable`
+    /// or `Failed` is shown in English.
     #[error("{0}")]
     Message(Message),
 }
@@ -69,7 +70,11 @@ impl From<PluginError> for Message {
     fn from(e: PluginError) -> Message {
         match e {
             PluginError::Message(m) => m,
-            e => Message::plain(e.to_string()),
+            PluginError::Unknown { kind, id } => message!("no {kind} plug-in has the id `{id}`", id = id).with("kind", Message::plain(kind)),
+            PluginError::Duplicate { kind, id } => {
+                message!("a {kind} plug-in with the id `{id}` is already registered", id = id).with("kind", Message::plain(kind))
+            }
+            PluginError::Unavailable(text) | PluginError::Failed(text) => Message::plain(text),
         }
     }
 }

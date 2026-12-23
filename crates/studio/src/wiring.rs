@@ -8,7 +8,7 @@ use studiocraft_engine::mixer::{MixInput, Mixer, MixerCmd};
 use studiocraft_media::Tick;
 use studiocraft_media::mix::Levels;
 use studiocraft_model::{FilterId, MixTracks, MonitorMode, SceneCollection, SceneId, Settings, SourceId};
-use studiocraft_plugin::{AudioOut, FilterInstance, FilterMeter, FilterTarget, Reframe, Registry};
+use studiocraft_plugin::{AudioOut, FilterInstance, FilterMeter, FilterTarget, Message, Reframe, Registry};
 use studiocraft_render::{ItemDesc, Plan, SceneDesc, ThumbnailRequest, TransitionDesc};
 
 use crate::Notice;
@@ -51,9 +51,10 @@ impl std::fmt::Debug for SameQueue {
     }
 }
 
-/// The error notice for a filter or source named `name`.
-fn problem(name: &str, e: &impl std::fmt::Display) -> Notice {
-    Notice::new("{name}: {problem}", vec![("name", name.to_string()), ("problem", e.to_string())], true)
+/// The error notice for a filter or source named `name`. The name goes in as it is, and the error is
+/// translated on its own.
+pub(crate) fn problem(name: &str, e: impl Into<Message>) -> Notice {
+    Notice::new("{name}: {problem}", vec![("name", name.to_string())], true).with("problem", e.into())
 }
 
 /// What a transition starts from: a scene of the collection, or the pause screen as drawn.
@@ -263,7 +264,7 @@ impl Wiring {
                         if v.settings.as_ref() != Some(&f.settings) {
                             match v.instance.update(&f.settings) {
                                 Ok(()) => v.settings = Some(f.settings.clone()),
-                                Err(e) => notices.push(problem(&f.name, &e)),
+                                Err(e) => notices.push(problem(&f.name, e)),
                             }
                         }
                     }
@@ -271,7 +272,7 @@ impl Wiring {
                         Ok(instance) => {
                             self.video_filters.insert(f.id, VideoFilter { kind: f.kind.clone(), settings: Some(f.settings.clone()), instance });
                         }
-                        Err(e) => notices.push(problem(&f.name, &e)),
+                        Err(e) => notices.push(problem(&f.name, e)),
                     },
                 }
             }
@@ -290,7 +291,7 @@ impl Wiring {
                 Ok(new) => changed |= new,
                 Err(e) => {
                     let name = c.sources.iter().flat_map(|s| &s.filters).find(|f| f.id == *id).map_or_else(|| id.to_string(), |f| f.name.clone());
-                    notices.push(problem(&name, &e));
+                    notices.push(problem(&name, e));
                     v.settings = None;
                 }
             }
@@ -368,7 +369,7 @@ impl Wiring {
                         }
                         cmds.push(MixerCmd::ReplaceFilter { source: s.id, index, instance: f });
                     }
-                    Err(e) => notices.push(problem(&s.name, &e)),
+                    Err(e) => notices.push(problem(&s.name, e)),
                 }
             }
             cmds.extend(gains.iter().filter(|(id, g)| self.gains.get(id) != Some(g)).map(|(id, (gain, muted))| MixerCmd::Gain {
@@ -424,7 +425,7 @@ impl Wiring {
                 // A running filter that refused its new settings keeps running with the last ones it
                 // took.
                 let built = create(settings).map(|f| (f, settings)).or_else(|e| {
-                    notices.push(problem(&s.name, &e));
+                    notices.push(problem(&s.name, e.clone()));
                     let last = self.accepted.get(&(s.id, *id)).filter(|(queue, was, _)| *queue == k.queue && was == kind);
                     last.ok_or(e).and_then(|(_, _, last)| create(last).map(|f| (f, last)))
                 });
@@ -523,6 +524,7 @@ mod tests {
     use std::sync::RwLock;
 
     use studiocraft_media::clock::MasterClock;
+    use studiocraft_media::message;
 
     use super::*;
     use crate::{CaptionBoard, builtin_registry, default_collection};
@@ -1060,7 +1062,11 @@ mod tests {
         // Rejected settings leave the filter's last good ones.
         c.sources[0].filters[0].settings = Settings::new().with("left", 1_000_000);
         wiring.sync_video_filters(&c, &registry, &mut notices);
+        let refused = message!("`{key}` is {value}; it must be from {min} to {max}", key = "left", value = 1_000_000, min = -8192, max = 8192);
         assert_eq!(notices.len(), 1);
+        let args = [("name", message::Value::Text("Crop 1".into())), ("problem", message::Value::Message(refused))];
+        assert_eq!(notices[0].args, args, "the reason keeps its values apart");
+        assert_eq!(notices[0].text(), "Crop 1: `left` is 1000000; it must be from -8192 to 8192");
         assert_eq!(wiring.filtered_size(&c, id, (640, 360)), (600, 360));
         // Cropping everything leaves nothing; an unknown source keeps its size.
         c.sources[0].filters[0].settings = Settings::new().with("left", 640);

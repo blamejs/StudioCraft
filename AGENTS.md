@@ -95,8 +95,8 @@ user can act on. It must never crash the app or lose a scene collection.
    [section 6](#6-performance).
 6. Every string the window shows goes through `tl!`, `tlc!`, `tid!` or `tmsg!` and has a row in
    `crates/ui-egui/i18n/locales/en/studiocraft.tsv`. The i18n tests fail on a string without one.
-   A source's error with a value in it, such as a file's name, is a `message!` in the crate that
-   reports it, so the window can translate the text around the value.
+   Another crate's error with a value in it, such as a file's name, is a `message!` in the crate
+   that reports it, so the window can translate the text around the value.
 
 ## 4. Before every commit
 

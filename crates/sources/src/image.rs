@@ -76,18 +76,19 @@ pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Why [`open_file`] or a read failed. An error with a system code is the system's text. One
+/// without is `NOT_A_FILE`, which is translated on its own.
+pub(crate) fn io_reason(e: &std::io::Error) -> Value {
+    let why = e.to_string();
+    if e.raw_os_error().is_some() { Value::Text(why) } else { Message::plain(why).into() }
+}
+
 /// Decode `path` to straight-alpha RGBA, refusing anything that is not a file, a file larger
 /// than `max_file` bytes or a picture with more than `max_pixels` pixels before reading or
 /// decoding it.
 pub(crate) fn load_within(path: &Path, max_file: u64, max_pixels: u64) -> Result<(u32, u32, Vec<u8>), PluginError> {
     let name = path.display();
-    // An error with a system code is the system's text. One without is `NOT_A_FILE`, which is
-    // translated on its own.
-    let failed = |e: std::io::Error| {
-        let (system, why) = (e.raw_os_error().is_some(), e.to_string());
-        let why = if system { Value::Text(why) } else { Message::plain(why).into() };
-        PluginError::Message(message!("{file}: {error}", file = name).with("error", why))
-    };
+    let failed = |e: std::io::Error| PluginError::Message(message!("{file}: {error}", file = name).with("error", io_reason(&e)));
     let too_large = || PluginError::Message(message!("{file} is too large", file = name));
     let file = open_file(path).map_err(failed)?;
     if file.metadata().map_err(failed)?.len() > max_file {

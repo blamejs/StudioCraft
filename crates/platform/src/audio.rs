@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use studiocraft_media::message;
+use studiocraft_media::message::Message;
 
 use crate::PlatformError;
 
@@ -110,7 +111,7 @@ pub trait Playing: Send {
     }
 
     /// Why the device could not start, once its open has failed.
-    fn open_error(&self) -> Option<&str> {
+    fn open_error(&self) -> Option<&Message> {
         None
     }
 }
@@ -153,7 +154,7 @@ struct Pending(Arc<Slot>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let _ = self.0.started.set(Err("the audio device thread stopped".into()));
+        let _ = self.0.started.set(Err(Message::plain("the audio device thread stopped")));
     }
 }
 
@@ -161,7 +162,7 @@ impl Drop for Pending {
 #[derive(Default)]
 struct Slot {
     /// Set once by the device thread: the device's format, or why it could not open.
-    started: OnceLock<Result<Format, String>>,
+    started: OnceLock<Result<Format, Message>>,
     /// Set when the handle is dropped.
     dropped: AtomicBool,
 }
@@ -262,10 +263,10 @@ fn serve_one(streams: &mut Vec<(Pending, Box<dyn Any>)>, request: Request) {
             streams.push((slot, stream));
         }
         Ok(Err(e)) => {
-            let _ = slot.0.started.set(Err(e.to_string()));
+            let _ = slot.0.started.set(Err(e.into()));
         }
         Err(payload) => {
-            let _ = slot.0.started.set(Err(OPEN_FAILED.into()));
+            let _ = slot.0.started.set(Err(Message::plain(OPEN_FAILED)));
             std::mem::forget(payload);
         }
     }
@@ -329,8 +330,8 @@ impl Playing for AudioPlayback {
         self.slot.started.get().is_some_and(|s| s.is_ok())
     }
 
-    fn open_error(&self) -> Option<&str> {
-        self.slot.started.get().and_then(|s| s.as_ref().err()).map(String::as_str)
+    fn open_error(&self) -> Option<&Message> {
+        self.slot.started.get().and_then(|s| s.as_ref().err())
     }
 }
 
@@ -688,7 +689,7 @@ mod tests {
         let (p, release, _began, _dropped) = held_open(&devices);
         release.send(Err(PlatformError::Failed("the device is busy".into()))).unwrap();
         wait_for_open_error(&p);
-        assert_eq!((p.started(), p.open_error()), (false, Some("the device is busy")));
+        assert_eq!((p.started(), p.open_error()), (false, Some(&Message::plain("the device is busy"))));
     }
 
     #[test]
@@ -740,7 +741,7 @@ mod tests {
         let queued = play(&devices, opening(|| Ok(((), STEREO_48K)))).unwrap();
         release_tx.send(()).unwrap();
         wait_for_open_error(&crashing);
-        assert_eq!((crashing.started(), crashing.open_error()), (false, Some(OPEN_FAILED)));
+        assert_eq!((crashing.started(), crashing.open_error()), (false, Some(&Message::plain(OPEN_FAILED))));
         wait_until_started(&queued);
         assert_eq!((queued.started(), queued.open_error()), (true, None), "the open queued behind it still runs");
         assert!(kept.started());

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studiocraft_media::clock::MasterClock;
+use studiocraft_media::message;
 use studiocraft_model::{SceneCollection, Settings, SourceId};
 use studiocraft_plugin::{Message, Pace, Registry, Source, SourceInstance, SourceIo};
 
@@ -200,7 +201,7 @@ impl SourceSet {
     /// Start the sources `c` has that are not running, restart those whose kind changed, send
     /// new settings, and stop the ones `c` no longer has. Returns the sources that could not
     /// start, with the reason.
-    pub fn sync(&mut self, c: &SceneCollection, registry: &Registry) -> Vec<(SourceId, String)> {
+    pub fn sync(&mut self, c: &SceneCollection, registry: &Registry) -> Vec<(SourceId, Message)> {
         let mut problems = Vec::new();
         self.running.retain(|id, e| c.source(*id).is_some_and(|s| s.kind == e.kind));
         for s in &c.sources {
@@ -215,7 +216,7 @@ impl SourceSet {
                     let plugin = match registry.source(&s.kind) {
                         Ok(p) => p,
                         Err(e) => {
-                            problems.push((s.id, e.to_string()));
+                            problems.push((s.id, e.into()));
                             continue;
                         }
                     };
@@ -225,7 +226,7 @@ impl SourceSet {
                         Ok(handle) => {
                             self.running.insert(s.id, Entry { kind: s.kind.clone(), settings: s.settings.clone(), handle });
                         }
-                        Err(e) => problems.push((s.id, format!("no thread for the source: {e}"))),
+                        Err(e) => problems.push((s.id, message!("no thread for the source: {error}", error = e))),
                     }
                 }
             }
@@ -278,7 +279,6 @@ impl SourceSet {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use studiocraft_media::message;
     use studiocraft_model::{AudioState, SceneCollection, SettingsSchema, SourceConfig};
     use studiocraft_plugin::{Plugin, PluginError, SourceCaps, VideoContent};
 
@@ -446,8 +446,8 @@ mod tests {
         let missing = add(&mut c, "missing");
         let mut set = SourceSet::new(MasterClock::new());
         let problems = set.sync(&c, &reg);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].0, missing);
+        let unknown = message!("no {kind} plug-in has the id `{id}`", id = "missing").with("kind", Message::plain("source"));
+        assert_eq!(problems, [(missing, unknown)], "the reason keeps its values apart");
         assert_eq!(solid_rx.recv().unwrap(), 10);
         assert_eq!(set.size(a), Some((10, 10)));
 

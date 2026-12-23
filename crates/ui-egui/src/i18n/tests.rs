@@ -266,11 +266,43 @@ fn studio_notices_are_translated_with_their_values() {
     let de = I18N.from_code("de").unwrap();
     let saved = studiocraft_studio::Notice::new("Recording saved to {path}", vec![("path", "/v/a.mkv".into())], false);
     assert_eq!(saved.text(), "Recording saved to /v/a.mkv");
-    assert_eq!(Msg::new(saved.template, saved.args).shown_in(&I18N, de), "Aufnahme gespeichert unter /v/a.mkv");
+    assert_eq!(Msg::from(saved).shown_in(&I18N, de), "Aufnahme gespeichert unter /v/a.mkv");
     // A plain notice, such as an error from another crate, is shown as it is.
     let plain = studiocraft_studio::Notice::plain("{path} x", true);
     assert_eq!(plain.text(), "{path} x");
-    assert_eq!(Msg::new(plain.template, plain.args).shown_in(&I18N, de), "{path} x");
+    assert_eq!(Msg::from(plain).shown_in(&I18N, de), "{path} x");
+}
+
+#[test]
+fn an_error_in_a_studio_notice_is_translated_and_the_name_is_kept() {
+    use studiocraft_media::message;
+    static CATALOGS: &craft_i18n::Embedded = &[(
+        "de",
+        "",
+        "@msg\tThe replay could not be saved: {error}\tDas Replay wurde nicht gespeichert: {error}\n@msg\t`{key}` must be text, not {value}\t`{key}` muss Text sein, nicht {value}\n",
+    )];
+    let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["en", "de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let de = i18n.from_code("de").unwrap();
+    let error = message!("`{key}` must be text, not {value}", key = "file", value = 7);
+    let named = studiocraft_studio::Notice::new("{name}: {problem}", vec![("name", "{problem}".into())], true).with("problem", error.clone());
+    assert_eq!(Msg::from(named).shown_in(&i18n, de), "{problem}: `file` muss Text sein, nicht 7", "the name is not read as a template");
+    let failed = studiocraft_studio::Notice::failed("The replay could not be saved: {error}", error);
+    assert_eq!(failed.text(), "The replay could not be saved: `file` must be text, not 7");
+    assert_eq!(Msg::from(failed).shown_in(&i18n, de), "Das Replay wurde nicht gespeichert: `file` muss Text sein, nicht 7");
+}
+
+#[test]
+fn a_refused_commands_error_is_translated_in_the_status_bar() {
+    let mut a = StudioApp::boot(Store::memory(), None, Vec::new());
+    set_lang(Lang::PSEUDO);
+    let ctx = egui::Context::default();
+    a.perform(&ctx, &CommandRef::with_params("source.add", json!({"kind": "color", "name": "Backdrop"}))).unwrap();
+    let refused = a.perform(&ctx, &CommandRef::with_params("filter.add", json!({"source": "Backdrop", "kind": "blur"})));
+    assert_eq!(refused, Err("no filter plug-in has the id `blur`".to_string()), "the control channel keeps the English text");
+    let texts = shown(&mut a, &ctx);
+    let wanted = "\u{27e6}no \u{27e6}filter\u{27e7} plug-in has the id `blur`\u{27e7}";
+    assert!(texts.iter().any(|t| t == wanted), "`{wanted}` is not among {texts:?}");
 }
 
 #[test]
@@ -406,8 +438,9 @@ fn interface_sources() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(&manifest.join("src"), &mut out);
     walk(&manifest.join("../../src"), &mut out);
-    walk(&manifest.join("../platform/src"), &mut out);
-    walk(&manifest.join("../sources/src"), &mut out);
+    for name in ["engine", "platform", "plugin", "render", "sources", "studio"] {
+        walk(&manifest.join("..").join(name).join("src"), &mut out);
+    }
     out.sort();
     out
 }

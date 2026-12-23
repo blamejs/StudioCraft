@@ -1135,7 +1135,7 @@ impl StudioApp {
         if p.stream == previous.stream {
             return Ok(false);
         }
-        self.studio.set_profile(p).map_err(|e| e.to_string())?;
+        self.studio.set_profile(p)?;
         if let Err(e) = self.store.save_profile(self.studio.profile()) {
             let _ = self.studio.restore_profile(previous);
             return Err(tmsg!("The profile could not be saved: {error}", error = e));
@@ -1168,7 +1168,7 @@ impl StudioApp {
         if p.stream.reconnect == previous.stream.reconnect {
             return Ok(false);
         }
-        self.studio.set_profile(p).map_err(|e| e.to_string())?;
+        self.studio.set_profile(p)?;
         if let Err(e) = self.store.save_profile(self.studio.profile()) {
             let _ = self.studio.restore_profile(previous);
             return Err(tmsg!("The profile could not be saved: {error}", error = e));
@@ -1191,7 +1191,7 @@ impl StudioApp {
         }
         let mut p = previous.clone();
         p.stream.check_service = on;
-        self.studio.set_profile(p).map_err(|e| e.to_string())?;
+        self.studio.set_profile(p)?;
         if let Err(e) = self.store.save_profile(self.studio.profile()) {
             let _ = self.studio.restore_profile(previous);
             return Err(tmsg!("The profile could not be saved: {error}", error = e));
@@ -1212,7 +1212,7 @@ impl StudioApp {
         }
         let mut p = previous.clone();
         p.stream.save_copy = on;
-        self.studio.set_profile(p).map_err(|e| e.to_string())?;
+        self.studio.set_profile(p)?;
         if let Err(e) = self.store.save_profile(self.studio.profile()) {
             let _ = self.studio.restore_profile(previous);
             return Err(tmsg!("The profile could not be saved: {error}", error = e));
@@ -1317,7 +1317,7 @@ impl StudioApp {
                 if d.server.trim().is_empty() {
                     return Err(tmsg!("the stream destination `{id}` has no server to check", id = id));
                 }
-                self.studio.check_stream_destination(&id).map_err(|e| e.to_string())?;
+                self.studio.check_stream_destination(&id)?;
                 Ok(json!({"id": id, "started": true}))
             }
             "stream.ingest_servers" => {
@@ -1464,7 +1464,7 @@ impl StudioApp {
                 if self.stream_running() && self.studio.stream_profile() != Some(self.studio.profile().name.as_str()) {
                     return Err(tmsg!("the running stream was started with another profile"));
                 }
-                self.studio.set_stream_destination(&dest, on).map_err(|e| e.to_string())?;
+                self.studio.set_stream_destination(&dest, on)?;
                 Ok(json!({"id": dest, "on": on}))
             }
             "stream.retry_now" => {
@@ -1472,7 +1472,7 @@ impl StudioApp {
                 if self.stream_running() && self.studio.stream_profile() != Some(self.studio.profile().name.as_str()) {
                     return Err(tmsg!("the running stream was started with another profile"));
                 }
-                let started = self.studio.retry_stream_destination(&dest).map_err(|e| e.to_string())?;
+                let started = self.studio.retry_stream_destination(&dest)?;
                 Ok(json!({"id": dest, "started": started}))
             }
             other => Err(tmsg!("unknown command `{command}`", command = other)),

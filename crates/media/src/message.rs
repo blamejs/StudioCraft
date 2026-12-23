@@ -16,7 +16,7 @@ macro_rules! message {
 }
 
 /// What a placeholder of a [`Message`] stands for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     /// A name, a number or a system's own text, shown as it is.
     Text(String),
@@ -46,7 +46,7 @@ impl From<Message> for Value {
 }
 
 /// An English template with `{name}` placeholders and their values.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     template: Cow<'static, str>,
     args: Vec<(&'static str, Value)>,
