@@ -268,7 +268,19 @@ fn job(program: PathBuf, rate: RateControl) -> OutputJob {
     }
 }
 
-/// Feed `seconds` of gray frames at 10 per second and a tone, stamped as the pipeline would.
+/// Waits until `ready` holds. An output that ends before that fails the test.
+fn wait_until(out: &dyn OutputInstance, ready: impl Fn() -> bool) {
+    while !ready() {
+        match out.status() {
+            OutputStatus::Starting | OutputStatus::Running => std::thread::yield_now(),
+            ended => panic!("the output ended: {ended:?}"),
+        }
+    }
+}
+
+/// Feed `seconds` of gray frames at 10 per second and a tone, stamped as the pipeline would. The
+/// pipeline sends them as time passes, so an output keeps up with it; here each one waits until
+/// its queue has room, so the queue never drops one.
 fn feed(out: &dyn OutputInstance, seconds: f64) {
     feed_levels(out, seconds, &[0.2]);
 }
@@ -288,6 +300,7 @@ fn feed_levels(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) {
             block.samples.clear();
             block.samples.extend((0..BLOCK_SAMPLES).map(|i| ((i as f32) * 0.05).sin() * level));
             block.pts = tick_of(Duration::from_secs_f64(t));
+            wait_until(out, || queue.len() < queue.capacity());
             queue.push(block);
         }
         while (sent_frames as f64) / 10.0 <= t {
@@ -295,11 +308,13 @@ fn feed_levels(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) {
             assert!(f.reshape(64, 48, PixelFormat::Nv12));
             f.data.fill(128);
             f.pts = tick_of(Duration::from_secs_f64(sent_frames as f64 / 10.0));
+            wait_until(out, || video.len() < video.capacity());
             video.push(Arc::new(f));
             sent_frames += 1;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(video.dropped(), 0, "the output got every frame");
+    assert!(audio.iter().all(|q| q.dropped() == 0), "the output got every block");
 }
 
 /// Decoded video frames in `file`, and whether it has audio.
@@ -338,6 +353,10 @@ fn records_a_playable_file_with_video_and_audio() {
     let stats = Arc::clone(&j.stats);
     let mut out = Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), j).unwrap();
     feed(out.as_ref(), 1.5);
+    // The recording runs from its first sound. The writer takes a block after it has written the
+    // one before it, so once it has taken them all, it has written sound.
+    let audio = out.audio();
+    wait_until(out.as_ref(), || audio.is_empty());
     assert!(matches!(out.status(), OutputStatus::Running), "{:?}", out.status());
     out.stop().unwrap();
     assert_eq!(out.status(), OutputStatus::Stopped);
@@ -487,7 +506,7 @@ fn rtmp_receiver(program: &Path, received: &Path) -> (Child, TcpStream) {
             if server.try_wait().unwrap().is_some() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::yield_now();
         }
     }
     panic!("ffmpeg listened on none of the 100 ports tried");
@@ -531,7 +550,7 @@ fn streams_over_rtmp_to_a_local_server() {
     loop {
         match out.destinations().first().map(|d| d.status.clone()) {
             Some(DestinationStatus::Live) => break,
-            Some(DestinationStatus::Connecting) => std::thread::sleep(Duration::from_millis(10)),
+            Some(DestinationStatus::Connecting) => std::thread::yield_now(),
             other => panic!("the stream did not go live: {other:?}"),
         }
     }
