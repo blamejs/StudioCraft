@@ -2320,6 +2320,87 @@ fn hardware_encoder_tests_run_off_the_calling_thread_and_a_second_toggle_cancels
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A studio whose stream sends to `a` with a session key while `b` is off, and whose recording and
+/// stream both test the hardware encoders in this process.
+fn studio_with_two_destinations() -> Studio {
+    use studiocraft_model::{Destination, KeyRef};
+    let mut p = Profile::default();
+    p.output.ffmpeg_path = std::env::temp_dir().join("studiocraft-ffmpeg-missing").to_string_lossy().into_owned();
+    p.output.video_encoder = "hardware".into();
+    p.output.format = studiocraft_model::RecordingFormat::Mkv;
+    p.stream.video_encoder = "hardware".into();
+    p.stream.destinations = vec![
+        Destination { id: "a".into(), server: "rtmp://127.0.0.1/a".into(), key: KeyRef::Held("a".into()), ..Destination::default() },
+        Destination { id: "b".into(), server: "rtmp://127.0.0.1/live/b".into(), enabled: false, ..Destination::default() },
+    ];
+    let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+    s.hold_stream_key("a", "first");
+    s
+}
+
+/// Changes the destination at `i` of the profile `s` uses.
+fn change_destination(s: &mut Studio, i: usize, f: impl FnOnce(&mut studiocraft_model::Destination)) {
+    let mut p = s.profile().clone();
+    f(&mut p.stream.destinations[i]);
+    s.set_profile(p).unwrap();
+}
+
+#[test]
+fn a_stream_waiting_for_its_encoder_tests_is_canceled_when_its_destinations_change() {
+    type Change = fn(&mut Studio);
+    let changes: [(&str, Change); 4] = [
+        ("another one is turned on", |s| change_destination(s, 1, |d| d.enabled = true)),
+        ("the server of one that is on changes", |s| change_destination(s, 0, |d| d.server = "rtmp://127.0.0.1/c".into())),
+        ("the session key of one that is on changes", |s| s.hold_stream_key("a", "second")),
+        ("the only one is turned off", |s| change_destination(s, 0, |d| d.enabled = false)),
+    ];
+    for (what, change) in changes {
+        let mut s = studio_with_two_destinations();
+        let lock = s.hardware_test_lock();
+        // The tests cannot end while this is held.
+        let _tests_wait = lock.lock().unwrap();
+        s.start_output(OutputKind::Recording).unwrap();
+        s.start_output(OutputKind::Streaming).unwrap();
+        s.tick();
+        assert!(s.testing_hardware(OutputKind::Streaming), "{what}: the stream waits for its tests");
+        s.take_notices();
+        change(&mut s);
+        s.tick();
+        assert!(!s.testing_hardware(OutputKind::Streaming), "{what}: the start is canceled");
+        assert!(s.output(OutputKind::Streaming).is_none(), "{what}: no stream starts");
+        let canceled = s.take_notices().iter().filter(|n| n.template == outputs::DESTINATIONS_CHANGED && n.error).count();
+        assert_eq!(canceled, 1, "{what}: one message says so");
+        assert!(s.testing_hardware(OutputKind::Recording), "{what}: a recording goes to no destination and still starts");
+    }
+}
+
+#[test]
+fn a_waiting_stream_goes_on_when_what_it_sends_to_is_the_same_or_it_is_started_again() {
+    let mut s = studio_with_two_destinations();
+    let lock = s.hardware_test_lock();
+    // The tests cannot end while this is held.
+    let _tests_wait = lock.lock().unwrap();
+    s.start_output(OutputKind::Streaming).unwrap();
+    // The name of one that is on, spaces around its key, and the server of one that is off.
+    change_destination(&mut s, 0, |d| d.name = "Main".into());
+    s.hold_stream_key("a", " first ");
+    change_destination(&mut s, 1, |d| d.server = "rtmp://127.0.0.1/c".into());
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the stream still sends to the same place");
+    // A start after the change is for the destinations as they are now.
+    change_destination(&mut s, 1, |d| d.enabled = true);
+    s.start_output(OutputKind::Streaming).unwrap();
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the second start asked for both destinations");
+    assert!(s.take_notices().iter().all(|n| n.template != outputs::DESTINATIONS_CHANGED));
+    // They change once more after it, to ones no start takes.
+    s.hold_stream_key("a", "");
+    let e = s.start_output(OutputKind::Streaming).unwrap_err().to_string();
+    assert!(e.contains("the stream key `a` for destination `a` is not set"), "{e}");
+    s.tick();
+    assert!(!s.testing_hardware(OutputKind::Streaming), "a change after the second start cancels it too");
+}
+
 #[test]
 fn without_ffmpeg_an_mkv_recording_and_a_stream_test_the_hardware_encoders() {
     let dir = std::env::temp_dir().join(format!("studiocraft-no-ffmpeg-{}", std::process::id()));

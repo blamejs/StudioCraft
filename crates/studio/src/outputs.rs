@@ -221,6 +221,11 @@ impl Saved {
 /// The notice when the hardware encoder tests could not run at all.
 const TESTS_FAILED: &str = "The hardware encoder tests could not run: {error}";
 
+/// The notice when a stream that waited for its hardware encoder tests was canceled because its
+/// destinations changed.
+pub(crate) const DESTINATIONS_CHANGED: &str =
+    "The stream was not started: its destinations changed while the hardware encoders were being tested; start it again";
+
 struct Stopping {
     kind: OutputKind,
     target: String,
@@ -401,6 +406,9 @@ struct Testing {
     device: u64,
     /// Whether another output held a hardware encoder when the tests started.
     beside_encoder: bool,
+    /// What a stream was asked to send to ([`crate::golive::start_prints`]); empty for the other
+    /// outputs.
+    destinations: HashMap<String, Option<u64>>,
 }
 
 /// Whether a destination with status `s` still tries to connect: it connects, is live, waits to
@@ -1790,6 +1798,13 @@ impl Studio {
         self.outputs.testing.contains_key(&kind)
     }
 
+    /// The lock each run of hardware encoder tests takes first: none of them runs or ends while a
+    /// test holds it.
+    #[cfg(test)]
+    pub(crate) fn hardware_test_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.outputs.probing)
+    }
+
     /// Start the hardware encoder tests for `kind` on their own thread, each test with the
     /// arguments the output will run the encoder with.
     /// Test the hardware encoders for `kind`'s start: the `hardware` choice's, or `named` alone.
@@ -1863,7 +1878,16 @@ impl Studio {
         match handle {
             Ok(handle) => {
                 let device = self.outputs.device_changes;
-                let t = Testing { cancel, handle, started: Instant::now(), profile: self.profile.clone(), device, beside_encoder: encoding };
+                let destinations = if stream { crate::golive::start_prints(&self.profile, &self.outputs.held_keys) } else { HashMap::new() };
+                let t = Testing {
+                    cancel,
+                    handle,
+                    started: Instant::now(),
+                    profile: self.profile.clone(),
+                    device,
+                    beside_encoder: encoding,
+                    destinations,
+                };
                 self.outputs.testing.insert(kind, t);
             }
             Err(e) => self.notices.push(Notice::new(TESTS_FAILED, vec![("error", e.to_string())], true)),
@@ -1871,9 +1895,16 @@ impl Studio {
     }
 
     /// Start each output whose hardware encoder tests ended, or show why it could not start. A
-    /// test thread that panicked gives [`TESTS_FAILED`].
+    /// test thread that panicked gives [`TESTS_FAILED`]. A stream whose destinations changed since
+    /// it was asked for is canceled, so nothing is sent to a place the user did not start it for.
     pub(crate) fn finish_hardware_tests(&mut self) {
         self.outputs.canceled.retain(|h| !h.is_finished());
+        if let Some(t) = self.outputs.testing.get(&OutputKind::Streaming)
+            && !crate::golive::same_start(&t.destinations, &self.profile, &self.outputs.held_keys)
+        {
+            self.stop_output(OutputKind::Streaming);
+            self.notices.push(Notice::new(DESTINATIONS_CHANGED, vec![], true));
+        }
         let done: Vec<OutputKind> = self.outputs.testing.iter().filter(|(_, t)| t.handle.is_finished()).map(|(k, _)| *k).collect();
         for kind in done {
             let Some(t) = self.outputs.testing.remove(&kind) else { continue };
@@ -1927,7 +1958,16 @@ impl Studio {
     }
 
     pub(crate) fn start_output(&mut self, kind: OutputKind) -> Result<(), StudioError> {
-        if self.outputs.active.contains_key(&kind) || self.outputs.testing.contains_key(&kind) {
+        if self.outputs.active.contains_key(&kind) {
+            return Ok(());
+        }
+        if let Some(t) = self.outputs.testing.get_mut(&kind) {
+            if kind == OutputKind::Streaming {
+                // Asked for again while it waits: it is to send to the destinations as they are now,
+                // which are checked as for any start.
+                stream_settings(&self.profile, &self.outputs.held_keys, None)?;
+                t.destinations = crate::golive::start_prints(&self.profile, &self.outputs.held_keys);
+            }
             return Ok(());
         }
         if self.outputs.stopping.iter().any(|s| s.kind == kind) {
@@ -2728,7 +2768,15 @@ pub(crate) mod tests {
             }
             Err(StudioError::Output("never canceled".into()))
         });
-        let t = Testing { cancel, handle, started: Instant::now(), profile: Profile::default(), device: 0, beside_encoder: false };
+        let t = Testing {
+            cancel,
+            handle,
+            started: Instant::now(),
+            profile: Profile::default(),
+            device: 0,
+            beside_encoder: false,
+            destinations: HashMap::new(),
+        };
         o.testing.insert(OutputKind::Recording, t);
         // A test canceled earlier, still finishing.
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));

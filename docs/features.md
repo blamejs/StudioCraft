@@ -883,7 +883,10 @@ MOV or Lossless recording cannot use it. Software only uses
 x264 without testing the hardware encoders. Automatic tests each candidate with a one-frame
 encode, in an order set by the graphics adapter's vendor, and uses x264 when none works, or
 H.264 (built in) for a stream. One test stops after 5 s, and the tests of one start stop after
-10 s together; a candidate left untested is tested at the next start. The results are kept in
+10 s together; a candidate left untested is tested at the next start. A stream that waits for its
+tests is not started when the destinations it was started for change, and a message asks to start
+it again. Turning a destination on or off changes them, and so does changing the server or key of
+one that is on. The results are kept in
 `hardware-encoder-tests.txt` in the settings folder, for the `ffmpeg` program, its version, the
 graphics driver and the StudioCraft version they were found with. A change to any of them, or a
 new graphics device after a device loss, tests the encoders again. Tools › Test Hardware Encoders
