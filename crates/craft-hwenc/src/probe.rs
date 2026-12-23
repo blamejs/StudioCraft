@@ -150,7 +150,8 @@ pub(crate) enum Ended<S> {
 }
 
 /// Wait for `running` to end, looking at it every 5 ms of `clock`. The program is stopped when
-/// `cancel` is set, when its state cannot be read, and once `timeout` has passed.
+/// `cancel` is set, when its state cannot be read, and once `timeout` has passed. A program that
+/// ended before the wait reads its timeout on `clock` has exited, not timed out.
 pub(crate) fn wait_for<R: Running>(running: &mut R, cancel: &Cancel, timeout: Duration, clock: &dyn Clock) -> Ended<R::Status> {
     let started = clock.now();
     loop {
@@ -158,10 +159,11 @@ pub(crate) fn wait_for<R: Running>(running: &mut R, cancel: &Cancel, timeout: Du
             running.stop();
             return Ended::Canceled;
         }
+        // The clock is read before the program: one that ends between the two is found below.
+        let elapsed = clock.now().saturating_duration_since(started);
         match running.try_wait() {
             Ok(Some(status)) => return Ended::Exited(status),
             Ok(None) => {
-                let elapsed = clock.now().saturating_duration_since(started);
                 if elapsed >= timeout {
                     running.stop();
                     return Ended::TimedOut;

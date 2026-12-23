@@ -1338,7 +1338,7 @@ impl Drop for TestEnd {
     }
 }
 
-/// How often [`wait_on_thread`] looks for the test's outcome.
+/// How often [`wait_for_outcome`] looks for the test's outcome.
 const IN_PROCESS_POLL: Duration = Duration::from_millis(5);
 
 /// Run `work` on its own thread and wait for its outcome for at most `limit` on `clock`. A test
@@ -1352,8 +1352,16 @@ fn wait_on_thread(work: impl FnOnce() -> Outcome + Send + 'static, cancel: &Canc
     if let Err(e) = spawned {
         return Outcome::Failed(format!("the test could not start: {e}"));
     }
+    wait_for_outcome(&rx, cancel, limit, clock)
+}
+
+/// Wait for the outcome on `rx` for at most `limit` on `clock`. Unless the wait is canceled first,
+/// every outcome sent before it reads the limit on `clock` is returned.
+fn wait_for_outcome(rx: &std::sync::mpsc::Receiver<Outcome>, cancel: &Cancel, limit: Duration, clock: &dyn Clock) -> Outcome {
     let started = clock.now();
     loop {
+        // The clock is read before the queue: an outcome sent between the two is found below.
+        let elapsed = clock.now().saturating_duration_since(started);
         match rx.try_recv() {
             Ok(o) => return o,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => return Outcome::Failed("the test ended without a result".into()),
@@ -1362,7 +1370,6 @@ fn wait_on_thread(work: impl FnOnce() -> Outcome + Send + 'static, cancel: &Canc
         if cancel.is_canceled() {
             return Outcome::Canceled;
         }
-        let elapsed = clock.now().saturating_duration_since(started);
         if elapsed >= limit {
             return Outcome::TimedOut(limit);
         }
@@ -2708,6 +2715,38 @@ pub(crate) mod tests {
         assert!(!left_running("test-only-encoder"));
         assert_eq!(wait_on_thread(|| Outcome::Works, &Cancel::new(), Duration::MAX, &clock), Outcome::Works);
         assert!(matches!(wait_on_thread(|| panic!("a driver fault"), &Cancel::new(), Duration::MAX, &clock), Outcome::Failed(_)));
+    }
+
+    /// A [`StepClock`] that sends an outcome as the wait first reads it at `limit`, just before the
+    /// wait has the time.
+    struct AnswerAtLimit {
+        clock: StepClock,
+        limit: Duration,
+        answer: Mutex<Option<std::sync::mpsc::SyncSender<Outcome>>>,
+    }
+
+    impl Clock for AnswerAtLimit {
+        fn now(&self) -> Instant {
+            let now = self.clock.now();
+            if now.duration_since(self.clock.0) >= self.limit
+                && let Some(tx) = self.answer.lock().unwrap().take()
+            {
+                tx.send(Outcome::Works).unwrap();
+            }
+            now
+        }
+        fn pause(&self, d: Duration) {
+            self.clock.pause(d);
+        }
+    }
+
+    #[test]
+    fn an_in_process_encoder_test_that_ends_as_its_limit_is_read_keeps_its_outcome() {
+        let limit = Duration::from_secs(5);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let clock = AnswerAtLimit { clock: StepClock(Instant::now(), Mutex::new(Duration::ZERO)), limit, answer: Mutex::new(Some(tx)) };
+        assert_eq!(wait_for_outcome(&rx, &Cancel::new(), limit, &clock), Outcome::Works, "an outcome sent in time was reported as a timeout");
+        assert_eq!(*clock.clock.1.lock().unwrap(), limit, "the wait reached its limit");
     }
 
     #[test]
