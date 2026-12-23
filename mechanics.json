@@ -24,7 +24,7 @@
     {"name": "wait before a failed camera is opened again", "group": "video", "value": 2, "unit": "s", "code": "sources::camera::REOPEN", "estimated": true},
     {"name": "how often properties looks for devices plugged in or out without system notices", "group": "video", "value": 3, "unit": "s", "code": "ui-egui::forms::WATCH", "estimated": true},
     {"name": "time without a camera frame before the camera is lost", "group": "video", "value": 5, "unit": "s", "code": "sources::camera::STALL", "estimated": true},
-    {"name": "camera polling rate with no format chosen", "group": "video", "value": 60, "unit": "per second", "code": "sources::camera::DEFAULT_FPS", "estimated": true},
+    {"name": "lowest camera polling rate with no format chosen", "group": "video", "value": 60, "unit": "per second", "code": "sources::camera::DEFAULT_FPS", "estimated": true},
     {"name": "crop and pad edges and area", "group": "video", "value": 0, "unit": "px", "code": "sources::filters::CropPad", "estimated": true},
     {"name": "color key similarity", "group": "video", "value": 400, "code": "sources::filters::ColorKey", "estimated": true},
     {"name": "color key smoothness", "group": "video", "value": 80, "code": "sources::filters::ColorKey", "estimated": true},
