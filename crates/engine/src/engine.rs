@@ -289,6 +289,12 @@ impl Engine {
         self.history.seal();
     }
 
+    /// Make one undo step of the steps newer than `step` ([`Engine::last_step`] before a gesture)
+    /// when they are changes to one value. A gesture that changed nothing leaves no step.
+    pub fn join_steps_after(&mut self, step: Option<u64>) {
+        self.history.join_after(step, &self.collection);
+    }
+
     /// Replace the whole collection (a file was opened); history starts over.
     pub fn load(&mut self, collection: SceneCollection) {
         self.collection = collection;

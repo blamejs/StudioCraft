@@ -97,6 +97,8 @@ pub(crate) enum Act {
     AddCameraMicrophone(SourceId),
     /// End the current drag in the undo history.
     Seal,
+    /// Make one undo step of the steps newer than this one, or of all when it is `None`.
+    JoinSteps(Option<u64>),
     /// Hold `key` for this session under `name` for the stream destinations that use it; an
     /// empty key forgets it. The key is never saved, so it is not a command parameter.
     HoldStreamKey {
@@ -1536,6 +1538,7 @@ impl StudioApp {
                 ctx.request_repaint();
             }
             Act::Seal => self.studio.seal_history(),
+            Act::JoinSteps(step) => self.studio.join_steps_after(step),
             Act::HoldStreamKey { name, key } => self.studio.hold_stream_key(&name, &key),
             Act::OpenUrl(url) => {
                 if let Err(e) = studiocraft_platform::shell::open_url(&url) {
@@ -2125,8 +2128,14 @@ impl StudioApp {
             if let Some(params) = cmd {
                 acts.push(Act::Run(CommandRef::with_params("source.settings", params)));
             }
+            if self.properties[i].balance_pressed() {
+                acts.push(Act::Seal);
+            }
             for (id, params) in audio {
                 acts.push(Act::run(id, params));
+            }
+            if let Some(step) = self.properties[i].balance_centered() {
+                acts.push(Act::JoinSteps(step));
             }
             if let Some(b) = b {
                 let key = b.key.clone();
