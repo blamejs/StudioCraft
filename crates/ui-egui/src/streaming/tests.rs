@@ -1135,7 +1135,7 @@ fn the_texts_inside_a_check_and_a_server_list_are_translated() {
     let shown = "⟦the server closed the connection after 7 of the 3073 bytes of its handshake⟧";
     assert!(line.contains(shown), "{line}");
     assert!(verdict.contains(shown), "{verdict}");
-    assert!(certificate.contains("(⟦the server's certificate has expired⟧)"), "{certificate}");
+    assert!(certificate.contains("(⟦the server's certificate has expired⟧)"), "the reason is translated on its own");
     let list = "⟦The list could not be read: ⟦the list of ingest servers could not be fetched: ⟦the server answered HTTP 503⟧⟧⟧";
     assert!(texts.iter().any(|t| t == list), "{texts:?}");
     let english = "the server closed the connection after 7 of the 3073 bytes of its handshake";
