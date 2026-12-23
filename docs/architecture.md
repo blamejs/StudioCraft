@@ -173,7 +173,8 @@ The stream thread copies each picture, row by row without the row padding, into 
 publishes it through `platform::screen_frames::FrameSlot`. Two lock-free queues hold the newest
 frame and up to 2 spares. A newer picture replaces a picture the source has not taken yet, and
 neither thread waits for the other. The stream takes 4-byte RGB formats up to 8192 px a side
-and follows a resize with the next buffer.
+and follows a resize with the next buffer. When the stream gives its format, a new size included,
+the slot gets buffers for 2 pictures of that size, so copying a picture does not allocate.
 
 | Event | What happens |
 | --- | --- |
@@ -250,14 +251,23 @@ cameras on their timers as on macOS.
 **Sharing a camera.** One capture thread streams each camera, and every `CameraCapture` of that
 camera is a reader of it with a `FrameSlot` of its own. The thread converts each frame once into a
 spare frame of the first reader, copies the picture into a spare frame of each other reader, and
-publishes them. A capture opened for a camera that another capture streams finds it in the app's
+publishes them. Each reader's slot has buffers for 2 pictures before the reader gets its first
+frame. They have the size the camera last sent twice in a row, or the open format's size before
+that. The first two pictures of a larger size can allocate as they are converted and copied; the
+thread then gives every reader buffers of the new size before the next frame. One damaged frame
+that claims a far larger picture does not change the size.
+
+A capture opened for a camera that another capture streams finds it in the app's
 list of open cameras, joins it, and its own thread ends. A capture that arrives while the camera is
 still opening waits for it and joins once it streams. When that open fails, or the capture that
 was opening it is dropped first, the waiting capture opens the camera itself. A capture dropped
 before its camera opens does not open it. The camera stays in the format the first capture opened
 it in. A capture that asked for another format reads the format the camera is open in, and the
-camera source polls at that format's frame rate and gives the note "the camera is already open in
-another format" while it shows the picture. A capture that asked for a format the camera did not
+camera source gives the note "the camera is already open in another format" while it shows the
+picture. Every capture also gives the rate the camera streams at, an atomic the thread updates when
+a frame comes at a new rate. The source polls at that rate, or at its own format's rate until the
+camera streams. A source on the Default format polls at least 60 times a second, and as often as the
+camera streams when that is faster. A capture that asked for a format the camera did not
 offer when it was opened does not join it, and fails with the error it gives when it opens the
 camera itself. A failed stream
 fails every reader, and each source opens the camera again after 2 s: the first to do so opens it,

@@ -2,10 +2,10 @@
 //! handing the newest frame from the stream thread to the source thread. Camera capture hands its
 //! frames over the same way on every system.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use crossbeam_queue::ArrayQueue;
-use studiocraft_media::video::{PixelFormat, VideoFrame};
+use studiocraft_media::video::{MAX_FRAME_SIDE, PixelFormat, VideoFrame};
 
 /// The byte order of a 4-byte pixel in a stream buffer. The `x` layouts carry no alpha.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -91,15 +91,21 @@ impl State {
 pub struct FrameSlot {
     newest: ArrayQueue<VideoFrame>,
     spare: ArrayQueue<VideoFrame>,
+    /// The bytes a spare has room for, from [`FrameSlot::prepare`]; 0 before it.
+    room: AtomicUsize,
     state: AtomicU8,
 }
 
 /// Frames a capture keeps for reuse besides the newest one and the one on screen.
 pub const SPARE_FRAMES: usize = 2;
 
+/// Passes [`FrameSlot::prepare`] makes over the spares at most: one that finds small spares, one
+/// that a `take` disturbs, and one that puts that right.
+const PREPARE_PASSES: usize = 3;
+
 impl Default for FrameSlot {
     fn default() -> Self {
-        FrameSlot { newest: ArrayQueue::new(1), spare: ArrayQueue::new(SPARE_FRAMES), state: AtomicU8::new(0) }
+        FrameSlot { newest: ArrayQueue::new(1), spare: ArrayQueue::new(SPARE_FRAMES), room: AtomicUsize::new(0), state: AtomicU8::new(0) }
     }
 }
 
@@ -127,9 +133,11 @@ impl FrameSlot {
         }
     }
 
-    /// A frame for the stream thread to fill: a spare one, or a new one when there is none.
+    /// A frame for the stream thread to fill: a spare one, or a new one when there is none. A spare
+    /// from before [`FrameSlot::prepare`] asked for more room is dropped.
     pub fn spare(&self) -> VideoFrame {
-        self.spare.pop().unwrap_or_default()
+        let room = self.room.load(Ordering::Acquire);
+        std::iter::from_fn(|| self.spare.pop()).take(SPARE_FRAMES).find(|f| f.data.capacity() >= room).unwrap_or_default()
     }
 
     /// Give back a frame from [`FrameSlot::spare`] that was not filled.
@@ -145,13 +153,67 @@ impl FrameSlot {
         self.set_state(State::Streaming);
     }
 
-    /// Swap the newest picture into `frame`, keeping `frame`'s old buffer as a spare. Returns
-    /// `false` when no new picture has arrived since the last call.
+    /// Give the spares room for a picture of `bytes`, adding spares until [`SPARE_FRAMES`] frames
+    /// are in the slot, so the stream thread fills pictures of that size without allocating. Call it
+    /// before frames arrive or between two frames, never while a frame is being filled.
+    pub fn prepare(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        // The newest picture counts only when it cannot be one from before the size grew.
+        let grew = self.room.swap(bytes, Ordering::AcqRel) < bytes;
+        // A `take` that runs at the same time can put back one frame with the room asked for
+        // before, in the place of a frame pushed here. Another pass then gives that one room.
+        for _ in 0..PREPARE_PASSES {
+            let mut settled = true;
+            // A frame pushed back goes behind the others, so every spare comes out.
+            for _ in 0..SPARE_FRAMES {
+                let Some(mut frame) = self.spare.pop() else { break };
+                settled &= frame.data.capacity() >= bytes;
+                make_room(&mut frame, bytes);
+                settled &= self.spare.push(frame).is_ok();
+            }
+            let newest = if grew { 0 } else { self.newest.len() };
+            for _ in self.spare.len() + newest..SPARE_FRAMES {
+                let mut frame = VideoFrame::default();
+                make_room(&mut frame, bytes);
+                settled &= self.spare.push(frame).is_ok();
+            }
+            if settled {
+                break;
+            }
+        }
+    }
+
+    /// Swap the newest picture into `frame`, keeping `frame`'s old buffer as a spare with the room
+    /// [`FrameSlot::prepare`] asked for. Returns `false` when no new picture has arrived since the
+    /// last call.
     pub fn take(&self, frame: &mut VideoFrame) -> bool {
         let Some(mut newest) = self.newest.pop() else { return false };
         std::mem::swap(frame, &mut newest);
+        make_room(&mut newest, self.room.load(Ordering::Acquire));
         let _ = self.spare.push(newest);
         true
+    }
+}
+
+/// Bytes of a `width` x `height` picture in a 4-byte layout; 0 for a size no frame can have.
+pub fn picture_bytes(width: u32, height: u32) -> usize {
+    if width.max(height) > MAX_FRAME_SIDE {
+        return 0;
+    }
+    PixelFormat::Rgba8.frame_bytes(width, height).unwrap_or(0)
+}
+
+/// Replace `frame` with an empty one that has room for `bytes` when its own buffer is smaller. The
+/// frame stays as it is when there is no memory for that.
+fn make_room(frame: &mut VideoFrame, bytes: usize) {
+    if frame.data.capacity() >= bytes {
+        return;
+    }
+    let mut data = Vec::new();
+    if data.try_reserve_exact(bytes).is_ok() {
+        *frame = VideoFrame { data, ..VideoFrame::default() };
     }
 }
 
@@ -289,5 +351,57 @@ mod tests {
             count += 1;
         }
         assert!(count <= SPARE_FRAMES);
+    }
+
+    #[test]
+    fn a_prepared_slot_has_room_for_every_picture() {
+        let slot = FrameSlot::default();
+        slot.prepare(picture_bytes(4, 1));
+        for round in 0..6 {
+            let mut f = slot.spare();
+            assert!(f.data.capacity() >= 16, "picture {round} needs no new buffer");
+            assert!(f.reshape(4, 1, PixelFormat::Rgba8));
+            slot.publish(f);
+            // The source takes some of the pictures, each into a frame that never held one.
+            if round != 1 {
+                assert!(slot.take(&mut VideoFrame::default()));
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_from_before_the_size_grew_do_not_come_back_as_spares() {
+        let slot = FrameSlot::default();
+        slot.prepare(picture_bytes(1, 1));
+        let mut f = slot.spare();
+        assert!(f.reshape(1, 1, PixelFormat::Rgba8));
+        slot.publish(f);
+        // The small picture is still the newest one, and the source takes none of the larger ones.
+        slot.prepare(picture_bytes(4, 1));
+        for round in 0..5 {
+            let mut f = slot.spare();
+            assert!(f.data.capacity() >= 16, "picture {round} needs no new buffer");
+            assert!(f.reshape(4, 1, PixelFormat::Rgba8));
+            slot.publish(f);
+        }
+    }
+
+    #[test]
+    fn preparing_again_for_the_same_size_counts_the_newest_picture() {
+        let slot = FrameSlot::default();
+        slot.prepare(picture_bytes(4, 1));
+        slot.publish(slot.spare());
+        slot.prepare(picture_bytes(4, 1));
+        assert_eq!((slot.newest.len(), slot.spare.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_size_no_frame_can_have_prepares_nothing() {
+        assert_eq!(picture_bytes(3840, 2160), 33_177_600);
+        for (w, h) in [(0, 9), (MAX_FRAME_SIDE + 1, 1), (1, u32::MAX), (u32::MAX, u32::MAX)] {
+            let slot = FrameSlot::default();
+            slot.prepare(picture_bytes(w, h));
+            assert_eq!(slot.spare.len(), 0, "{w} x {h}");
+        }
     }
 }

@@ -24,7 +24,7 @@ use studiocraft_media::video::VideoFrame;
 
 use crate::PlatformError;
 use crate::pw_loop::{init, watch_stop};
-use crate::screen_frames::{FrameSlot, Layout, State, copy_frame};
+use crate::screen_frames::{FrameSlot, Layout, State, copy_frame, picture_bytes};
 
 /// What the picker offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +276,9 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader) 
             data.layout = layout(info.format());
             data.width = info.size().width;
             data.height = info.size().height;
+            if data.layout.is_some() && data.width.max(data.height) <= MAX_SIDE {
+                data.slot.prepare(picture_bytes(data.width, data.height));
+            }
         })
         .state_changed({
             let (mainloop, stopping, failed) = (mainloop.clone(), Rc::clone(&stopping), Rc::clone(&failed));
@@ -310,6 +313,8 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader) 
             let mut frame = data.slot.spare();
             if copy_frame(bytes, offset, size, stride, data.width, data.height, layout, &mut frame) {
                 data.slot.publish(frame);
+            } else {
+                data.slot.recycle(frame);
             }
         })
         .register()?;
