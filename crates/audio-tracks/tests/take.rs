@@ -10,7 +10,7 @@ use studiocraft_audio_tracks::collect::FRAME_TICKS;
 use studiocraft_audio_tracks::collect::{BLOCK_TICKS, CHUNK_BLOCKS, ToDisk};
 use studiocraft_audio_tracks::disk::{Failure, Writer};
 use studiocraft_audio_tracks::journal::{self, Line};
-use studiocraft_audio_tracks::{Collector, DiskConfig, Faults, State, StopReason, Take, TakeConfig, Timing, TrackSpec, recover, wav};
+use studiocraft_audio_tracks::{Collector, DiskConfig, Faults, RenameError, State, StopReason, Take, TakeConfig, Timing, TrackSpec, recover, wav};
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{BLOCK_FRAMES, BLOCK_SAMPLES};
 use studiocraft_media::tap::TapSlot;
@@ -1317,6 +1317,63 @@ fn a_take_whose_session_cannot_be_written_stops_unfinished_and_repair_writes_the
 }
 
 #[test]
+fn a_marker_of_a_repaired_take_is_renamed_in_the_session_repair_wrote() {
+    let recording = scratch("session-repair-then-rename").parent().and_then(Path::parent).unwrap().to_path_buf();
+    let run = |stem: &str| {
+        let cfg = DiskConfig { folder_stem: Some(stem.into()), ..config(&recording) };
+        Take::start(TakeConfig { disk: cfg, buffer_mib: 1 }, vec![spec(1, "Mic")]).unwrap()
+    };
+    let path = |stem: &str| recording.join(format!("{stem} Audio")).join(format!("{stem}.scraft"));
+    let names = |stem: &str| session_at(&path(stem)).markers.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    let take = run("Show");
+    let mut spins = 0u64;
+    while take.dir().is_none() {
+        assert!(!take.finished(), "the take ended without its folder: {:?}", take.status().reason());
+        spins += 1;
+        assert!(spins < 200_000_000, "the take never made its folder");
+        std::thread::yield_now();
+    }
+    let first = std::fs::read(path("Show")).unwrap();
+    block_session(&path("Show"));
+    let markers = take.markers().clone();
+    let goal = markers.add_numbered(7, "Goal").unwrap();
+    let save = markers.add_numbered(9, "Save").unwrap();
+    let status = take.join();
+    assert_eq!((status.state(), status.session()), (Some(State::Stopped), None), "the session could not be written");
+    // The session without tracks that the take started with is no session to rename a marker in.
+    std::fs::remove_dir_all(path("Show")).unwrap();
+    std::fs::write(path("Show"), &first).unwrap();
+    assert_eq!(markers.rename(goal, "Goal", "Kickoff"), Err(RenameError::NoSession));
+    assert_eq!(std::fs::read(path("Show")).unwrap(), first);
+    let done = recover::repair_all(&recording).unwrap();
+    assert_eq!(done.iter().filter_map(|r| r.session.clone()).collect::<Vec<_>>(), [path("Show")]);
+    // A later take has a marker with the same number and name.
+    let later = run("Later");
+    assert_eq!(later.markers().add_numbered(7, "Goal"), Ok(goal));
+    let status = later.join();
+    assert_eq!(status.session(), Some(path("Later").as_path()));
+    markers.rename(goal, "Goal", "Kickoff").unwrap();
+    markers.rename(save, "Save", "Final save").unwrap();
+    assert_eq!((names("Show"), names("Later")), (vec!["Kickoff".into(), "Final save".into()], vec!["Goal".into()]));
+    let _ = std::fs::remove_dir_all(&recording);
+}
+
+#[test]
+fn a_marker_of_a_take_in_a_folder_it_did_not_make_is_renamed_in_no_file() {
+    let dir = scratch("rename-direct");
+    let take = Take::start(TakeConfig { disk: config(&dir), buffer_mib: 1 }, vec![spec(1, "Mic")]).unwrap();
+    let markers = take.markers().clone();
+    let goal = markers.add_numbered(7, "Goal").unwrap();
+    let status = take.join();
+    assert_eq!((status.state(), status.session()), (Some(State::Done), None));
+    let other = dir.parent().unwrap().join("Take.scraft");
+    std::fs::write(&other, b"someone else's session").unwrap();
+    assert_eq!(markers.rename(goal, "Goal", "Kickoff"), Err(RenameError::NoSession));
+    assert_eq!(std::fs::read(&other).unwrap(), b"someone else's session");
+    let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
+}
+
+#[test]
 fn a_repair_that_cannot_write_the_session_fails_and_leaves_the_take_to_repair_again() {
     let dir = crashed_own_take("session-repair-blocked");
     let session = dir.parent().unwrap().join("Take.scraft");
@@ -1383,7 +1440,7 @@ fn a_marker_renamed_during_the_take_and_after_it_keeps_its_new_name_in_the_sessi
     markers.rename(save, "Save", "Final save").unwrap();
     assert_eq!(names(&path), marked("Opening goal", "Final save", "Encore"));
     let e = markers.rename(save, "Save", "Again").unwrap_err();
-    assert!(matches!(e, studiocraft_audio_tracks::RenameError::Session(_)), "the session lists no marker by the old name: {e}");
+    assert!(matches!(e, RenameError::Session(_)), "the session lists no marker by the old name: {e}");
     let _ = std::fs::remove_dir_all(&recording);
 }
 

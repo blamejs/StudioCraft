@@ -246,6 +246,18 @@ pub fn write_from(dir: &Path, lines: &[Line], left_out: u64, frames: impl Fn(&st
     Ok(path)
 }
 
+/// The full session file of the take whose `Audio Files` folder is `dir`, when its journal says
+/// that the take has one: the take made its own folder, and the take or a repair has ended the
+/// journal, which each does only after it has written that file. A file at the session's path is no
+/// sign of that alone, since a take starts with a session without tracks. `None` for any other take.
+pub fn path_if_ended(dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    if !journal::ended(dir)? {
+        return Ok(None);
+    }
+    let owns_session = journal::read(dir)?.iter().any(|l| matches!(l, Line::Start { session: true, .. }));
+    Ok(path_for(dir).filter(|_| owns_session))
+}
+
 /// The session of the take whose `Audio Files` folder is `dir`, from its journal and its files'
 /// lengths, written beside the folder. Its path. For a take whose threads have ended.
 pub fn write_take(dir: &Path) -> std::io::Result<PathBuf> {

@@ -509,7 +509,9 @@ is required. The outputs are renamed this way:
 - The take of audio tracks: while the take runs, the rename goes to the take's journal, so the
   session file the take writes at its end, and the one repair writes after a crash, have the new
   name. Once the take has ended, its session file is written again with the new name through a
-  temporary file and a rename. While the take is finishing its files, while 1,024 markers and
+  temporary file and a rename. A take that did not finish gets its session file from a repair:
+  the rename is an error for the take until the repair has ended, and the marker is renamed in the
+  file the repair wrote after that. While the take is finishing its files, while 1,024 markers and
   renames are waiting to be written, and while another marker is being added to or renamed in the
   take at the same moment, the rename is an error for the take.
 
