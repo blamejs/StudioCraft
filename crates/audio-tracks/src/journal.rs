@@ -14,6 +14,16 @@ pub const FILE_NAME: &str = "take.journal";
 /// 5 seconds: about 17 MiB a day, so the limit covers a take of about two weeks.
 pub const MAX_BYTES: u64 = 256 << 20;
 
+/// The version in the `Start` line of a journal without a `Rename` line.
+pub const BASE_VERSION: u32 = 1;
+
+/// The version in the `Start` line of a journal with a `Rename` line, and the newest one this
+/// build reads. Journals written before version 2 can hold a `Rename` line and name version 1.
+pub const VERSION: u32 = 2;
+
+/// How a `Start` line begins, up to its version.
+const START: &str = "{\"start\":{\"version\":";
+
 /// Bytes from the end of the journal that [`ended`] reads.
 const TAIL_BYTES: u64 = 64 << 10;
 
@@ -29,7 +39,8 @@ pub enum Line {
     /// Each file's `bext` time reference is `offset_frames` plus the file's `first_frame`.
     /// `started_unix_ms` is the wall-clock time of take frame 0, when known. `session` is true
     /// when the take made its own folder and writes a session file there (false in journals
-    /// written before it).
+    /// written before it). `version` is [`BASE_VERSION`] until the first `Rename` line, and
+    /// [`VERSION`] from then on.
     Start {
         version: u32,
         sample_rate: u32,
@@ -88,6 +99,9 @@ pub struct Journal {
     file: File,
     /// The length of the lines written whole: a write that fails is cut back to it.
     len: u64,
+    /// The `Start` line has the version for a `Rename` line, or the journal has no such line to
+    /// change ([`Journal::write_version`]).
+    versioned: bool,
     /// Bytes after which the next write fails, for the tests of a write cut short.
     #[cfg(test)]
     fail_after: Option<usize>,
@@ -98,6 +112,7 @@ impl Journal {
         Journal {
             file,
             len,
+            versioned: false,
             #[cfg(test)]
             fail_after: None,
         }
@@ -146,26 +161,49 @@ impl Journal {
 
     /// Append `line`. It reaches the disk with the next [`Journal::sync`]. A write that fails
     /// part way, as on a full disk, is cut back, so the journal holds only whole lines and the
-    /// next line starts on its own.
+    /// next line starts on its own. The first `Rename` line changes the version in the `Start` line
+    /// to [`VERSION`] before it is written.
     pub fn write(&mut self, line: &Line) -> std::io::Result<()> {
         let mut text = serde_json::to_string(line).map_err(std::io::Error::other)?;
         text.push('\n');
-        match self.write_bytes(text.as_bytes()) {
+        let versioned = if matches!(line, Line::Rename { .. }) { self.write_version() } else { Ok(()) };
+        match versioned.and_then(|()| self.write_bytes(text.as_bytes())) {
             Ok(()) => {
                 self.len += text.len() as u64;
                 Ok(())
             }
             Err(e) => {
                 // The cut is best effort: the error that stopped the write is the one reported.
-                if self.file.set_len(self.len).is_ok() {
-                    let _ = self.file.seek(SeekFrom::Start(self.len));
-                }
+                let _ = self.file.set_len(self.len);
                 Err(e)
             }
         }
     }
 
+    /// Change the version in the journal's `Start` line from [`BASE_VERSION`] to [`VERSION`], in
+    /// place. A journal that does not begin with a `Start` line of that version is not changed.
+    fn write_version(&mut self) -> std::io::Result<()> {
+        // One digit takes the place of the other, so the line keeps its length.
+        const { assert!(BASE_VERSION < 10 && VERSION < 10) };
+        if self.versioned {
+            return Ok(());
+        }
+        let base = format!("{START}{BASE_VERSION},");
+        let mut begins = Vec::with_capacity(base.len());
+        self.file.seek(SeekFrom::Start(0))?;
+        (&mut self.file).take(base.len() as u64).read_to_end(&mut begins)?;
+        if begins == base.as_bytes() {
+            self.file.seek(SeekFrom::Start(START.len() as u64))?;
+            self.file.write_all(VERSION.to_string().as_bytes())?;
+        }
+        self.versioned = true;
+        Ok(())
+    }
+
+    /// Write `bytes` after the lines written whole, wherever the last read or write left the file's
+    /// position.
     fn write_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start(self.len))?;
         #[cfg(test)]
         if let Some(n) = self.fail_after.take() {
             self.file.write_all(bytes.get(..n.min(bytes.len())).unwrap_or_default())?;
@@ -203,7 +241,8 @@ impl Drop for Journal {
 }
 
 /// The lines of the journal in `dir`. A last line cut short by a crash is left out; other lines
-/// that do not read are an error, and so is a journal that is a link.
+/// that do not read are an error, and so is a journal that is a link or that names a version newer
+/// than [`VERSION`].
 pub fn read(dir: &Path) -> std::io::Result<Vec<Line>> {
     parse(&read_bounded(&mut crate::open::no_follow(OpenOptions::new().read(true), &dir.join(FILE_NAME))?)?).map(|(lines, _)| lines)
 }
@@ -242,10 +281,34 @@ fn whole_len(bytes: &[u8]) -> usize {
     bytes.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1)
 }
 
+/// An error when `first`, a journal's first line, is a `Start` line with a version newer than
+/// [`VERSION`]. Only the version is read, so a newer line whose other fields do not read gives this
+/// error too.
+pub(crate) fn check_version(first: &[u8]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct First {
+        start: Start,
+    }
+    #[derive(Deserialize)]
+    struct Start {
+        version: u64,
+    }
+    match serde_json::from_slice::<First>(first) {
+        Ok(First { start: Start { version } }) if version > u64::from(VERSION) => {
+            Err(format!("the journal was written by a newer StudioCraft (journal version {version}, this build reads up to {VERSION})"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The lines in `bytes`, and whether the part after the last newline was left out because it
-/// does not read, as when a crash cuts a line short, inside a character or not.
+/// does not read, as when a crash cuts a line short, inside a character or not. The version is
+/// checked before any other line is read.
 fn parse(bytes: &[u8]) -> std::io::Result<(Vec<Line>, bool)> {
     let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    if let Some(first) = bytes.split(|&b| b == b'\n').find(|l| !l.iter().all(u8::is_ascii_whitespace)) {
+        check_version(first).map_err(invalid)?;
+    }
     let whole = whole_len(bytes);
     let text = std::str::from_utf8(&bytes[..whole]).map_err(|e| invalid(format!("journal: {e}")))?;
     let mut lines = Vec::new();
@@ -343,6 +406,64 @@ mod tests {
         let rename = Line::Rename { number: 3, name: "Kickoff".into() };
         assert_eq!(serde_json::to_string(&rename).unwrap(), r#"{"rename":{"number":3,"name":"Kickoff"}}"#);
         assert_eq!(serde_json::from_str::<Line>(r#"{"rename":{"number":3,"name":"Kickoff"}}"#).unwrap(), rename);
+    }
+
+    fn start(version: u32) -> Line {
+        Line::Start {
+            version,
+            sample_rate: 48_000,
+            channels: 2,
+            anchor: "none".into(),
+            origin_tick: None,
+            offset_frames: 0,
+            started_unix_ms: None,
+            session: true,
+        }
+    }
+
+    #[test]
+    fn a_rename_changes_the_version_in_the_start_line_and_no_other_line() {
+        let dir = scratch("version");
+        let marker = Line::Marker { at: 5, name: "Goal".into(), number: Some(1) };
+        let rename = |name: &str| Line::Rename { number: 1, name: name.into() };
+        let mut j = Journal::create(&dir).unwrap();
+        j.write(&start(1)).unwrap();
+        j.write(&marker).unwrap();
+        j.release().unwrap();
+        assert_eq!(read(&dir).unwrap(), [start(1), marker.clone()], "a journal without a rename keeps version 1");
+        // The disk is full at the rename: the lines written next still follow the marker.
+        j.fail_after = Some(3);
+        assert!(j.write(&rename("Lost")).is_err());
+        j.write(&rename("Kickoff")).unwrap();
+        j.write(&rename("Opening goal")).unwrap();
+        // A version change that fails leaves the file's position in the start line.
+        j.file.seek(SeekFrom::Start(START.len() as u64)).unwrap();
+        j.write(&Line::End { frames: 9 }).unwrap();
+        drop(j);
+        let want = [start(2), marker, rename("Kickoff"), rename("Opening goal"), Line::End { frames: 9 }];
+        assert_eq!(read(&dir).unwrap(), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_1_journal_with_a_rename_still_reads() {
+        let text = |lines: &[Line]| lines.iter().map(|l| serde_json::to_string(l).unwrap() + "\n").collect::<String>();
+        let lines = [start(1), Line::Rename { number: 1, name: "Kickoff".into() }];
+        assert_eq!(parse(text(&lines).as_bytes()).unwrap(), (lines.to_vec(), false));
+    }
+
+    #[test]
+    fn a_journal_of_a_newer_version_is_refused_and_left_as_it_is() {
+        let dir = scratch("newer");
+        // The start line has a field of another type, the next line is unknown and the last one is
+        // cut short: the version is what the error names.
+        let text = "{\"start\":{\"version\":3,\"channels\":\"stereo\"}}\n{\"mood\":{\"at\":1}}\n{\"en";
+        std::fs::write(dir.join(FILE_NAME), text).unwrap();
+        let want = "the journal was written by a newer StudioCraft (journal version 3, this build reads up to 2)";
+        assert_eq!(read(&dir).unwrap_err().to_string(), want);
+        assert_eq!(Journal::open_idle(&dir).err().map(|e| e.to_string()).as_deref(), Some(want));
+        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), text, "the line cut short is not removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

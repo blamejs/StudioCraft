@@ -467,6 +467,13 @@ journal's `End` line, so a take or a repair whose session write fails stays unfi
 repair writes it. Repair writes the session again from the journal when the journal's `start` line
 has `session: true`, which a take sets when it makes its own folder; it writes no session for a take
 recorded into a folder it did not make.
+
+The `start` line names the journal's version: 1, or 2 once the journal holds a `rename` line. Builds
+from before `marker.rename` do not read that line. The disk thread changes the number in place
+before it writes the first `rename` line. The listing and the repair read version 1, with or
+without `rename` lines, and version 2. They refuse a newer version before they read any other line
+of it, and the repair then changes no file.
+
 Markers come from `TakeMarkers` (`markers.rs`): any thread pushes one into a bounded queue of 1,024
 without waiting, a full queue drops the marker and counts it, and the disk thread journals the
 queue with each sync. Before its last read of the queue the disk thread closes it and waits for an
