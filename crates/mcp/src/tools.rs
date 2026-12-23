@@ -376,7 +376,8 @@ fn studio_tool_definitions() -> Vec<Value> {
             "stream_start",
             "Start streaming",
             "Start streaming the program to the RTMP server in Settings › Stream, as Start Streaming does. Returns the stream's state. The \
-             in-process server starts a stream only when it was started with --allow-streaming.",
+             in-process server starts a stream only when it was started with --allow-streaming. A start that waits for the hardware \
+             encoder tests is canceled when the destinations change; call this again to start with the changed ones.",
             json!({}),
             &[],
             PUBLISHES,

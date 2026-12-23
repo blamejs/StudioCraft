@@ -635,6 +635,7 @@
 	VA-API AV1	VA-API AV1
 @msg	No hardware encoder passed its test; using {encoder}	No hardware encoder passed its test; using {encoder}
 @msg	The hardware encoder tests could not run: {error}	The hardware encoder tests could not run: {error}
+@msg	The stream was not started: its destinations changed while the hardware encoders were being tested; start it again	The stream was not started: its destinations changed while the hardware encoders were being tested; start it again
 @msg	{encoder} stopped working; the next start tries another encoder	{encoder} stopped working; the next start tries another encoder
 	{count} reconnecting	{count} reconnecting
 	Destinations waiting to connect again; the Streaming window shows each one and why	Destinations waiting to connect again; the Streaming window shows each one and why
