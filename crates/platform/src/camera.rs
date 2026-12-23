@@ -1166,6 +1166,7 @@ mod tests {
     use studiocraft_media::video::PixelFormat;
 
     use super::*;
+    use crate::test_wait::{holders, until, until_ended};
 
     fn cam(name: &str, id: &str) -> CameraInfo {
         CameraInfo { name: name.into(), id: id.into() }
@@ -1263,6 +1264,8 @@ mod tests {
     enum Step {
         Frame(Vec<u8>, CameraFormat),
         Fail(&'static str),
+        /// No step of its own: tells the test that the stream handled the steps before it.
+        Handled(mpsc::Sender<()>),
     }
 
     /// A camera fed by a channel, so a test decides when each frame arrives.
@@ -1301,8 +1304,14 @@ mod tests {
         }
 
         /// Wait until the stream waits for its `n`th step.
+        #[track_caller]
         fn until_waiting(&self, n: usize) {
-            while self.waits.load(Ordering::Acquire) < n {
+            loop {
+                let closed = self.dropped.load(Ordering::Acquire);
+                if self.waits.load(Ordering::Acquire) >= n {
+                    return;
+                }
+                assert!(!closed, "the stream closed before it waited for step {n}");
                 std::thread::yield_now();
             }
         }
@@ -1323,13 +1332,19 @@ mod tests {
     impl CameraStream for FakeStream {
         fn next(&mut self, frame: &mut dyn FnMut(&[u8], CameraFormat)) -> Result<(), PlatformError> {
             self.waits.fetch_add(1, Ordering::AcqRel);
-            match self.steps.recv() {
-                Ok(Step::Frame(bytes, format)) => {
-                    frame(&bytes, format);
-                    Ok(())
-                }
-                Ok(Step::Fail(why)) => Err(PlatformError::Failed(why.into())),
-                Err(_) => Err(PlatformError::Failed("unplugged".into())),
+            loop {
+                return match self.steps.recv() {
+                    Ok(Step::Frame(bytes, format)) => {
+                        frame(&bytes, format);
+                        Ok(())
+                    }
+                    Ok(Step::Fail(why)) => Err(PlatformError::Failed(why.into())),
+                    Ok(Step::Handled(told)) => {
+                        let _ = told.send(());
+                        continue;
+                    }
+                    Err(_) => Err(PlatformError::Failed("unplugged".into())),
+                };
             }
         }
     }
@@ -1356,15 +1371,60 @@ mod tests {
 
     const GRAY: CameraFormat = CameraFormat { width: 2, height: 1, fps: 30, pixel: CameraPixel::Gray };
 
-    /// Grab until the capture gives something other than `Waiting`, handing over each step first.
-    fn grab_after(c: &mut CameraCapture, tx: &mpsc::Sender<Step>, step: Step, f: &mut VideoFrame) -> Result<(), PlatformError> {
-        tx.send(step).unwrap();
+    /// Whether the capture thread `c` depends on has ended: its own thread, until it joins another
+    /// capture. A thread that failed takes the camera off the open list before it tells its
+    /// readers, and holds the reader it was started for until it has.
+    fn ended(c: &CameraCapture) -> bool {
+        // The reader is held by `c`, its thread, and the capture it joined or started.
+        let Some(shared) = c.reader.capture.get() else { return holders(&c.reader) == 1 };
+        let open = capturing().0.lock().unwrap().open.iter().any(|(_, s)| Arc::ptr_eq(s, shared));
+        !open && holders(&c.reader) <= 2
+    }
+
+    /// Grab until `c` gives a picture or why the capture failed. Fails when it gave neither and
+    /// cannot any more: `more` is false, or the capture thread has ended.
+    #[track_caller]
+    fn grab_while(c: &mut CameraCapture, f: &mut VideoFrame, mut more: impl FnMut() -> bool) -> Result<(), PlatformError> {
         loop {
+            // Read first, so what the thread gave before that counts.
+            let over = !more() || ended(c);
             match c.grab(f) {
-                Err(PlatformError::Waiting) | Err(PlatformError::Unchanged) => std::thread::yield_now(),
+                Err(PlatformError::Waiting | PlatformError::Unchanged) => assert!(!over, "the capture got neither a picture nor an error"),
                 other => return other,
             }
+            std::thread::yield_now();
         }
+    }
+
+    /// Hand over `step`, a frame, and grab what it gives: a picture, or why the capture failed.
+    /// Every capture of the camera has the frame once this returns. Fails when the stream handles
+    /// the frame, or closes, and `c` gets neither.
+    #[track_caller]
+    fn grab_after(c: &mut CameraCapture, tx: &mpsc::Sender<Step>, step: Step, f: &mut VideoFrame) -> Result<(), PlatformError> {
+        let (told, handled) = mpsc::channel();
+        tx.send(step).unwrap();
+        // A stream that closed at the step drops `told`.
+        let _ = tx.send(Step::Handled(told));
+        let grabbed = grab_while(c, f, || handled.try_recv() == Err(mpsc::TryRecvError::Empty));
+        if grabbed.is_ok() {
+            // The other captures of the camera have the frame too.
+            let _ = handled.recv();
+        }
+        grabbed
+    }
+
+    /// Hand over `step`, the last one of `fake`'s stream, and grab once its capture thread has
+    /// ended. A stream that asks for another step is told that the camera was unplugged.
+    fn grab_after_last(c: &mut CameraCapture, fake: &Arc<Fake>, tx: mpsc::Sender<Step>, step: Step, f: &mut VideoFrame) -> Result<(), PlatformError> {
+        tx.send(step).unwrap();
+        drop(tx);
+        until_ended(fake);
+        c.grab(f)
+    }
+
+    /// Whether a capture thread has `camera` reserved.
+    fn reserved(camera: &CameraInfo) -> bool {
+        capturing().0.lock().unwrap().open.iter().any(|(k, _)| *k == camera.key())
     }
 
     #[test]
@@ -1392,10 +1452,10 @@ mod tests {
         let fake = Arc::new(Fake::new(rx));
         let mut c = CameraCapture::open_with(fake.clone(), "", None).unwrap();
         let mut f = VideoFrame::default();
-        while fake.opened.lock().unwrap().is_empty() {
+        until(&fake, "opening its camera", || {
             assert_eq!(c.grab(&mut f), Err(PlatformError::Waiting));
-            std::thread::yield_now();
-        }
+            !fake.opened.lock().unwrap().is_empty()
+        });
         assert_eq!(fake.opened.lock().unwrap().as_slice(), &[(fake.list[0].clone(), HD)], "the first camera, at its default format");
         assert_eq!(c.camera(), Some(&fake.list[0]), "the capture names the camera it chose");
     }
@@ -1407,28 +1467,30 @@ mod tests {
         // Asked for by name only, as a saved camera whose id changed.
         let c = CameraCapture::open_with(fake.clone(), &cam("Room", "replugged").key(), None).unwrap();
         // The camera is chosen before it is opened.
-        while fake.opened.lock().unwrap().is_empty() {
-            std::thread::yield_now();
-        }
+        until(&fake, "opening its camera", || !fake.opened.lock().unwrap().is_empty());
         assert_eq!(c.camera(), Some(&fake.list[1]));
-        let mut gone = CameraCapture::open_with(fake, &cam("Gone", "9").key(), None).unwrap();
+        let (_, rx) = mpsc::channel();
+        let other = Arc::new(Fake::new(rx));
+        let mut gone = CameraCapture::open_with(other.clone(), &cam("Gone", "9").key(), None).unwrap();
         let mut f = VideoFrame::default();
-        while gone.grab(&mut f) == Err(PlatformError::Waiting) {
-            std::thread::yield_now();
-        }
+        until_ended(&other);
+        assert_ne!(gone.grab(&mut f), Err(PlatformError::Waiting), "it failed");
         assert_eq!(gone.camera(), None, "no listed camera matched");
     }
 
+    /// Why a capture of `fake` fails. A stream that opens instead is told that the camera was
+    /// unplugged.
+    #[track_caller]
     fn failure(fake: Fake, key: &str, format: Option<CameraFormat>) -> PlatformError {
-        let mut c = CameraCapture::open_with(Arc::new(fake), key, format).unwrap();
+        let (_, unplugged) = mpsc::channel();
+        let fake = Arc::new(Fake { steps: Mutex::new(Some(unplugged)), ..fake });
+        let mut c = CameraCapture::open_with(fake.clone(), key, format).unwrap();
         let mut f = VideoFrame::default();
-        loop {
-            match c.grab(&mut f) {
-                Err(PlatformError::Waiting) => std::thread::yield_now(),
-                Err(e) => return e,
-                Ok(()) => panic!("no frame was sent"),
-            }
-        }
+        until(&fake, "an error", || {
+            assert!(!c.reader.waited.load(Ordering::Acquire), "the capture waits for its camera instead of failing");
+            c.grab(&mut f) != Err(PlatformError::Waiting)
+        });
+        c.grab(&mut f).expect_err("no frame was sent")
     }
 
     #[test]
@@ -1458,9 +1520,9 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let fake = Arc::new(Fake::new(rx));
         let dropped = Arc::clone(&fake.dropped);
-        let mut c = CameraCapture::open_with(fake, "", Some(GRAY)).unwrap();
+        let mut c = CameraCapture::open_with(fake.clone(), "", Some(GRAY)).unwrap();
         let mut f = VideoFrame::default();
-        let e = grab_after(&mut c, &tx, Step::Fail("the camera stopped (unplugged)"), &mut f);
+        let e = grab_after_last(&mut c, &fake, tx, Step::Fail("the camera stopped (unplugged)"), &mut f);
         assert_eq!(e, Err(PlatformError::Failed("the camera stopped (unplugged)".into())));
         assert!(dropped.load(Ordering::Acquire), "the stream was closed");
     }
@@ -1468,7 +1530,8 @@ mod tests {
     #[test]
     fn frames_that_cannot_be_read_are_skipped_then_fail_the_capture() {
         let (tx, rx) = mpsc::channel();
-        let mut c = CameraCapture::open_with(Arc::new(Fake::new(rx)), "", Some(GRAY)).unwrap();
+        let fake = Arc::new(Fake::new(rx));
+        let mut c = CameraCapture::open_with(fake.clone(), "", Some(GRAY)).unwrap();
         let mut f = VideoFrame::default();
         for _ in 0..BAD_FRAMES - 1 {
             tx.send(Step::Frame(vec![1], GRAY)).unwrap();
@@ -1478,7 +1541,7 @@ mod tests {
         for _ in 0..BAD_FRAMES - 1 {
             tx.send(Step::Frame(vec![1], GRAY)).unwrap();
         }
-        let e = grab_after(&mut c, &tx, Step::Frame(vec![1], GRAY), &mut f);
+        let e = grab_after_last(&mut c, &fake, tx, Step::Frame(vec![1], GRAY), &mut f);
         assert_eq!(e, Err(PlatformError::Failed("the camera sends frames that cannot be read".into())));
     }
 
@@ -1494,9 +1557,10 @@ mod tests {
         drop(c);
         // The thread sees the stop flag once its current wait for a frame ends.
         tx.send(Step::Frame(vec![1, 2], GRAY)).unwrap();
-        while !dropped.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        drop(tx);
+        until_ended(&fake);
+        assert!(dropped.load(Ordering::Acquire), "the stream was closed");
+        assert_eq!(fake.waits.load(Ordering::Acquire), 2, "the stopped thread asked for no other frame");
     }
 
     #[test]
@@ -1546,23 +1610,24 @@ mod tests {
         // Once the camera answers, the first thread sees the stop and ends; the camera opens again.
         let dropped = Arc::clone(&first.dropped);
         tx.send(Step::Frame(vec![1, 2], GRAY)).unwrap();
-        while !dropped.load(Ordering::Acquire) || capturing().0.lock().unwrap().open.iter().any(|(k, _)| *k == stuck.key()) {
-            std::thread::yield_now();
-        }
+        drop(tx);
+        until_ended(&first);
+        assert!(dropped.load(Ordering::Acquire), "the stream was closed");
+        assert!(!reserved(&stuck), "the camera is free again");
+        assert_eq!(first.waits.load(Ordering::Acquire), 2, "the stopped thread asked for no other frame");
         let (tx3, rx3) = mpsc::channel();
         let third = Arc::new(Fake { list: vec![stuck.clone()], ..Fake::new(rx3) });
         let mut c = CameraCapture::open_with(third, &stuck.key(), Some(GRAY)).unwrap();
         grab_after(&mut c, &tx3, Step::Frame(vec![1, 2], GRAY), &mut f).unwrap();
     }
 
-    /// Grab until the capture gives something other than `Waiting` or `Unchanged`.
+    /// Grab what the capture thread already gave `c`: a picture, or why the capture failed. Call it
+    /// after [`grab_after`] on another capture of the camera, or once the capture thread ended.
+    #[track_caller]
     fn grab_next(c: &mut CameraCapture, f: &mut VideoFrame) -> Result<(), PlatformError> {
-        loop {
-            match c.grab(f) {
-                Err(PlatformError::Waiting) | Err(PlatformError::Unchanged) => std::thread::yield_now(),
-                other => return other,
-            }
-        }
+        let grabbed = c.grab(f);
+        assert!(!matches!(grabbed, Err(PlatformError::Waiting | PlatformError::Unchanged)), "the capture got neither a picture nor an error");
+        grabbed
     }
 
     /// A camera `c` streams, and a second capture of it opened through a backend of its own,
@@ -1572,12 +1637,23 @@ mod tests {
         let (_, rx) = mpsc::channel::<Step>();
         let backend = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
         let c = CameraCapture::open_with(backend.clone(), &camera.key(), format).unwrap();
-        while c.reader.capture.get().is_none() {
+        until(&backend, "joining the first capture", || {
             let error = c.reader.error.lock().unwrap().clone();
             assert!(error.is_none(), "{error:?}");
-            std::thread::yield_now();
-        }
+            assert!(!c.reader.waited.load(Ordering::Acquire), "the capture waits for a camera that streams");
+            c.reader.capture.get().is_some()
+        });
         (c, backend)
+    }
+
+    /// Wait until `c`, a capture through `fake`, waits for the capture that is opening the camera.
+    /// Fails when `c` captures the camera, joins the other capture, or ends instead.
+    #[track_caller]
+    fn until_it_waits(c: &CameraCapture, fake: &Arc<Fake>) {
+        until(fake, "waiting for the camera to open", || {
+            assert!(c.reader.capture.get().is_none(), "the capture did not wait for the camera that was opening");
+            c.reader.waited.load(Ordering::Acquire)
+        });
     }
 
     #[test]
@@ -1618,9 +1694,11 @@ mod tests {
         first.until_waiting(3);
         drop(a);
         tx.send(Step::Frame(vec![5, 6], GRAY)).unwrap();
-        while !dropped.load(Ordering::Acquire) || capturing().0.lock().unwrap().open.iter().any(|(k, _)| *k == camera.key()) {
-            std::thread::yield_now();
-        }
+        drop(tx);
+        until_ended(&first);
+        assert!(dropped.load(Ordering::Acquire), "the stream was closed");
+        assert!(!reserved(&camera), "the camera is free again");
+        assert_eq!(first.waits.load(Ordering::Acquire), 3, "the stopped thread asked for no other frame");
     }
 
     #[test]
@@ -1637,8 +1715,7 @@ mod tests {
         first.until_waiting(2);
         drop(a);
         for frame in [vec![7, 8], vec![9, 10]] {
-            tx.send(Step::Frame(frame.clone(), GRAY)).unwrap();
-            grab_next(&mut b, &mut fb).unwrap();
+            grab_after(&mut b, &tx, Step::Frame(frame.clone(), GRAY), &mut fb).unwrap();
             assert_eq!(fb.data[0], frame[0]);
         }
         assert!(!first.dropped.load(Ordering::Acquire), "the camera stays open for the other capture");
@@ -1667,12 +1744,12 @@ mod tests {
         let camera = cam("Shared camera", "fails-both");
         let (tx, rx) = mpsc::channel();
         let first = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
-        let mut a = CameraCapture::open_with(first, &camera.key(), Some(GRAY)).unwrap();
+        let mut a = CameraCapture::open_with(first.clone(), &camera.key(), Some(GRAY)).unwrap();
         let (mut fa, mut fb) = (VideoFrame::default(), VideoFrame::default());
         grab_after(&mut a, &tx, Step::Frame(vec![1, 2], GRAY), &mut fa).unwrap();
         let (mut b, _second) = second_capture(&camera, Some(GRAY));
         let unplugged = Err(PlatformError::Failed("the camera stopped (unplugged)".into()));
-        assert_eq!(grab_after(&mut a, &tx, Step::Fail("the camera stopped (unplugged)"), &mut fa), unplugged);
+        assert_eq!(grab_after_last(&mut a, &first, tx, Step::Fail("the camera stopped (unplugged)"), &mut fa), unplugged);
         assert_eq!(grab_next(&mut b, &mut fb), unplugged, "the other capture is told too");
         drop((a, b));
         // Each source opens its camera again: the first to do so captures it, and the other joins.
@@ -1690,22 +1767,19 @@ mod tests {
     #[test]
     fn a_capture_opened_while_the_camera_opens_waits_and_takes_over_when_that_open_fails() {
         let camera = cam("Shared camera", "open-fails-for-the-first");
-        let (_tx, rx) = mpsc::channel::<Step>();
+        let (_, rx) = mpsc::channel::<Step>();
         let (release, held) = mpsc::channel();
         let first = Arc::new(Fake { list: vec![camera.clone()], formats_gate: Mutex::new(Some(held)), ..Fake::new(rx) });
         let odd = CameraFormat { width: 999, height: 9, fps: 7, pixel: CameraPixel::Rgb };
         // The first capture asks for a format the camera does not offer, and its format read waits.
         let mut a = CameraCapture::open_with(first.clone(), &camera.key(), Some(odd)).unwrap();
-        while first.reads.load(Ordering::Acquire) == 0 {
-            std::thread::yield_now();
-        }
+        until(&first, "reading the formats", || first.reads.load(Ordering::Acquire) > 0);
         let (tx2, rx2) = mpsc::channel();
         let second = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx2) });
         let mut b = CameraCapture::open_with(second.clone(), &camera.key(), None).unwrap();
-        while !b.reader.waited.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        until_it_waits(&b, &second);
         release.send(()).unwrap();
+        until_ended(&first);
         let mut f = VideoFrame::default();
         let refused = grab_next(&mut a, &mut f).map_err(|e| e.to_string());
         assert_eq!(refused, Err("the camera does not offer 999 x 9, 7 fps, RGB".into()));
@@ -1719,19 +1793,15 @@ mod tests {
         // The first capture's format check fails, or passes; either way it is dropped first.
         for (id, asked) in [("dropped-opener-fails", odd), ("dropped-opener-fits", GRAY)] {
             let camera = cam("Shared camera", id);
-            let (_tx, rx) = mpsc::channel::<Step>();
+            let (_, rx) = mpsc::channel::<Step>();
             let (release, held) = mpsc::channel();
             let first = Arc::new(Fake { list: vec![camera.clone()], formats_gate: Mutex::new(Some(held)), ..Fake::new(rx) });
             let a = CameraCapture::open_with(first.clone(), &camera.key(), Some(asked)).unwrap();
-            while first.reads.load(Ordering::Acquire) == 0 {
-                std::thread::yield_now();
-            }
+            until(&first, "reading the formats", || first.reads.load(Ordering::Acquire) > 0);
             let (tx2, rx2) = mpsc::channel();
             let second = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx2) });
             let mut b = CameraCapture::open_with(second.clone(), &camera.key(), None).unwrap();
-            while !b.reader.waited.load(Ordering::Acquire) {
-                std::thread::yield_now();
-            }
+            until_it_waits(&b, &second);
             drop(a);
             release.send(()).unwrap();
             let mut f = VideoFrame::default();
@@ -1917,12 +1987,9 @@ mod tests {
         let dropped = Arc::clone(&fake.dropped);
         drop(c);
         drop(tx);
-        while !dropped.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        while capturing().0.lock().unwrap().open.iter().any(|(k, _)| *k == busy.key()) {
-            std::thread::yield_now();
-        }
+        until_ended(&fake);
+        assert!(dropped.load(Ordering::Acquire), "the stream was closed");
+        assert!(!reserved(&busy), "the camera is free again");
         formats_with(fake.as_ref(), &busy);
         assert_eq!(fake.reads.load(Ordering::Acquire), reads + 1);
     }
@@ -1937,15 +2004,7 @@ mod tests {
         if list.is_empty() {
             let mut cap = CameraCapture::open("", None).unwrap();
             let mut f = VideoFrame::default();
-            loop {
-                match cap.grab(&mut f) {
-                    Err(PlatformError::Waiting) => std::thread::yield_now(),
-                    other => {
-                        assert!(other.is_err());
-                        break;
-                    }
-                }
-            }
+            assert!(grab_while(&mut cap, &mut f, || true).is_err());
         }
     }
 }
