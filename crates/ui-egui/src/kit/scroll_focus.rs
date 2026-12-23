@@ -4,7 +4,7 @@
 //! it is.
 
 use egui::style::ScrollAnimation;
-use egui::{Id, Response, Ui};
+use egui::{Align, Id, Response, Ui, Vec2, vec2};
 
 /// Scrolls the scroll area that `ui` is the content of, just far enough to show the widget in it
 /// that took the keyboard focus, or the start of a widget that is taller than the scroll area. It
@@ -25,21 +25,34 @@ pub fn scroll_to_focused(ui: &Ui) {
         // The widget that asked for the focus is drawn for the first time in the next frame.
         return;
     }
+    // A widget that is pressed or clicked stays under the pointer. `interact_pointer_pos` is set
+    // only for the widget that the press started on.
+    let clicked = |r: &Response| r.interact_pointer_pos().is_some();
+    let target = widget.filter(|r| r.layer_id == ui.layer_id() && is_inside(ui, r.id) && !clicked(r));
+    if target.is_some() && ctx.input(|i| i.smooth_scroll_delta() != Vec2::ZERO) {
+        // A scroll area that moves with the wheel drops the scroll asked for in the same frame, so
+        // the list waits until the wheel step ends. It forgets the focus it last saw, because the
+        // focus can go back to that widget in the meantime.
+        ctx.data_mut(|d| d.remove::<Option<Id>>(key));
+        ctx.request_repaint();
+        return;
+    }
     // An arrow key moves the focus after the frame is drawn, which `Response::gained_focus` does
     // not report, so the list compares the focus with what it last saw.
     ctx.data_mut(|d| {
         d.insert_temp(key, focused);
     });
-    // A widget that is pressed or clicked stays under the pointer. `interact_pointer_pos` is set
-    // only for the widget that the press started on.
-    let clicked = |r: &Response| r.interact_pointer_pos().is_some();
-    if let Some(r) = widget.filter(|r| r.layer_id == ui.layer_id() && is_inside(ui, r.id) && !clicked(r)) {
-        // Only as much of a widget taller than the list as fits, with the spacing egui leaves above
-        // and below it, so that the list shows its start from either direction.
-        let fits = (ui.clip_rect().height() - 2.0 * ui.spacing().item_spacing.y).max(0.0);
-        let start = r.rect.with_max_y(r.rect.bottom().min(r.rect.top() + fits));
+    if let Some(r) = target {
+        let spacing = ui.spacing().item_spacing.y;
+        let (rect, align) = if r.rect.height() + spacing > ui.clip_rect().height() {
+            // The list has no room for the widget and the spacing egui leaves around it. Without
+            // the spacing, the start of the widget is at the top of the list.
+            (r.rect.translate(vec2(0.0, spacing)), Some(Align::TOP))
+        } else {
+            (r.rect, None)
+        };
         // An animation could still run when the focus moves again, and carry the next widget away.
-        ui.scroll_to_rect_animation(start, None, ScrollAnimation::none());
+        ui.scroll_to_rect_animation(rect, align, ScrollAnimation::none());
     }
 }
 
@@ -62,7 +75,7 @@ fn is_inside(ui: &Ui, mut id: Id) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, pos2, vec2};
+    use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, pos2};
 
     use super::*;
 
@@ -112,6 +125,17 @@ mod tests {
         shown
     }
 
+    /// A wheel step that takes the list to its end over several frames.
+    fn wheel_down() -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -500.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
     /// Presses `key` and draws until the list has scrolled.
     fn press(ctx: &egui::Context, key: Key, modifiers: Modifiers) -> Shown {
         frame(ctx, vec![Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }]);
@@ -153,14 +177,7 @@ mod tests {
         frame(&ctx, vec![]);
         press(&ctx, Key::Tab, Modifiers::NONE);
         assert!(press(&ctx, Key::Tab, Modifiers::NONE).shows(1));
-        let wheel = Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -500.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-            source: egui::MouseWheelSource::Wheel,
-        };
-        frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 60.0)), wheel]);
+        frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 60.0)), wheel_down()]);
         let mut shown = frame(&ctx, vec![]);
         // egui spreads a wheel step over several frames.
         for _ in 0..60 {
@@ -171,6 +188,42 @@ mod tests {
         let shown = press(&ctx, Key::Tab, Modifiers::NONE);
         assert_eq!(shown.focused(), Some(2));
         assert!(shown.shows(2), "the next focus move scrolls to the row");
+    }
+
+    #[test]
+    fn tab_during_a_wheel_step_scrolls_to_the_row_when_the_step_ends() {
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![]);
+        press(&ctx, Key::Tab, Modifiers::NONE);
+        frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 60.0)), wheel_down()]);
+        frame(&ctx, vec![Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!(ctx.input(egui::InputState::is_scrolling), "the wheel step is not over");
+        let mut shown = frame(&ctx, vec![]);
+        for _ in 0..60 {
+            shown = frame(&ctx, vec![]);
+        }
+        assert_eq!(shown.focused(), Some(1));
+        assert!(shown.shows(1), "the focused row is in view after the wheel step");
+    }
+
+    #[test]
+    fn a_row_that_loses_the_focus_and_takes_it_back_during_a_wheel_step_is_scrolled_to() {
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![]);
+        press(&ctx, Key::Tab, Modifiers::NONE);
+        assert_eq!(press(&ctx, Key::Tab, Modifiers::NONE).focused(), Some(1));
+        frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 60.0)), wheel_down()]);
+        let tab = |modifiers| Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers };
+        frame(&ctx, vec![tab(Modifiers::NONE)]);
+        assert_eq!(frame(&ctx, vec![]).focused(), Some(2));
+        frame(&ctx, vec![tab(Modifiers::SHIFT)]);
+        let mut shown = frame(&ctx, vec![]);
+        assert_eq!(shown.focused(), Some(1));
+        assert!(ctx.input(egui::InputState::is_scrolling), "the wheel step is not over");
+        for _ in 0..60 {
+            shown = frame(&ctx, vec![]);
+        }
+        assert!(shown.shows(1), "the row that has the focus again is in view after the wheel step");
     }
 
     #[test]
@@ -246,7 +299,8 @@ mod tests {
     #[test]
     fn a_row_taller_than_the_list_shows_its_start_from_either_direction() {
         const TALL: usize = 5;
-        for height in [60.0, 70.0, 80.0, 300.0] {
+        // The list is 77 points high.
+        for height in [60.0, 72.0, 75.0, 77.0, 80.0, 300.0] {
             for (from, modifiers) in [(TALL, Modifiers::NONE), (TALL + 2, Modifiers::SHIFT)] {
                 let ctx = egui::Context::default();
                 let draw = |events| frame_with_row(&ctx, events, TALL, height);
@@ -263,7 +317,7 @@ mod tests {
                 let (row, view) = (shown.buttons[TALL + 1].rect, shown.view);
                 assert!(row.top() >= view.top(), "the start of the row of {height} points is in view: {row:?} in {view:?}");
                 let covered = row.bottom().min(view.bottom()) - row.top();
-                assert!(covered >= row.height().min(view.height() - 10.0), "the row fills the list: {row:?} in {view:?}");
+                assert!(covered >= row.height().min(view.height()), "as much of the row as fits is in view: {row:?} in {view:?}");
             }
         }
     }
