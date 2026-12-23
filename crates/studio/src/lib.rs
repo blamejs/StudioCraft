@@ -696,6 +696,11 @@ impl Studio {
         self.engine.seal_history();
     }
 
+    /// Make one undo step of a gesture's steps, those newer than `step`.
+    pub fn join_steps_after(&mut self, step: Option<u64>) {
+        self.engine.join_steps_after(step);
+    }
+
     /// Replace the scene collection (a file was opened or a new one made).
     pub fn load_collection(&mut self, collection: SceneCollection) {
         // The mixer drops the old sources' taps before it gets the new sources.

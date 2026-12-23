@@ -16,6 +16,8 @@ struct Entry {
     label: &'static str,
     before: SceneCollection,
     key: Option<String>,
+    /// No later change joins it ([`History::seal`]).
+    sealed: bool,
     /// When it was recorded; `None` without a clock ([`now`]).
     at: Option<Instant>,
     /// Kept through undo and redo ([`History::holds`]).
@@ -54,6 +56,7 @@ impl History {
     fn record_at(&mut self, label: &'static str, before: SceneCollection, key: Option<String>, now: Option<Instant>) {
         if let (Some(k), Some(last), Some(now)) = (&key, self.undo.last_mut(), now)
             && last.key.as_ref() == Some(k)
+            && !last.sealed
             && last.at.is_some_and(|at| now.duration_since(at) < COALESCE)
         {
             last.at = Some(now);
@@ -62,7 +65,7 @@ impl History {
         }
         let cleared = Some(std::mem::take(&mut self.redo));
         self.next_step += 1;
-        self.undo.push(Entry { label, before, key, at: now, step: self.next_step, cleared });
+        self.undo.push(Entry { label, before, key, sealed: false, at: now, step: self.next_step, cleared });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
@@ -107,7 +110,7 @@ impl History {
     pub fn redo(&mut self, current: &SceneCollection) -> Option<SceneCollection> {
         let (label, after, step) = self.redo.pop()?;
         self.forget_cleared();
-        self.undo.push(Entry { label, before: current.clone(), key: None, at: now(), step, cleared: None });
+        self.undo.push(Entry { label, before: current.clone(), key: None, sealed: true, at: now(), step, cleared: None });
         Some(after)
     }
 
@@ -121,7 +124,31 @@ impl History {
     /// End coalescing: the next change starts a new entry even with the same key.
     pub fn seal(&mut self) {
         if let Some(last) = self.undo.last_mut() {
-            last.key = None;
+            last.sealed = true;
+        }
+    }
+
+    /// Join the steps newer than `step`, or all of them when it is `None`, into one, and end its
+    /// coalescing. When they changed nothing from their start to `current`, the joined step is
+    /// dropped as in [`History::discard`]. Unless they all have the same coalescing key and `step`
+    /// holds, every step stays as it is.
+    pub fn join_after(&mut self, step: Option<u64>, current: &SceneCollection) {
+        let from = match step {
+            None => 0,
+            Some(step) => match self.undo.iter().position(|e| e.step == step) {
+                Some(at) => at + 1,
+                None => return,
+            },
+        };
+        let Some((first, rest)) = self.undo.get_mut(from..).and_then(|e| e.split_first_mut()) else { return };
+        if first.key.is_none() || rest.iter().any(|e| e.key != first.key) {
+            return;
+        }
+        first.sealed = true;
+        let unchanged = first.before == *current;
+        self.undo.truncate(from + 1);
+        if unchanged {
+            self.discard();
         }
     }
 
@@ -248,6 +275,36 @@ mod tests {
         h.seal();
         h.record("move", named("1"), Some("k".into()));
         assert_eq!(h.undo(&named("2")).unwrap().name, "1");
+    }
+
+    #[test]
+    fn steps_with_one_key_are_joined() {
+        let mut h = History::default();
+        h.record("move", named("0"), Some("other".into()));
+        let other = h.last_step();
+        h.record("move", named("1"), Some("k".into()));
+        h.seal();
+        h.record("move", named("2"), Some("k".into()));
+        h.join_after(None, &named("3"));
+        assert_eq!(h.steps_after(other.unwrap()).map(|s| s.len()), Some(2), "steps with different keys stay apart");
+        h.join_after(other, &named("3"));
+        h.record("move", named("3"), Some("k".into()));
+        assert_eq!(h.undo(&named("4")).unwrap().name, "3", "a later change does not join them");
+        assert_eq!(h.undo(&named("3")).unwrap().name, "1", "one undo takes back both");
+        assert_eq!(h.last_step(), other);
+    }
+
+    #[test]
+    fn joined_steps_that_changed_nothing_leave_the_history_as_it_was() {
+        let mut h = History::default();
+        h.record("add", named("0"), None);
+        let back = h.undo(&named("1")).unwrap();
+        h.record("move", back.clone(), Some("k".into()));
+        h.seal();
+        h.record("move", named("2"), Some("k".into()));
+        h.join_after(None, &back);
+        assert_eq!(h.undo_label(), None);
+        assert_eq!(h.redo_label(), Some("add"), "redo is back");
     }
 
     #[test]
