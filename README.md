@@ -243,6 +243,10 @@ failure:
     for the web, which [docs/architecture.md](https://github.com/blamejs/StudioCraft/blob/main/docs/architecture.md)
     lists.
 
+On Linux, a Vulkan loader older than 1.4.350 can end a graphics test with a segmentation fault.
+Run `. packaging/linux/vulkan-loader.sh` in the same bash shell first to build that loader under
+`target` and test with it, as CI does.
+
 `cargo xtask help` lists each check as its own command.
 [AGENTS.md](https://github.com/blamejs/StudioCraft/blob/main/AGENTS.md#4-before-every-commit) has
 the rules every change follows.
