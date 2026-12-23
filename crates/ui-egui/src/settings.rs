@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use craft_keymap::{Binding, CommandRef, Keymap, MAX_BINDING_TEXT, Overrides};
 use egui::{RichText, Ui};
 use studiocraft_audio_tracks::space::TRACK_BYTES_PER_SECOND;
+use studiocraft_media::message::Message;
 use studiocraft_model::profile::DEFAULT_AUDIO_DEVICE;
 use studiocraft_model::{
     AfterStop, AudioTracksSettings, AudioTracksWhen, FitMode, KeyRef, PauseAnchor, PauseAtZero, PauseSettings, Profile, ReconnectSettings,
@@ -76,7 +77,7 @@ pub struct SettingsWindow {
     /// Video encoders the configured ffmpeg offers (empty when it was not found).
     offered: Vec<String>,
     /// The configured ffmpeg's version text, or why it could not be read.
-    pub(crate) ffmpeg_version: Result<String, String>,
+    pub(crate) ffmpeg_version: Result<String, Msg>,
     /// The output devices the system listed at the last look.
     output_devices: Vec<DeviceInfo>,
     /// Reads the output device list.
@@ -239,15 +240,14 @@ pub(crate) fn split_bindings(text: &str) -> Vec<&str> {
     out
 }
 
-fn probe(path: &str) -> (Vec<String>, Result<String, String>) {
+fn probe(path: &str) -> (Vec<String>, Result<String, Msg>) {
     match studiocraft_platform::ffmpeg::locate(path) {
         Ok(p) => (
             studiocraft_platform::ffmpeg::encoders(&p),
-            studiocraft_platform::ffmpeg::version(&p).ok_or_else(|| {
-                craft_i18n::fmt(tl!("{program} did not report its version"), &[("program", &craft_i18n::ltr(&p.display().to_string()))])
-            }),
+            studiocraft_platform::ffmpeg::version(&p)
+                .ok_or_else(|| tmsg!("{program} did not report its version", program = craft_i18n::ltr(&p.display().to_string()))),
         ),
-        Err(e) => (Vec::new(), Err(e.to_string())),
+        Err(e) => (Vec::new(), Err(Msg::from(Message::from(e)))),
     }
 }
 
@@ -831,7 +831,7 @@ impl SettingsWindow {
             ui.label("");
             match &self.ffmpeg_version {
                 Ok(v) => ui.weak(v),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, crate::i18n::Msg::plain(e.as_str()).shown()),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e.shown()),
             };
             ui.end_row();
             let r = &mut self.draft.replay;

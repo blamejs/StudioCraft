@@ -1464,9 +1464,14 @@ impl Studio {
         self.sources.io(id).is_some_and(|io| io.video.notify_published(tx))
     }
 
-    /// Why a source is not working, if it is not.
+    /// Why a source is not working, if it is not, in English.
     pub fn source_error(&self, id: SourceId) -> Option<String> {
         self.sources.error(id)
+    }
+
+    /// [`Studio::source_error`] with its values apart, for the interface to translate.
+    pub fn source_error_message(&self, id: SourceId) -> Option<studiocraft_media::message::Message> {
+        self.sources.error_message(id)
     }
 
     /// A note a working source shows beside its picture, in English. It is not an error.

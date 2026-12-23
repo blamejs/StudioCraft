@@ -440,12 +440,21 @@
 	Takes effect the next time StudioCraft starts.	Takes effect the next time StudioCraft starts.
 	Temperature (K)	Temperature (K)
 	Text	Text
+	a display was not found	a display was not found
+	internal error in source	internal error in source
+	internal error in source settings	internal error in source settings
+	internal error in source start	internal error in source start
+	it is not a file	it is not a file
+	no fonts are installed	no fonts are installed
 	the audio capture could not start	the audio capture could not start
 	the audio capture thread stopped	the audio capture thread stopped
 	the audio format could not be described	the audio format could not be described
+	the audio device is busy	the audio device is busy
+	the audio device thread stopped	the audio device thread stopped
 	the audio stream ended	the audio stream ended
 	the audio stream failed	the audio stream failed
 	the camera capture could not start	the camera capture could not start
+	the camera could not be opened	the camera could not be opened
 	the camera is already open in another format	the camera is already open in another format
 	the camera is not connected	the camera is not connected
 	the camera is still closing	the camera is still closing
@@ -455,6 +464,7 @@
 	the camera stopped	the camera stopped
 	the camera stopped sending pictures	the camera stopped sending pictures
 	the camera stopped unexpectedly	the camera stopped unexpectedly
+	the capture stopped	the capture stopped
 	the choice in the system picker was canceled	the choice in the system picker was canceled
 	the connection failed	the connection failed
 	the connection was lost	the connection was lost
@@ -468,6 +478,11 @@
 	The licenses of the third-party crates StudioCraft uses are checked by `cargo xtask licenses`.	The licenses of the third-party crates StudioCraft uses are checked by `cargo xtask licenses`.
 	The profile's stream key	The profile's stream key
 	The scope could not be computed: {error}	The scope could not be computed: {error}
+	the Vorbis stream ends before its setup header	the Vorbis stream ends before its setup header
+	the window closed	the window closed
+	the window is minimized	the window is minimized
+	the window was not found	the window was not found
+	waiting for the capture target	waiting for the capture target
 	The scopes need a graphics device to read the program.	The scopes need a graphics device to read the program.
 	the screen capture could not start	the screen capture could not start
 	the screen capture failed	the screen capture failed
@@ -1010,3 +1025,28 @@ menu	Transform	Transform
 @msg	The collection could not be saved: {error}	The collection could not be saved: {error}
 @msg	the file is {bytes} bytes; a scene collection file can be at most {max} bytes	the file is {bytes} bytes; a scene collection file can be at most {max} bytes
 @msg	the file is not UTF-8 text	the file is not UTF-8 text
+@msg	the camera “{name}” was not found	the camera “{name}” was not found
+@msg	the camera does not offer {format}	the camera does not offer {format}
+@msg	the camera library could not start ({error})	the camera library could not start ({error})
+@msg	the cameras could not be listed ({error})	the cameras could not be listed ({error})
+@msg	the camera could not be opened ({error})	the camera could not be opened ({error})
+@msg	the camera's formats could not be read ({error})	the camera's formats could not be read ({error})
+@msg	the camera could not start ({error})	the camera could not start ({error})
+@msg	the camera stopped ({error})	the camera stopped ({error})
+@msg	the window “{title}” was not found	the window “{title}” was not found
+@msg	a {width} x {height} picture could not be used	a {width} x {height} picture could not be used
+@msg	the audio device “{name}” was not found	the audio device “{name}” was not found
+@msg	the device's sample format {format} is not supported	the device's sample format {format} is not supported
+@msg	the audio device stopped ({error}); it was reopened	the audio device stopped ({error}); it was reopened
+@msg	{file}: {error}	{file}: {error}
+@msg	{file} is too large	{file} is too large
+@msg	{file} is {width} x {height} pixels, which is not supported	{file} is {width} x {height} pixels, which is not supported
+@msg	{file} could not be decoded	{file} could not be decoded
+@msg	{file} was not found	{file} was not found
+@msg	{file} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {error}	{file} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {error}
+@msg	{file} could not be played: {error}	{file} could not be played: {error}
+@msg	ffmpeg could not be started: {error}	ffmpeg could not be started: {error}
+@msg	ffmpeg could not read {file} ({status})	ffmpeg could not read {file} ({status})
+@msg	the font could not be read: {error}	the font could not be read: {error}
+@msg	the font could not be loaded: {error}	the font could not be loaded: {error}
+@msg	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines

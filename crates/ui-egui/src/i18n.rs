@@ -10,12 +10,15 @@
 //! - `tid!(id, label)`: a command's label, by its command id.
 //! - `tmsg!(template, name = value, …)`: a status or error [`Msg`] with `{name}` placeholders. It
 //!   keeps its English and is translated when shown.
+//!
+//! The other crates' `message!(template, name = value, …)` makes a [`Message`], which a [`Msg`]
+//! shows in the same way.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::LazyLock;
 
 use craft_i18n::{I18n, Lang};
+use studiocraft_media::message::{Message, Value};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
@@ -119,28 +122,26 @@ pub fn menu_text(english: &'static str) -> String {
 /// A status or error message: an English template with `{name}` placeholders and their values.
 /// It is kept in English (logs, the control channel) and translated when the status bar shows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Msg {
-    template: Cow<'static, str>,
-    args: Vec<(&'static str, String)>,
-}
+pub struct Msg(Message);
 
 impl Msg {
     pub fn new(template: &'static str, args: Vec<(&'static str, String)>) -> Msg {
-        Msg { template: Cow::Borrowed(template), args }
+        Msg(Message::new(template, args.into_iter().map(|(k, v)| (k, Value::Text(v))).collect()))
     }
 
     /// A message with no placeholders, such as an error text from another crate.
     pub fn plain(text: impl Into<String>) -> Msg {
-        Msg { template: Cow::Owned(text.into()), args: Vec::new() }
-    }
-
-    fn args(&self) -> Vec<(&str, &str)> {
-        self.args.iter().map(|(k, v)| (*k, v.as_str())).collect()
+        Msg(Message::plain(text))
     }
 
     /// The message in English.
     pub fn english(&self) -> String {
-        if self.args.is_empty() { self.template.to_string() } else { craft_i18n::fmt_plain(&self.template, &self.args()) }
+        let args = self.0.args();
+        if args.is_empty() {
+            return self.0.template().to_owned();
+        }
+        let args: Vec<_> = args.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        craft_i18n::fmt_plain(self.0.template(), &borrowed(&args))
     }
 
     /// The message in the interface language.
@@ -148,10 +149,36 @@ impl Msg {
         self.shown_in(&I18N, lang())
     }
 
-    /// The message in `lang` of `i18n`: its template's `@msg` row, with the values filled in.
+    /// The message in `lang` of `i18n`: its template's `@msg` row, with the values filled in. A
+    /// value that is a message goes in translated.
     pub fn shown_in(&self, i18n: &I18n, lang: Lang) -> String {
-        let template = i18n.tc(lang, "@msg", &self.template);
-        if self.args.is_empty() { template.to_string() } else { craft_i18n::fmt(template, &self.args()) }
+        shown_in(&self.0, i18n, lang)
+    }
+}
+
+fn borrowed<'a>(args: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
+    args.iter().map(|(k, v)| (*k, v.as_str())).collect()
+}
+
+fn shown_in(m: &Message, i18n: &I18n, lang: Lang) -> String {
+    let template = i18n.tc(lang, "@msg", m.template());
+    if m.args().is_empty() {
+        return template.to_owned();
+    }
+    let value = |name: &str, v: &Value| match v {
+        // A path reads left to right in every language. One from `craft_i18n::ltr` already does.
+        Value::Text(t) if matches!(name, "file" | "path") && !t.starts_with('\u{2066}') => craft_i18n::ltr(t),
+        Value::Text(t) => t.clone(),
+        Value::Message(m) => shown_in(m, i18n, lang),
+    };
+    let args: Vec<_> = m.args().iter().map(|(k, v)| (*k, value(k, v))).collect();
+    craft_i18n::fmt(template, &borrowed(&args))
+}
+
+/// An error of a source or of the system, with its values.
+impl From<Message> for Msg {
+    fn from(m: Message) -> Msg {
+        Msg(m)
     }
 }
 

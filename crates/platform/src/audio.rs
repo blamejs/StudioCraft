@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+use studiocraft_media::message;
+
 use crate::PlatformError;
 
 /// Which side of the sound system a device is on.
@@ -45,6 +48,11 @@ pub fn devices(kind: DeviceKind) -> Vec<DeviceInfo> {
     let mut list = imp::devices(kind);
     list.sort_by_key(|d| !d.default);
     list
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn no_device(id: &str) -> PlatformError {
+    PlatformError::Message(message!("the audio device \u{201c}{name}\u{201d} was not found", name = id))
 }
 
 /// A running capture; dropping it stops the device stream. It must stay on the thread that
@@ -330,12 +338,17 @@ impl Playing for AudioPlayback {
 mod imp {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
+    use studiocraft_media::message;
 
-    use super::{DEFAULT_DEVICE, DeviceInfo, DeviceKind, Fill, Format, OnError};
+    use super::{DEFAULT_DEVICE, DeviceInfo, DeviceKind, Fill, Format, OnError, no_device};
     use crate::PlatformError;
 
     /// Samples converted per pass for a device whose format is not `f32`.
     const SCRATCH_SAMPLES: usize = 8192;
+
+    fn unsupported(format: SampleFormat) -> PlatformError {
+        PlatformError::Message(message!("the device's sample format {format} is not supported", format = format!("{format:?}")))
+    }
 
     fn list(host: &cpal::Host, kind: DeviceKind) -> Vec<cpal::Device> {
         let devices = match kind {
@@ -382,7 +395,7 @@ mod imp {
             } else {
                 list(&host, kind).into_iter().find(|d| d.name().ok().as_deref() == Some(id))
             };
-            let device = device.ok_or_else(|| PlatformError::NotFound(format!("the audio device \u{201c}{id}\u{201d}")))?;
+            let device = device.ok_or_else(|| no_device(id))?;
             let supported = match kind {
                 DeviceKind::Input => device.default_input_config(),
                 DeviceKind::Output => device.default_output_config(),
@@ -396,7 +409,7 @@ mod imp {
                 SampleFormat::I32 => build::<i32>(&device, &config, format, on_data, on_error),
                 SampleFormat::U16 => build::<u16>(&device, &config, format, on_data, on_error),
                 SampleFormat::U8 => build::<u8>(&device, &config, format, on_data, on_error),
-                other => return Err(PlatformError::Failed(format!("the device's sample format {other:?} is not supported"))),
+                other => return Err(unsupported(other)),
             }?;
             stream.play().map_err(PlatformError::failed)?;
             Ok((Capture { _stream: stream }, format))
@@ -442,7 +455,7 @@ mod imp {
             } else {
                 list(&host, DeviceKind::Output).into_iter().find(|d| d.name().ok().as_deref() == Some(id))
             };
-            let device = device.ok_or_else(|| PlatformError::NotFound(format!("the audio device \u{201c}{id}\u{201d}")))?;
+            let device = device.ok_or_else(|| no_device(id))?;
             let supported = device.default_output_config().map_err(PlatformError::failed)?;
             let config: cpal::StreamConfig = supported.config();
             let format = Format { rate: config.sample_rate.0, channels: config.channels };
@@ -452,7 +465,7 @@ mod imp {
                 SampleFormat::I32 => play::<i32>(&device, &config, format, fill, on_error),
                 SampleFormat::U16 => play::<u16>(&device, &config, format, fill, on_error),
                 SampleFormat::U8 => play::<u8>(&device, &config, format, fill, on_error),
-                other => return Err(PlatformError::Failed(format!("the device's sample format {other:?} is not supported"))),
+                other => return Err(unsupported(other)),
             }?;
             stream.play().map_err(PlatformError::failed)?;
             Ok((Playback { _stream: stream }, format))

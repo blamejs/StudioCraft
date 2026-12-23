@@ -34,6 +34,7 @@ pub use output::{
 };
 pub use registry::Registry;
 pub use source::{AUDIO_QUEUE_BLOCKS, AudioOut, Pace, Source, SourceCaps, SourceInstance, SourceIo, VideoContent, VideoOut};
+pub use studiocraft_media::message::Message;
 pub use studiocraft_model::{Settings, SettingsSchema};
 pub use transition::{Transition, easing_field, easing_from};
 
@@ -50,11 +51,26 @@ pub enum PluginError {
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure whose text carries a value, such as a file's name or the system's reason. The
+    /// interface translates the template and fills the values in; an error with a value in one of
+    /// the other variants is shown in English.
+    #[error("{0}")]
+    Message(Message),
 }
 
 impl PluginError {
     pub fn failed(msg: impl std::fmt::Display) -> Self {
         PluginError::Failed(msg.to_string())
+    }
+}
+
+/// The error as a message the interface translates.
+impl From<PluginError> for Message {
+    fn from(e: PluginError) -> Message {
+        match e {
+            PluginError::Message(m) => m,
+            e => Message::plain(e.to_string()),
+        }
     }
 }
 
