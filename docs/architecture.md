@@ -396,9 +396,10 @@ once through `craft-packet` and offers it to every destination without waiting f
 destination that sends has its own thread, which publishes with `craft-rtmp` from a ring that holds
 4 s of the stream (`outputs/src/stream.rs`). A destination that falls behind loses packets up to
 the next keyframe, and a destination that fails, stops or reconnects does not affect the others.
-Each try looks the server's name up on a lookup thread of its own, which hands its answer back
-through a channel that holds one answer. The destination's thread waits at most 10 s for it
-(`stream::LOOKUP_WAIT`) and wakes at once for a stop. A lookup thread lives until the system's
+Each try looks the server's name up on a lookup thread of its own, which hands its one answer back
+through a channel with the time it came (`outputs/src/stream/timed.rs`). The destination's thread
+waits at most 10 s for it (`stream::LOOKUP_WAIT`) and wakes at once for a stop. It uses every answer
+that came within the 10 s, also one it reads later. A lookup thread lives until the system's
 resolver returns, which StudioCraft cannot cut short, so each destination keeps at most two
 (`stream::MAX_LOOKUPS`) and the process at most 32 (`stream::MAX_ALL_LOOKUPS`), counted across
 streams that were stopped and started again. While at least one destination waits for the network,
@@ -573,7 +574,7 @@ fonts and title bar. The following table lists the code for each part.
 | Applying the palettes to egui's dark and light styles at start, the menu bar's style, the focus ring | `ui-egui/src/theme.rs` |
 | Segmented control, Record and Go Live buttons with their timers, dock header | `segmented.rs`, `onair.rs` and `panel_header.rs` under `ui-egui/src/kit/`, which depend only on egui, `craft-ui` and `craft-menu` |
 | Menu row and output controls | `ui-egui/src/output_bar.rs`, with `craft-ui`'s `fit_toolbar` choosing what moves when the row is narrow |
-| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header |
+| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header and `kit/scroll_focus.rs`, which scrolls a list to the widget that takes the keyboard focus |
 | Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `craft-ui` `ResizeHandle`s |
 | Dock commands | `dock.move` (Move Left and Move Right), `dock.float` (Undock), `dock.layout_save`, `dock.layout_apply` and `dock.layout_remove` |
 | Streaming window and its `stream.destination*` commands | `ui-egui/src/streaming.rs` |

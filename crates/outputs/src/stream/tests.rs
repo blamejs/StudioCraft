@@ -1639,17 +1639,22 @@ fn an_ip_address_is_not_looked_up() {
     until_closed(&seen);
 }
 
-/// A clock that the test can hold still for every thread but the lookup threads, which always read
+/// A clock that holds the destination's thread at its third read, once for the try's start and once
+/// for each look for the answer: the first look has then found none. The lookup threads always read
 /// it at once.
 struct HeldClock {
     clock: Arc<TestClock>,
-    held: Mutex<()>,
+    reads: AtomicU32,
+    /// Told when the third read starts.
+    third: Mutex<mpsc::Sender<()>>,
+    go: Mutex<mpsc::Receiver<()>>,
 }
 
 impl Clock for HeldClock {
     fn now(&self) -> Instant {
-        if std::thread::current().name() != Some("stream lookup") {
-            drop(lock(&self.held));
+        if std::thread::current().name() != Some("stream lookup") && self.reads.fetch_add(1, Ordering::SeqCst) == 2 {
+            let _ = lock(&self.third).send(());
+            let _ = lock(&self.go).recv();
         }
         self.clock.now()
     }
@@ -1661,23 +1666,56 @@ fn an_answer_in_time_is_used_when_the_try_wakes_late() {
     let (release, hold) = mpsc::channel::<()>();
     let (resolve, asked) = scripted(vec![Answer::After(hold, vec![addr(&live)])]);
     let clock = TestClock::new();
-    let held = Arc::new(HeldClock { clock: Arc::clone(&clock), held: Mutex::new(()) });
+    let (third, looked) = mpsc::channel();
+    let (go, held) = mpsc::channel();
+    let held = HeldClock { clock: Arc::clone(&clock), reads: AtomicU32::new(0), third: Mutex::new(third), go: Mutex::new(held) };
     let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
-    let seams = Seams { clock: Arc::clone(&held) as Arc<dyn Clock>, resolve, route: routed() };
+    let seams = Seams { clock: Arc::new(held), resolve, route: routed() };
     let mut out = Streaming::start_with(&job, vec![named("a")], quick(), seams).unwrap();
     let feed = Feed::new(&out);
     assert_eq!(heard(&asked), "asked");
-    // The destination's thread stops at its next clock read while the answer comes in time.
-    let still = lock(&held.held);
+    // The destination's thread has looked once and found no answer, and is held at its next look
+    // while the answer comes in time.
+    looked.recv_timeout(GUARD).unwrap();
     drop(release);
     assert_eq!(heard(&asked), "answered");
     until_no_lookups(&out, "a");
     // It reads the clock past the deadline, and still uses the answer.
     clock.advance(LOOKUP_WAIT);
-    drop(still);
+    drop(go);
     assert_eq!(next(&seen), Seen::Publish("k".into()));
     let d = until(&out, "a", |d| d.status == DestinationStatus::Live);
     assert_eq!(d.reconnects, 0);
+    drop(feed);
+    out.stop().unwrap();
+    until_closed(&seen);
+}
+
+#[test]
+fn an_answer_that_came_in_time_is_waited_for_while_it_is_handed_over() {
+    let (live, seen) = server(vec![Plan::Accept]);
+    let found: SocketAddr = "192.0.2.1:1935".parse().unwrap();
+    let (clock, notes) = timed::tests::SendClock::new(LOOKUP_WAIT);
+    let held = Arc::clone(&clock);
+    let resolve = move |_: &str, _: u16| {
+        held.hold_this_thread();
+        Ok(vec![found])
+    };
+    let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
+    let seams = Seams { clock: Arc::clone(&clock) as Arc<dyn Clock>, resolve: Arc::new(resolve), route: routed() };
+    let mut out = Streaming::start_with(&job, vec![target("a", &live, "k")], quick(), seams).unwrap();
+    let feed = Feed::new(&out);
+    until(&out, "a", |d| d.status == DestinationStatus::Live);
+    let (hub, dest, ended) = (Arc::clone(&out.hub), out.hub.find("a").unwrap(), notes.tx.clone());
+    let looking = std::thread::spawn(move || {
+        let got = lookup(&hub, &dest, "ingest.example.test", 1935);
+        let _ = ended.send(timed::tests::Note::Ended);
+        got
+    });
+    notes.pass_the_limit_while_sending(&clock);
+    let Ok(addrs) = looking.join().unwrap() else { panic!("the answer was not used") };
+    assert_eq!(addrs, [found]);
+    until_no_lookups(&out, "a");
     drop(feed);
     out.stop().unwrap();
     until_closed(&seen);

@@ -1,7 +1,9 @@
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::sync::PoisonError;
+use std::sync::{PoisonError, mpsc};
+use std::time::Instant;
 
+use super::super::timed::tests::{Note, SendClock};
 use super::*;
 
 /// How long a test waits for something that should happen at once before it fails. Only a broken
@@ -359,6 +361,76 @@ fn a_lookup_that_never_answers_is_reported_after_the_lookup_wait() {
     release.send(()).unwrap();
     until_checks(&checks, |c| (c.running() == 0).then_some(()));
     assert_eq!(checks.state("", "a").map(|s| matches!(s, CheckState::Done(_))), Some(true), "a late answer changes nothing");
+}
+
+/// The outcome of `step` in a check whose clock passes `limit` after that step timed its reply and
+/// before it queued it. `set` makes the step call the function it is given just before it replies.
+fn sent_as_the_limit_passes(limit: Duration, step: Check, set: impl FnOnce(&mut Fake, Box<dyn Fn() + Send + Sync>)) -> Option<Outcome> {
+    let (clock, notes) = SendClock::new(limit);
+    let mut fake = Fake::new();
+    fake.fetch = Box::new(|url| if url.contains("ingest") { Ok(ingest_list()) } else { Ok(summary("operational")) });
+    let held = Arc::clone(&clock);
+    set(&mut fake, Box::new(move || held.hold_this_thread()));
+    let checks = Checks::with(Arc::new(fake), Arc::clone(&clock) as Arc<dyn Clock>, Limits::default());
+    // Without the service's hosts, the lookup is the only step left to wait for.
+    let service_hosts = step != Check::Lookup;
+    checks.start(Subject { service: Some(twitch()), service_hosts, ..subject("rtmp://usw.example/app") }).unwrap();
+    let (waiting, ended) = (Arc::clone(&checks), notes.tx.clone());
+    let report = std::thread::spawn(move || {
+        let d = done(&waiting, "a");
+        let _ = ended.send(Note::Ended);
+        d
+    });
+    notes.pass_the_limit_while_sending(&clock);
+    let d = report.join().unwrap();
+    until_checks(&checks, |c| (c.running() == 0).then_some(()));
+    d.evidence.iter().find(|e| e.check == step).map(|e| e.outcome)
+}
+
+#[test]
+fn a_lookup_answered_in_time_is_waited_for_while_it_is_handed_over() {
+    let outcome = sent_as_the_limit_passes(LOOKUP_WAIT, Check::Lookup, |fake, hold| {
+        fake.lookup = Box::new(move |host, port| {
+            if host == "usw.example" {
+                hold();
+            }
+            Ok(vec![at(1, port)])
+        });
+    });
+    assert_eq!(outcome, Some(Outcome::Ok));
+}
+
+#[test]
+fn a_step_finished_in_time_is_waited_for_while_it_is_handed_over() {
+    let connected = sent_as_the_limit_passes(CHECK_TIME, Check::Connect, |fake, hold| {
+        fake.reach = Box::new(move |_, addr, _| {
+            if addr.port() == 1935 {
+                hold();
+            }
+            Ok(())
+        });
+    });
+    assert_eq!(connected, Some(Outcome::Ok), "the connection");
+    let list = sent_as_the_limit_passes(CHECK_TIME, Check::IngestList, |fake, hold| {
+        fake.fetch = Box::new(move |url| {
+            if url.contains("ingest") {
+                hold();
+                return Ok(ingest_list());
+            }
+            Ok(summary("operational"))
+        });
+    });
+    assert_eq!(list, Some(Outcome::Ok), "the list of ingest servers");
+    let status = sent_as_the_limit_passes(CHECK_TIME, Check::StatusPage, |fake, hold| {
+        fake.fetch = Box::new(move |url| {
+            if url.contains("ingest") {
+                return Ok(ingest_list());
+            }
+            hold();
+            Ok(summary("operational"))
+        });
+    });
+    assert_eq!(status, Some(Outcome::Ok), "the status summary");
 }
 
 #[test]

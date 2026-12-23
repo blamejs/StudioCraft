@@ -99,6 +99,11 @@ start a stream fail and nothing starts, and `command_list` reports `stream.start
 `stream.toggle` as not enabled. The app backend starts a stream as its Start Streaming menu item
 does.
 
+With the Hardware encoder, the stream waits in the `starting` state until the encoders have been
+tested. When the destinations that are on, or the server or key of one of them, change during this
+wait, the start is canceled and nothing is sent. Run `stream_start` or `stream.start` again to
+start the stream with the changed destinations.
+
 ### Virtual camera
 
 The virtual camera sends the program to a camera device that other apps on the computer can open.
