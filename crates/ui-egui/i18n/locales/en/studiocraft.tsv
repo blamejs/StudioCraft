@@ -1289,3 +1289,189 @@ menu	Transform	Transform
 	the virtual camera stopped unexpectedly	the virtual camera stopped unexpectedly
 	the virtual camera shows nothing without the graphics device	the virtual camera shows nothing without the graphics device
 	a virtual camera device (load the v4l2loopback kernel module) was not found	a virtual camera device (load the v4l2loopback kernel module) was not found
+	AMF (built in)	AMF (built in)
+	Media Foundation (built in)	Media Foundation (built in)
+	NVENC (built in)	NVENC (built in)
+	VA-API (built in)	VA-API (built in)
+	VideoToolbox (built in)	VideoToolbox (built in)
+	Apple VideoToolbox AV1 (built in)	Apple VideoToolbox AV1 (built in)
+	the graphics device that holds the shared frames was removed or reset	the graphics device that holds the shared frames was removed or reset
+	AMF runs on Windows only	AMF runs on Windows only
+	Media Foundation runs on Windows only	Media Foundation runs on Windows only
+	NVENC runs on Windows and 64-bit Linux	NVENC runs on Windows and 64-bit Linux
+	VA-API runs on 64-bit Linux only	VA-API runs on 64-bit Linux only
+	VideoToolbox runs on macOS only	VideoToolbox runs on macOS only
+	VideoToolbox has no AV1 encoder	VideoToolbox has no AV1 encoder
+	VideoToolbox opened a software encoder	VideoToolbox opened a software encoder
+	VideoToolbox dropped a frame	VideoToolbox dropped a frame
+	VideoToolbox returned no data for a frame	VideoToolbox returned no data for a frame
+	no NVIDIA adapter	no NVIDIA adapter
+	no DRM render node (/dev/dri/renderD*)	no DRM render node (/dev/dri/renderD*)
+	no NVIDIA encoder driver	no NVIDIA encoder driver
+	cannot query the NVENC version	cannot query the NVENC version
+	NvEncodeAPICreateInstance failed	NvEncodeAPICreateInstance failed
+	the driver lacks NvEncodeAPIGetMaxSupportedVersion	the driver lacks NvEncodeAPIGetMaxSupportedVersion
+	the driver lacks NvEncodeAPICreateInstance	the driver lacks NvEncodeAPICreateInstance
+	the driver has no nvEncCreateBitstreamBuffer	the driver has no nvEncCreateBitstreamBuffer
+	the driver has no nvEncCreateInputBuffer	the driver has no nvEncCreateInputBuffer
+	the driver has no nvEncEncodePicture	the driver has no nvEncEncodePicture
+	the driver has no nvEncGetEncodeCaps	the driver has no nvEncGetEncodeCaps
+	the driver has no nvEncGetEncodePresetConfigEx	the driver has no nvEncGetEncodePresetConfigEx
+	the driver has no nvEncGetSequenceParams	the driver has no nvEncGetSequenceParams
+	the driver has no nvEncInitializeEncoder	the driver has no nvEncInitializeEncoder
+	the driver has no nvEncLockBitstream	the driver has no nvEncLockBitstream
+	the driver has no nvEncLockInputBuffer	the driver has no nvEncLockInputBuffer
+	the driver has no nvEncMapInputResource	the driver has no nvEncMapInputResource
+	the driver has no nvEncOpenEncodeSessionEx	the driver has no nvEncOpenEncodeSessionEx
+	the driver has no nvEncRegisterResource	the driver has no nvEncRegisterResource
+	the driver has no nvEncUnlockBitstream	the driver has no nvEncUnlockBitstream
+	the driver has no nvEncUnlockInputBuffer	the driver has no nvEncUnlockInputBuffer
+	the driver has no nvEncUnmapInputResource	the driver has no nvEncUnmapInputResource
+	the driver has no nvEncUnregisterResource	the driver has no nvEncUnregisterResource
+	AMD's AMF runtime (amfrt64.dll) is not installed; it comes with AMD's graphics driver	AMD's AMF runtime (amfrt64.dll) is not installed; it comes with AMD's graphics driver
+	amfrt64.dll lacks an expected function	amfrt64.dll lacks an expected function
+	Media Foundation is not installed	Media Foundation is not installed
+	mfplat.dll lacks an expected function	mfplat.dll lacks an expected function
+	no such buffer slot	no such buffer slot
+	no such registration	no such registration
+	every frame slot of the encoder is in use	every frame slot of the encoder is in use
+	too many parameter buffers for one picture	too many parameter buffers for one picture
+	a coded picture did not fit in its buffer	a coded picture did not fit in its buffer
+	the driver reported an error in the picture it coded	the driver reported an error in the picture it coded
+	a compressed frame without a format description	a compressed frame without a format description
+	a compressed frame without data	a compressed frame without data
+	an empty frame buffer	an empty frame buffer
+	the input buffer's plane size overflows	the input buffer's plane size overflows
+	the frame is smaller than the picture	the frame is smaller than the picture
+	a short luma row	a short luma row
+	a short chroma row	a short chroma row
+	an AV1 OBU ends inside its size	an AV1 OBU ends inside its size
+	an AV1 OBU ends inside its header	an AV1 OBU ends inside its header
+	an AV1 OBU runs past the end of its data	an AV1 OBU runs past the end of its data
+	the encoder returned no AV1 sequence header	the encoder returned no AV1 sequence header
+	AMFInit returned no factory	AMFInit returned no factory
+	CreateContext returned no context	CreateContext returned no context
+	AllocSurface returned no surface	AllocSurface returned no surface
+	the surface has no NV12 plane	the surface has no NV12 plane
+	the surface plane has no memory	the surface plane has no memory
+	the surface plane is smaller than the frame	the surface plane is smaller than the frame
+	the surface plane is too large to address	the surface plane is too large to address
+	the surface reports a negative plane size	the surface reports a negative plane size
+	CreateTexture2D returned no texture	CreateTexture2D returned no texture
+	CUDA returned a null primary context	CUDA returned a null primary context
+	this GPU's encoder has no 10-bit support	this GPU's encoder has no 10-bit support
+	the buffer slot still holds a picture	the buffer slot still holds a picture
+	the texture was made on another Direct3D 11 device than the encoder's	the texture was made on another Direct3D 11 device than the encoder's
+	the texture is still being encoded; pass another texture until its packet comes out	the texture is still being encoded; pass another texture until its packet comes out
+	the surface's image has no NV12 planes	the surface's image has no NV12 planes
+	the surface's image is smaller than the frame	the surface's image is smaller than the frame
+	the coded buffer's segment list does not end	the coded buffer's segment list does not end
+	the encoder returned a coded segment this crate cannot read	the encoder returned a coded segment this crate cannot read
+	a compressed frame could not be read	a compressed frame could not be read
+	the input buffer could not be locked	the input buffer could not be locked
+	the input buffer's luma plane is smaller than the picture	the input buffer's luma plane is smaller than the picture
+	the input buffer's chroma plane is smaller than the picture	the input buffer's chroma plane is smaller than the picture
+	a NAL unit or its length runs past the end of its sample	a NAL unit or its length runs past the end of its sample
+	a sample holds an empty NAL unit	a sample holds an empty NAL unit
+	the H.264 SPS is truncated	the H.264 SPS is truncated
+	the HEVC SPS is truncated	the HEVC SPS is truncated
+	the AV1 sequence header is truncated	the AV1 sequence header is truncated
+	an AV1 frame header is truncated	an AV1 frame header is truncated
+	no way to copy frames into the encoder	no way to copy frames into the encoder
+	an earlier frame failed on the GPU	an earlier frame failed on the GPU
+	no free encoder buffer	no free encoder buffer
+	no frame in flight	no frame in flight
+	the encoder returned no frame	the encoder returned no frame
+	the encoder returned no parameter sets	the encoder returned no parameter sets
+	the encoder returned no parameter sets and no frame	the encoder returned no parameter sets and no frame
+	the encoder returned no SPS or PPS	the encoder returned no SPS or PPS
+	the encoder returned no VPS, SPS or PPS	the encoder returned no VPS, SPS or PPS
+	the encoder's first frame carries no parameter sets to check the record against	the encoder's first frame carries no parameter sets to check the record against
+	the encoder returned two different AV1 sequence headers	the encoder returned two different AV1 sequence headers
+	the encoder returned more frames than it was given	the encoder returned more frames than it was given
+	the encoder returned a frame out of order	the encoder returned a frame out of order
+	the encoder returned a buffer without memory	the encoder returned a buffer without memory
+	the encoder returned an output that is not a buffer	the encoder returned an output that is not a buffer
+	the encoder changed its parameter sets	the encoder changed its parameter sets
+	the encoder changed its sequence header	the encoder changed its sequence header
+	the encoder produced no picture data	the encoder produced no picture data
+	the encoder wrote no IDR picture where one was asked for	the encoder wrote no IDR picture where one was asked for
+	the encoder wrote no key frame where one was asked for	the encoder wrote no key frame where one was asked for
+	the encoder wrote a frame header without its coded tiles	the encoder wrote a frame header without its coded tiles
+	the encoder ended its stream before it was drained	the encoder ended its stream before it was drained
+	the avcC record is shorter than 7 bytes or its configurationVersion is not 1	the avcC record is shorter than 7 bytes or its configurationVersion is not 1
+	the avcC record does not use 4-byte NAL unit lengths	the avcC record does not use 4-byte NAL unit lengths
+	the avcC record ends inside a parameter set it declares	the avcC record ends inside a parameter set it declares
+	the AudioSpecificConfig is shorter than 2 bytes or has audio object type 0	the AudioSpecificConfig is shorter than 2 bytes or has audio object type 0
+	it holds a space or a control character	it holds a space or a control character
+	it does not start with rtmp:// or rtmps://	it does not start with rtmp:// or rtmps://
+	only rtmp:// and rtmps:// are supported	only rtmp:// and rtmps:// are supported
+	a user name or password in the URL is not supported	a user name or password in the URL is not supported
+	the host is empty	the host is empty
+	the host is not a valid TLS server name	the host is not a valid TLS server name
+	the application name after the host is empty	the application name after the host is empty
+	an IPv6 address has no closing bracket	an IPv6 address has no closing bracket
+	an IPv6 address must be in brackets	an IPv6 address must be in brackets
+	text follows the IPv6 address	text follows the IPv6 address
+	the port is not a number from 1 to 65535	the port is not a number from 1 to 65535
+	it is empty	it is empty
+	it is longer than 65535 bytes	it is longer than 65535 bytes
+	the message is longer than 16777215 bytes	the message is longer than 16777215 bytes
+	a command value is longer than AMF0 allows	a command value is longer than AMF0 allows
+	the data frame name is not valid	the data frame name is not valid
+	Annex B video must be converted to length-prefixed NAL units before it is sent	Annex B video must be converted to length-prefixed NAL units before it is sent
+	the encoder's configuration cannot be streamed	the encoder's configuration cannot be streamed
+	the encoder gave a packet that a stream cannot carry	the encoder gave a packet that a stream cannot carry
+	handshake	handshake
+	setup	setup
+	the TLS handshake	the TLS handshake
+	the stream	the stream
+	a message header arrives before the last message on its chunk stream ended	a message header arrives before the last message on its chunk stream ended
+	a chunk continues a chunk stream that has no earlier header	a chunk continues a chunk stream that has no earlier header
+	a message is longer than the reader accepts	a message is longer than the reader accepts
+	the messages in progress are longer than the reader accepts	the messages in progress are longer than the reader accepts
+	the sender uses too many chunk streams	the sender uses too many chunk streams
+	the server set a chunk size of 0	the server set a chunk size of 0
+	the server chose an RTMP version other than 3	the server chose an RTMP version other than 3
+	the answer to createStream holds no stream id	the answer to createStream holds no stream id
+	a command message is not valid AMF0	a command message is not valid AMF0
+	it already holds data	it already holds data
+	999 recordings already have this second's name	999 recordings already have this second's name
+	writes another codec than this output takes	writes another codec than this output takes
+	cannot record losslessly	cannot record losslessly
+	its API is not on this system	its API is not on this system
+	no render node	no render node
+	the test frame has no size	the test frame has no size
+	the test ended without a result	the test ended without a result
+@msg	the server URL is not valid: {error}	the server URL is not valid: {error}
+@msg	the stream key is not valid: {error}	the stream key is not valid: {error}
+@msg	the server's name did not resolve: {error}	the server's name did not resolve: {error}
+@msg	could not connect to the server: {error}	could not connect to the server: {error}
+@msg	could not connect to the server: the name resolved to no address	could not connect to the server: the name resolved to no address
+@msg	{error}; 1 other address also failed	{error}; 1 other address also failed
+@msg	{error}; {count} other addresses also failed	{error}; {count} other addresses also failed
+@msg	TLS: {error}	TLS: {error}
+@msg	the connection failed: {error}	the connection failed: {error}
+@msg	the server accepted no data for {seconds} s	the server accepted no data for {seconds} s
+@msg	the server did not finish {step} in time	the server did not finish {step} in time
+@msg	the server closed the connection	the server closed the connection
+@msg	the server broke the RTMP protocol: {error}	the server broke the RTMP protocol: {error}
+@msg	the server refused {command}	the server refused {command}
+@msg	the server refused {command}: {error}	the server refused {command}: {error}
+@msg	an earlier send failed, so the connection is closed	an earlier send failed, so the connection is closed
+@msg	there is not enough memory for the packet pool or ring	there is not enough memory for the packet pool or ring
+@msg	a fan-out has at most {most} subscribers	a fan-out has at most {most} subscribers
+@msg	roll-up captions use 2, 3 or 4 rows, not {rows}	roll-up captions use 2, 3 or 4 rows, not {rows}
+@msg	the encoder tests were canceled	the encoder tests were canceled
+@msg	there is no hardware encoder `{id}`	there is no hardware encoder `{id}`
+@msg	{encoder} did not pass its test encode: {error}	{encoder} did not pass its test encode: {error}
+@msg	{encoder} {error}	{encoder} {error}
+@msg	it works	it works
+@msg	this ffmpeg does not have it	this ffmpeg does not have it
+@msg	it does not take this pixel format	it does not take this pixel format
+@msg	no device for it was found ({error})	no device for it was found ({error})
+@msg	the device has no free encoding session ({error})	the device has no free encoding session ({error})
+@msg	ffmpeg could not be run ({error})	ffmpeg could not be run ({error})
+@msg	the test was canceled	the test was canceled
+@msg	the test encode did not finish in {seconds} s	the test encode did not finish in {seconds} s
+@msg	it was not tested ({error})	it was not tested ({error})

@@ -81,10 +81,10 @@ pub(crate) fn create(path: &Path) -> Open {
         let meta = file.metadata()?;
         // std reports a name-surrogate reparse point as a link, not a file.
         if !meta.is_file() {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a file", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a file"));
         }
         if meta.len() != 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already holds data", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "it already holds data"));
         }
         Ok(Box::new(BufWriter::with_capacity(1 << 20, file)) as Box<dyn CopyFile>)
     })
@@ -226,7 +226,11 @@ impl Drop for StreamCopy {
 /// The copy's thread: create the file, write every packet `rx` delivers, and finish the file when
 /// the stream's packets end.
 fn write(open: Open, tracks: Vec<TrackSpec>, mut rx: Receiver, shared: &Shared, shown: &str) {
-    let could_not = |e: &dyn std::fmt::Display| message!("the copy of the stream could not be written to {file}: {error}", file = shown, error = e);
+    // The reason is a message of its own: `create`'s own reasons have rows in the interface's
+    // catalog, and the system's text has none and is shown as it was given.
+    let could_not = |e: &dyn std::fmt::Display| {
+        message!("the copy of the stream could not be written to {file}: {error}", file = shown).with("error", Message::plain(e.to_string()))
+    };
     let file = match open() {
         Ok(f) => f,
         Err(e) => return shared.fail(could_not(&e)),

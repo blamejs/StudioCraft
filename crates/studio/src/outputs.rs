@@ -709,8 +709,8 @@ impl Outputs {
                 self.probes.mark_failed(&hw.program, hw.candidate, why);
                 self.saved.save_again(&self.probes);
                 if hw.auto {
-                    let args = vec![("encoder", hw.candidate.name.to_string())];
-                    ev.notices.push(Notice::new("{encoder} stopped working; the next start tries another encoder", args, true));
+                    let notice = Notice::new("{encoder} stopped working; the next start tries another encoder", Vec::new(), true);
+                    ev.notices.push(notice.with("encoder", Message::plain(hw.candidate.name)));
                 }
             }
             if let Some(id) = self.stop(kind, true) {
@@ -1027,6 +1027,13 @@ fn named_path(folder: &Path, prefix: &str, extension: &str) -> std::io::Result<P
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "999 recordings already have this second's name"))
+}
+
+/// The error `m` with its `{error}`, why [`recording_path`] or [`replay_path`] made no file. It is
+/// a message of its own: a reason of the app's has a row in the interface's catalog, and the
+/// system's text has none and is shown as it was given.
+fn no_file(m: Message, e: &std::io::Error) -> StudioError {
+    StudioError::Message(m.with("error", Message::plain(e.to_string())))
 }
 
 /// The folder recordings go to: the one in the settings, else the user's Videos folder.
@@ -1533,12 +1540,55 @@ fn resolve_hardware(
             }
             // A stream falls back to the built-in H.264 encoder, a recording to x264.
             let (software, label) = if stream { (STREAM_SOFTWARE_ENCODER, "H.264 (built in)") } else { (SOFTWARE_ENCODER, "Software (x264)") };
-            let notice = (auto && !tried.is_empty())
-                .then(|| Notice::new("No hardware encoder passed its test; using {encoder}", vec![("encoder", label.to_string())], false));
+            let notice = (auto && !tried.is_empty()).then(|| {
+                Notice::new("No hardware encoder passed its test; using {encoder}", Vec::new(), false).with("encoder", Message::plain(label))
+            });
             Ok((software.to_string(), None, notice))
         }
         Err(HwError::Canceled) => Err(StudioError::Output("the hardware encoder tests were canceled".into())),
-        Err(e) => Err(StudioError::Message(message!("{error}; choose another hardware encoder in Settings › Video", error = e))),
+        Err(e) => {
+            Err(StudioError::Message(message!("{error}; choose another hardware encoder in Settings › Video").with("error", resolver_error(e))))
+        }
+    }
+}
+
+/// `e` as a message: the encoder's name and the result of its test are translated on their own. In
+/// English it reads as `e` does.
+fn resolver_error(e: HwError) -> Message {
+    match e {
+        HwError::Canceled => message!("the encoder tests were canceled"),
+        HwError::Unknown(id) => message!("there is no hardware encoder `{id}`", id = id),
+        HwError::Failed { candidate, outcome } => message!("{encoder} did not pass its test encode: {error}")
+            .with("encoder", Message::plain(candidate.name))
+            .with("error", test_result(outcome)),
+        HwError::Mismatch { candidate, why } => {
+            message!("{encoder} {error}").with("encoder", Message::plain(candidate.name)).with("error", Message::plain(why))
+        }
+    }
+}
+
+/// `outcome` as a message. Its detail is a message of its own: a fixed reason has a row in the
+/// interface's catalog, and the text of ffmpeg or a driver has none and is shown as it was given.
+/// The error of an encoder tested in this process is a finished English sentence here, as the test
+/// cache keeps it, and is shown in English.
+fn test_result(outcome: Outcome) -> Message {
+    match outcome {
+        Outcome::Works => message!("it works"),
+        Outcome::NotListed => message!("this ffmpeg does not have it"),
+        Outcome::Unsupported => message!("it does not take this pixel format"),
+        Outcome::NoDevice(why) => message!("no device for it was found ({error})").with("error", Message::plain(why)),
+        Outcome::Busy(why) => message!("the device has no free encoding session ({error})").with("error", Message::plain(why)),
+        Outcome::Failed(why) => Message::plain(why),
+        Outcome::FfmpegMissing(why) => message!("ffmpeg could not be run ({error})").with("error", Message::plain(why)),
+        Outcome::Canceled => message!("the test was canceled"),
+        Outcome::TimedOut(after) => {
+            let seconds = match after.subsec_millis() {
+                0 => after.as_secs().to_string(),
+                ms => format!("{}.{ms:03}", after.as_secs()),
+            };
+            message!("the test encode did not finish in {seconds} s", seconds = seconds)
+        }
+        Outcome::NotTested(why) => message!("it was not tested ({error})").with("error", Message::plain(why)),
     }
 }
 
@@ -2102,9 +2152,8 @@ impl Studio {
         let reserved = match kind {
             OutputKind::Recording => {
                 let folder = recording_folder(&self.profile.output.folder);
-                let path = recording_path(&folder, self.profile.output.format.extension()).map_err(|e| {
-                    StudioError::Message(message!("no file for the recording could be made in {path}: {error}", path = folder.display(), error = e))
-                })?;
+                let path = recording_path(&folder, self.profile.output.format.extension())
+                    .map_err(|e| no_file(message!("no file for the recording could be made in {path}: {error}", path = folder.display()), &e))?;
                 settings = settings.with("path", path.to_string_lossy().as_ref());
                 Some(path)
             }
@@ -2133,8 +2182,9 @@ impl Studio {
                         Some(path)
                     }
                     Err(e) => {
-                        let args = vec![("folder", folder.display().to_string()), ("error", e.to_string())];
-                        self.notices.push(Notice::new("The stream starts without a copy: no file could be made in {folder}: {error}", args, true));
+                        let args = vec![("folder", folder.display().to_string())];
+                        let notice = Notice::new("The stream starts without a copy: no file could be made in {folder}: {error}", args, true);
+                        self.notices.push(notice.with("error", Message::plain(e.to_string())));
                         None
                     }
                 }
@@ -2194,9 +2244,8 @@ impl Studio {
         };
         self.outputs.check_save_room()?;
         let folder = recording_folder(&self.profile.output.folder);
-        let path = replay_path(&folder).map_err(|e| {
-            StudioError::Message(message!("no file for the replay could be made in {path}: {error}", path = folder.display(), error = e))
-        })?;
+        let path = replay_path(&folder)
+            .map_err(|e| no_file(message!("no file for the replay could be made in {path}: {error}", path = folder.display()), &e))?;
         let clip = match active.instance.replay() {
             Ok(clip) => clip,
             Err(e) => {
@@ -2272,7 +2321,9 @@ pub(crate) mod tests {
         let (id, run, notice) = resolve_hardware("auto", 0x10de, false, false, &none, &ProbeCache::new(), &Cancel::new()).unwrap();
         assert_eq!((id.as_str(), run), ("x264", None));
         if !first.is_empty() {
-            assert_eq!(notice.map(|n| n.template), Some("No hardware encoder passed its test; using {encoder}"));
+            let notice = notice.unwrap();
+            assert_eq!(notice.template, "No hardware encoder passed its test; using {encoder}");
+            assert_eq!(notice.args, [("encoder", Message::plain("Software (x264)").into())], "the encoder's name is translated on its own");
         }
         let (id, _, notice) = resolve_hardware("software", 0x10de, false, false, &works, &ProbeCache::new(), &Cancel::new()).unwrap();
         assert_eq!(id, "x264");
@@ -2434,6 +2485,61 @@ pub(crate) mod tests {
         for e in destination_encoders(&registry) {
             assert!(e.kind() == EncoderKind::Video && e.streams() && e.ffmpeg().is_none(), "{}", e.id());
         }
+    }
+
+    /// The resolver's error reads in English as it does without translation, and the encoder's name,
+    /// the test's result and the result's detail are messages of their own.
+    #[test]
+    fn a_resolver_error_keeps_the_encoder_and_the_result_apart() {
+        use studiocraft_media::message::Value;
+        let candidate = craft_hwenc::candidate("nvenc_h264").unwrap();
+        let name = Value::Message(Message::plain(candidate.name));
+        let why = || "{encoder} (31)".to_string();
+        let detail = Value::Message(Message::plain(why()));
+        let outcomes = [
+            (Outcome::Works, vec![]),
+            (Outcome::NotListed, vec![]),
+            (Outcome::Unsupported, vec![]),
+            (Outcome::NoDevice(why()), vec![("error", detail.clone())]),
+            (Outcome::Busy(why()), vec![("error", detail.clone())]),
+            (Outcome::Failed(why()), vec![]),
+            (Outcome::FfmpegMissing(why()), vec![("error", detail.clone())]),
+            (Outcome::Canceled, vec![]),
+            (Outcome::TimedOut(Duration::from_secs(5)), vec![("seconds", Value::Text("5".into()))]),
+            (Outcome::TimedOut(Duration::from_millis(2500)), vec![("seconds", Value::Text("2.500".into()))]),
+            (Outcome::NotTested(why()), vec![("error", detail)]),
+        ];
+        for (outcome, args) in outcomes {
+            let result = test_result(outcome.clone());
+            assert_eq!(result.args(), args, "{result:?}");
+            let e = HwError::Failed { candidate, outcome };
+            let m = resolver_error(e.clone());
+            assert_eq!(m.to_string(), e.to_string());
+            assert_eq!(m.args(), [("encoder", name.clone()), ("error", Value::Message(result))]);
+        }
+        let mismatch = HwError::Mismatch { candidate, why: "cannot record losslessly" };
+        let m = resolver_error(mismatch.clone());
+        assert_eq!(m.to_string(), mismatch.to_string());
+        assert_eq!(m.args(), [("encoder", name), ("error", Value::Message(Message::plain("cannot record losslessly")))]);
+        for e in [HwError::Canceled, HwError::Unknown("{id}".into())] {
+            assert_eq!(resolver_error(e.clone()).to_string(), e.to_string());
+        }
+        // The text around the error keeps it a message.
+        let works = fake(Outcome::Works);
+        let Err(StudioError::Message(m)) = resolve_hardware("nope", 0x10de, false, false, &works, &ProbeCache::new(), &Cancel::new()) else {
+            panic!("an error expected")
+        };
+        assert_eq!(m.args(), [("error", Value::Message(resolver_error(HwError::Unknown("nope".into()))))]);
+    }
+
+    /// A reason of the app's own for having no file for a recording is a message of its own.
+    #[test]
+    fn a_recording_without_a_file_gives_the_reason_apart() {
+        let why = "999 recordings already have this second's name";
+        let error = std::io::Error::new(std::io::ErrorKind::AlreadyExists, why);
+        let m = Message::from(no_file(message!("no file for the recording could be made in {path}: {error}", path = "/v"), &error));
+        assert_eq!(m.to_string(), format!("no file for the recording could be made in /v: {why}"));
+        assert!(m.args().contains(&("error", Message::plain(why).into())), "{m:?}");
     }
 
     #[test]
@@ -2845,6 +2951,7 @@ pub(crate) mod tests {
         let ev = o.poll();
         let templates: Vec<_> = ev.notices.iter().map(|n| n.template).collect();
         assert_eq!(templates, ["The recording stopped: {error}", "{encoder} stopped working; the next start tries another encoder"]);
+        assert_eq!(ev.notices[1].args, [("encoder", Message::plain(mf.name).into())], "the encoder's name is translated on its own");
         let prober = fake(craft_hwenc::Outcome::Works);
         assert_eq!(prober.program(), program);
         assert!(matches!(o.probes.get(&prober, mf, Input::Nv12), Some(craft_hwenc::Outcome::Failed(_))));
