@@ -8,6 +8,12 @@
 #   STUDIOCRAFT_BUILD_SHA    the git commit, written into the macOS Info.plist
 #   STUDIOCRAFT_BUILD_DATE   the UTC build date as YYYY-MM-DD, written into the AppStream release
 #   CARGO_TARGET_DIR         cargo's target folder (default: $ROOT/target)
+#
+# Unsets CDPATH in the shell that sources it. With CDPATH set, `cd` to a relative folder can go to
+# a folder of the same name elsewhere, and it prints the folder it went to, which `$(cd ... && pwd)`
+# would capture as well.
+
+unset CDPATH
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROOT

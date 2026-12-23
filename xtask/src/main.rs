@@ -163,3 +163,66 @@ fn ci() -> Result<(), String> {
     eprintln!("ci: every check passed");
     Ok(())
 }
+
+/// The packaging scripts run on Linux and macOS.
+#[cfg(test)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod packaging_tests {
+    use super::*;
+
+    /// Runs `script` with bash in a folder that holds copies of the packaging scripts and a
+    /// `Cargo.toml` at version 1.2.3, with CDPATH naming another folder that has the same
+    /// subfolders. Returns the first folder and what the script printed.
+    fn run_with_cdpath(name: &str, script: &str) -> (String, String) {
+        let dir = std::env::temp_dir().join(format!("studiocraft-xtask-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for tree in ["repo", "other"] {
+            std::fs::create_dir_all(dir.join(tree).join("packaging/linux")).unwrap();
+            std::fs::create_dir_all(dir.join(tree).join("dist")).unwrap();
+        }
+        // `pwd` prints the folder without the symbolic links macOS has in the path of its
+        // temporary folder.
+        let dir = dir.canonicalize().unwrap();
+        let repo = dir.join("repo");
+        for file in ["packaging/env.sh", "packaging/linux/pipewire-headers.sh"] {
+            std::fs::copy(root().join(file), repo.join(file)).unwrap();
+        }
+        std::fs::write(repo.join("Cargo.toml"), "[workspace.package]\nversion = \"1.2.3\"\n").unwrap();
+        let mut bash = Command::new("bash");
+        for var in ["BASH_ENV", "CARGO_TARGET_DIR", "PKG_CONFIG_PATH", "STUDIOCRAFT_VERSION"] {
+            bash.env_remove(var);
+        }
+        let out =
+            bash.current_dir(&repo).env("CDPATH", dir.join("other")).env("DIST", "dist").args(["-euo", "pipefail", "-c", script]).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+        (repo.to_str().unwrap().to_owned(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    #[test]
+    fn env_sh_finds_the_workspace_with_cdpath_set() {
+        // package.sh turns a relative DIST into an absolute folder the same way.
+        let script = r#". packaging/env.sh; printf '%s\n' "$ROOT" "$VERSION" "$(cd "$DIST" && pwd)""#;
+        let (repo, out) = run_with_cdpath("env", script);
+        assert_eq!(out, format!("{repo}\n1.2.3\n{repo}/dist\n"));
+    }
+
+    #[test]
+    fn pipewire_headers_go_to_the_workspace_with_cdpath_set() {
+        // The functions stand in for a system with PipeWire 0.3 and for the download. The caller's
+        // CDPATH stays as it was.
+        let script = r#"
+            pkg-config() { case "$1" in --atleast-version=*) return 1 ;; --modversion) echo 0.3.48 ;; esac; }
+            curl() { while [[ "$1" != -o ]]; do shift; done; : >"$2"; }
+            sha256sum() { cat >/dev/null; }
+            tar() { :; }
+            before="$CDPATH"
+            . packaging/linux/pipewire-headers.sh >/dev/null
+            [[ -f "$PKG_CONFIG_PATH/libspa-0.2.pc" ]]
+            [[ "$CDPATH" = "$before" ]]
+            printf '%s\n' "${PKG_CONFIG_PATH%/pipewire-headers/*}"
+        "#;
+        let (repo, out) = run_with_cdpath("pipewire", script);
+        assert_eq!(out, format!("{repo}/target\n"));
+    }
+}
