@@ -15,7 +15,8 @@ const REOPEN: Duration = Duration::from_secs(2);
 /// How long a streaming camera may send nothing before it counts as lost.
 const STALL: Duration = Duration::from_secs(5);
 
-/// How often the source looks for a new frame when no format is chosen.
+/// How often per second the source looks for a new frame when no format is chosen, unless its
+/// camera streams faster.
 const DEFAULT_FPS: u32 = 60;
 
 /// The format setting, `None` for the camera's default.
@@ -29,6 +30,8 @@ trait Camera: Sized {
     fn grab(&mut self, frame: &mut VideoFrame) -> Result<(), PlatformError>;
     /// The format the camera is open in, when it differs from the one asked for.
     fn other_format(&self) -> Option<CameraFormat>;
+    /// The frames per second the camera streams at, once known.
+    fn fps(&self) -> Option<u32>;
     /// What tells when a camera is plugged in or out, where the system reports it.
     fn watch() -> Option<Arc<Watch>>;
     /// The listed camera the capture chose, once it has.
@@ -50,6 +53,9 @@ impl Camera for CameraCapture {
     }
     fn other_format(&self) -> Option<CameraFormat> {
         CameraCapture::other_format(self)
+    }
+    fn fps(&self) -> Option<u32> {
+        CameraCapture::fps(self)
     }
 }
 
@@ -238,10 +244,13 @@ impl<C: Camera> Instance<C> {
 
 impl<C: Camera> SourceInstance for Instance<C> {
     fn pace(&self) -> Pace {
-        // A camera shared in another format sends at that format's rate.
-        let format = self.cap.as_ref().and_then(C::other_format).or(self.format);
-        let fps = format.map_or(DEFAULT_FPS, |f| f.fps.clamp(1, 240));
-        Pace::Every(Duration::from_secs_f64(1.0 / f64::from(fps)))
+        // Another source can have opened the camera, at a rate this source did not ask for.
+        let streams = self.cap.as_ref().and_then(C::fps);
+        let fps = match self.format {
+            Some(f) => streams.unwrap_or(f.fps),
+            None => streams.unwrap_or(DEFAULT_FPS).max(DEFAULT_FPS),
+        };
+        Pace::Every(Duration::from_secs_f64(1.0 / f64::from(fps.clamp(1, 240))))
     }
     /// The camera shows the picture in the format another source opened it in.
     fn notice(&self) -> Option<&'static str> {
@@ -367,6 +376,8 @@ mod tests {
         static OPEN_FAILS: RefCell<bool> = const { RefCell::new(false) };
         /// The format another source opened the camera in.
         static OTHER: RefCell<Option<CameraFormat>> = const { RefCell::new(None) };
+        /// The rate the camera streams at in the format asked for, `None` while it is not known.
+        static FPS: RefCell<Option<u32>> = const { RefCell::new(None) };
         /// What tells the sources of this test when a camera is plugged in or out.
         static WATCH: RefCell<Option<Arc<Watch>>> = const { RefCell::new(None) };
         /// What happens while the next camera opens.
@@ -417,6 +428,9 @@ mod tests {
         }
         fn other_format(&self) -> Option<CameraFormat> {
             OTHER.with(|o| *o.borrow())
+        }
+        fn fps(&self) -> Option<u32> {
+            OTHER.with(|o| *o.borrow()).map(|f| f.fps).or(FPS.with(|f| *f.borrow()))
         }
         fn watch() -> Option<Arc<Watch>> {
             WATCH.with(|w| w.borrow().clone())
@@ -627,6 +641,23 @@ mod tests {
         assert_eq!(c.produce_at(&io, t + Duration::from_secs(2)), Ok(()));
         assert_eq!(c.notice(), None);
         assert_eq!(c.pace(), Pace::Every(Duration::from_secs_f64(1.0 / 30.0)));
+    }
+
+    #[test]
+    fn a_source_looks_for_frames_as_often_as_its_camera_sends_them() {
+        let paces = |s: &Settings, rates: [Option<u32>; 4]| {
+            let c = Instance::<Scripted>::new(s, Instant::now());
+            rates.map(|fps| {
+                FPS.with(|f| *f.borrow_mut() = fps);
+                assert_eq!(c.notice(), None, "no other format to tell of");
+                c.pace()
+            })
+        };
+        let every = |fps: [u32; 4]| fps.map(|fps| Pace::Every(Duration::from_secs_f64(1.0 / f64::from(fps))));
+        // The rate becomes known, then changes, while the source shows the camera.
+        let default = settings().with("format", "");
+        assert_eq!(paces(&default, [None, Some(120), Some(30), Some(u32::MAX)]), every([60, 120, 60, 240]), "never less often than 60");
+        assert_eq!(paces(&settings(), [None, Some(30), Some(60), Some(15)]), every([30, 30, 60, 15]), "a chosen format gives way to the real rate");
     }
 
     #[test]
@@ -958,6 +989,9 @@ mod tests {
         }
         fn other_format(&self) -> Option<CameraFormat> {
             Camera::other_format(&self.capture)
+        }
+        fn fps(&self) -> Option<u32> {
+            Camera::fps(&self.capture)
         }
         fn watch() -> Option<Arc<Watch>> {
             None
