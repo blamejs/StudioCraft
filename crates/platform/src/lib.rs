@@ -35,6 +35,8 @@ mod portal;
 mod pw_loop;
 mod screen_frames;
 pub mod shell;
+#[cfg(test)]
+mod test_wait;
 pub mod virtual_camera;
 pub mod window;
 
