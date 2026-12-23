@@ -190,6 +190,7 @@ struct Shared {
     held: bool,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Shared {
     fn new(ring: &std::sync::Arc<ExportRing>) -> Shared {
         Shared { ring: std::sync::Arc::clone(ring), feed: Feed::default(), held: false }
