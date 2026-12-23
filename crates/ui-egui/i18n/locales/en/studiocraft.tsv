@@ -1122,3 +1122,218 @@ menu	Transform	Transform
 @msg	the file is not text	the file is not text
 @msg	the table is too large	the table is too large
 @msg	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines
+@msg	the AAC encoder could not start at {rate} bit/s: {error}	the AAC encoder could not start at {rate} bit/s: {error}
+@msg	the output size {width}×{height} must be even on both sides	the output size {width}×{height} must be even on both sides
+@msg	H.264 cannot code {width}×{height}: a picture has at most {most} macroblocks of 16×16 pixels (8192×4320 fits); choose a smaller output size in Settings › Video	H.264 cannot code {width}×{height}: a picture has at most {most} macroblocks of 16×16 pixels (8192×4320 fits); choose a smaller output size in Settings › Video
+@msg	a value that is not text	a value that is not text
+@msg	the H.264 (built in) preset {preset} is not one of {presets}; choose a preset in Settings › Output	the H.264 (built in) preset {preset} is not one of {presets}; choose a preset in Settings › Output
+@msg	the H.264 encoder could not start: {error}	the H.264 encoder could not start: {error}
+@msg	a frame of {bytes} bytes is not an NV12 frame of {width}×{height}	a frame of {bytes} bytes is not an NV12 frame of {width}×{height}
+@msg	the H.264 encoder stopped: {error}	the H.264 encoder stopped: {error}
+@msg	the quality level {level} is outside {least} to {most}	the quality level {level} is outside {least} to {most}
+@msg	{encoder} cannot record losslessly; choose another encoder in Settings › Output	{encoder} cannot record losslessly; choose another encoder in Settings › Output
+@msg	the frame rate {num}/{den} is not valid	the frame rate {num}/{den} is not valid
+@msg	the video bitrate {kbps} kbps is outside {least} to {most} kbps	the video bitrate {kbps} kbps is outside {least} to {most} kbps
+@msg	the keyframe interval of {seconds} seconds is outside {least} to {most} seconds	the keyframe interval of {seconds} seconds is outside {least} to {most} seconds
+@msg	{encoder} has no free encoding session: {error}	{encoder} has no free encoding session: {error}
+@msg	{encoder} cannot run on this system: {error}	{encoder} cannot run on this system: {error}
+@msg	{encoder} cannot encode this video: {error}	{encoder} cannot encode this video: {error}
+@msg	{encoder} could not start: {error}	{encoder} could not start: {error}
+@msg	{encoder} stopped: {error}	{encoder} stopped: {error}
+@msg	{encoder} lost its last frames: {error}	{encoder} lost its last frames: {error}
+@msg	{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}	{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}
+@msg	{encoder} has no graphics device to take frames from	{encoder} has no graphics device to take frames from
+@msg	{encoder} takes frames on the GPU only on Windows	{encoder} takes frames on the GPU only on Windows
+@msg	{encoder} was given a frame outside its ring	{encoder} was given a frame outside its ring
+@msg	{encoder} takes its frames on the GPU; frames in memory need a new session	{encoder} takes its frames on the GPU; frames in memory need a new session
+@msg	{encoder} takes its frames from memory	{encoder} takes its frames from memory
+@msg	{encoder} was given a frame of another ring	{encoder} was given a frame of another ring
+@msg	{encoder} was given a frame it was given before	{encoder} was given a frame it was given before
+@msg	{encoder} holds more pictures than the graphics ring has	{encoder} holds more pictures than the graphics ring has
+@msg	{encoder} lost its last {frames} frames: their copies did not finish	{encoder} lost its last {frames} frames: their copies did not finish
+@msg	{encoder} cannot record losslessly; choose the software encoder	{encoder} cannot record losslessly; choose the software encoder
+@msg	{encoder} does not run inside the ffmpeg program	{encoder} does not run inside the ffmpeg program
+@msg	{encoder} runs only inside the ffmpeg program	{encoder} runs only inside the ffmpeg program
+@msg	{encoder} is not a video encoder	{encoder} is not a video encoder
+@msg	{file} does not end in .mkv, .mp4 or .mov	{file} does not end in .mkv, .mp4 or .mov
+@msg	the folder {path} could not be created: {error}	the folder {path} could not be created: {error}
+@msg	{encoder} records MKV files only; choose MKV as the format in Settings › Output	{encoder} records MKV files only; choose MKV as the format in Settings › Output
+@msg	a stream can have at most {most} destinations, not {count}	a stream can have at most {most} destinations, not {count}
+@msg	the copy of a stream is an MKV file, and {file} is not one	the copy of a stream is an MKV file, and {file} is not one
+@msg	an MKV recording through the built-in encoders needs a keyframe at least every {most} seconds, not every {seconds}	an MKV recording through the built-in encoders needs a keyframe at least every {most} seconds, not every {seconds}
+@msg	{file} could not be written: {error}	{file} could not be written: {error}
+@msg	the built-in encoders take audio at {rate} Hz, not {job_rate} Hz	the built-in encoders take audio at {rate} Hz, not {job_rate} Hz
+@msg	the video encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings	the video encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings
+@msg	the audio encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings	the audio encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings
+@msg	the recording could not be written: {error}	the recording could not be written: {error}
+@msg	the recording could not be finished: {error}	the recording could not be finished: {error}
+@msg	{count} replays are already being saved; try again when one is done	{count} replays are already being saved; try again when one is done
+@msg	the replay could not be written to {file}: {error}	the replay could not be written to {file}: {error}
+@msg	the replay buffer runs on the built-in H.264 encoder, not {encoder}	the replay buffer runs on the built-in H.264 encoder, not {encoder}
+@msg	the stream has no destination `{id}`	the stream has no destination `{id}`
+@msg	a stream can have at most {most} destinations	a stream can have at most {most} destinations
+@msg	no thread for the destination: {error}	no thread for the destination: {error}
+@msg	{error}; automatic reconnect is off	{error}; automatic reconnect is off
+@msg	{error}; gave up after {tries} tries	{error}; gave up after {tries} tries
+@msg	no thread for the lookup: {error}	no thread for the lookup: {error}
+@msg	the server's name was not looked up within {seconds} s	the server's name was not looked up within {seconds} s
+@msg	no room for the destination's packets: {error}	no room for the destination's packets: {error}
+@msg	closed captions: {error}	closed captions: {error}
+@msg	a destination's video bitrate must be {least} to {most} kbps, not {kbps}	a destination's video bitrate must be {least} to {most} kbps, not {kbps}
+@msg	there is no video encoder `{id}` for a destination to run	there is no video encoder `{id}` for a destination to run
+@msg	streams need an H.264 encoder, and {encoder} is not one	streams need an H.264 encoder, and {encoder} is not one
+@msg	streams run the built-in encoders, and {encoder} runs inside ffmpeg; choose another encoder in Settings › Stream	streams run the built-in encoders, and {encoder} runs inside ffmpeg; choose another encoder in Settings › Stream
+@msg	the stream's packets do not fit in memory: {error}	the stream's packets do not fit in memory: {error}
+@msg	no memory for the stream's packets: {error}	no memory for the stream's packets: {error}
+@msg	the copy of the stream needs a keyframe at least every {most} seconds, not every {seconds}; set the keyframe interval in Settings › Stream	the copy of the stream needs a keyframe at least every {most} seconds, not every {seconds}; set the keyframe interval in Settings › Stream
+@msg	a stream that saves a copy can have at most {most} destinations turned on, not {count}	a stream that saves a copy can have at most {most} destinations turned on, not {count}
+@msg	a stream can run at most {most} encoders for its destinations	a stream can run at most {most} encoders for its destinations
+@msg	a stream can send to at most {most} destinations at once	a stream can send to at most {most} destinations at once
+@msg	its video encoder could not start: {error}	its video encoder could not start: {error}
+@msg	its video encoder stopped: {error}	its video encoder stopped: {error}
+@msg	its video encoder stopped	its video encoder stopped
+@msg	its video encoder did not finish in time	its video encoder did not finish in time
+@msg	destination `{id}`: {error}	destination `{id}`: {error}
+@msg	destination {n} has no id	destination {n} has no id
+@msg	the destination id `{id}` is used twice	the destination id `{id}` is used twice
+@msg	{id}: {error}	{id}: {error}
+@msg	{errors}; {error}	{errors}; {error}
+@msg	every destination failed ({errors})	every destination failed ({errors})
+@msg	no destination is sending ({errors})	no destination is sending ({errors})
+@msg	the copy was not finished in {seconds} seconds; the file may not play	the copy was not finished in {seconds} seconds; the file may not play
+@msg	the copy of the stream could not be started: {error}	the copy of the stream could not be started: {error}
+@msg	the copy of the stream could not be written to {file}: {error}	the copy of the stream could not be written to {file}: {error}
+@msg	the copy of the stream at {file} could not be finished: {error}	the copy of the stream at {file} could not be finished: {error}
+@msg	the copy of the stream at {file} holds no video frame	the copy of the stream at {file} holds no video frame
+@msg	no thread to share the stream's frames between its encoders: {error}	no thread to share the stream's frames between its encoders: {error}
+@msg	a stream can run at most {most} video encoders	a stream can run at most {most} video encoders
+@msg	the video encoder's configuration cannot be streamed: {error}	the video encoder's configuration cannot be streamed: {error}
+@msg	the audio encoder's configuration cannot be streamed: {error}	the audio encoder's configuration cannot be streamed: {error}
+@msg	the stream's metadata could not be written: {error}	the stream's metadata could not be written: {error}
+@msg	this output has no destination `{id}`	this output has no destination `{id}`
+@msg	ffmpeg stopped unexpectedly ({status})	ffmpeg stopped unexpectedly ({status})
+@msg	ffmpeg stopped: {error}	ffmpeg stopped: {error}
+@msg	{failure}: {error}	{failure}: {error}
+@msg	a recording can write at most {most} audio tracks, not {count}	a recording can write at most {most} audio tracks, not {count}
+@msg	ffmpeg was not found at {path}	ffmpeg was not found at {path}
+@msg	no pipe for audio: {error}	no pipe for audio: {error}
+@msg	a video frame of {bytes} bytes does not have the output's size ({expected} bytes)	a video frame of {bytes} bytes does not have the output's size ({expected} bytes)
+@msg	the virtual camera could not be started: {error}	the virtual camera could not be started: {error}
+@msg	a {width} x {height} {format} frame cannot be sent to a camera	a {width} x {height} {format} frame cannot be sent to a camera
+@msg	a virtual camera needs an even width and height, and the output is {width} x {height}	a virtual camera needs an even width and height, and the output is {width} x {height}
+@msg	the frame is {width} x {height} and the virtual camera {camera_width} x {camera_height}	the frame is {width} x {height} and the virtual camera {camera_width} x {camera_height}
+@msg	{path} could not be opened: {error}	{path} could not be opened: {error}
+@msg	{path} did not describe itself: {error}	{path} did not describe itself: {error}
+@msg	{path} is not a v4l2loopback device	{path} is not a v4l2loopback device
+@msg	{path} does not take video; another app may be writing to it	{path} does not take video; another app may be writing to it
+@msg	{path} did not take the frame rate: {error}	{path} did not take the frame rate: {error}
+@msg	{path} runs at {device_num}/{device_den} seconds a frame and the output at {num}/{den}	{path} runs at {device_num}/{device_den} seconds a frame and the output at {num}/{den}
+@msg	{path} takes none of YUYV, NV12 or YU12 pictures at {width} x {height}	{path} takes none of YUYV, NV12 or YU12 pictures at {width} x {height}
+@msg	a picture of {bytes} bytes was ready and the camera takes {size}	a picture of {bytes} bytes was ready and the camera takes {size}
+@msg	the camera took {taken} of {bytes} bytes	the camera took {taken} of {bytes} bytes
+@msg	the camera could not be written: {error}	the camera could not be written: {error}
+@msg	the saved hardware encoder tests at {path} could not be removed: {error}	the saved hardware encoder tests at {path} could not be removed: {error}
+@msg	destination `{id}` can run the hardware encoder only when the stream does; choose an encoder by name for it in Settings › Stream	destination `{id}` can run the hardware encoder only when the stream does; choose an encoder by name for it in Settings › Stream
+@msg	the stream key `{name}` for destination `{id}` is not set for this session	the stream key `{name}` for destination `{id}` is not set for this session
+@msg	{encoder} is not a video encoder; choose another encoder in Settings › {tab}	{encoder} is not a video encoder; choose another encoder in Settings › {tab}
+@msg	{encoder} runs inside ffmpeg, and streams run the built-in encoders; choose another encoder in Settings › Stream	{encoder} runs inside ffmpeg, and streams run the built-in encoders; choose another encoder in Settings › Stream
+@msg	{encoder} cannot run in a recording; choose another encoder in Settings › {tab}	{encoder} cannot run in a recording; choose another encoder in Settings › {tab}
+@msg	{encoder} cannot run in a stream; choose another encoder in Settings › {tab}	{encoder} cannot run in a stream; choose another encoder in Settings › {tab}
+@msg	{encoder} cannot run in a replay buffer; choose another encoder in Settings › {tab}	{encoder} cannot run in a replay buffer; choose another encoder in Settings › {tab}
+@msg	this ffmpeg has no {codec} encoder; choose another encoder in Settings › {tab}	this ffmpeg has no {codec} encoder; choose another encoder in Settings › {tab}
+@msg	streams need an H.264 encoder, and {encoder} is not one; choose another encoder in Settings › Stream	streams need an H.264 encoder, and {encoder} is not one; choose another encoder in Settings › Stream
+@msg	{error}; choose another hardware encoder in Settings › Video	{error}; choose another hardware encoder in Settings › Video
+@msg	destination `{id}` has no server; set one in Settings › Stream	destination `{id}` has no server; set one in Settings › Stream
+@msg	the last recording is still being finished	the last recording is still being finished
+@msg	the last stream is still being finished	the last stream is still being finished
+@msg	the last replay buffer is still being finished	the last replay buffer is still being finished
+@msg	no file for the recording could be made in {path}: {error}	no file for the recording could be made in {path}: {error}
+@msg	no file for the replay could be made in {path}: {error}	no file for the replay could be made in {path}: {error}
+@msg	no thread to save the replay: {error}	no thread to save the replay: {error}
+	H.264 (built in) cannot record losslessly; choose another encoder in Settings › Output	H.264 (built in) cannot record losslessly; choose another encoder in Settings › Output
+	no file name was given for the recording	no file name was given for the recording
+	the recording has no audio encoder	the recording has no audio encoder
+	the recording was not finished in time; the file plays up to the last part written before the stop	the recording was not finished in time; the file plays up to the last part written before the stop
+	the disk or an encoder could not keep up with the recording	the disk or an encoder could not keep up with the recording
+	an encoder stopped unexpectedly	an encoder stopped unexpectedly
+	the recording could not be written	the recording could not be written
+	the replay buffer has stopped	the replay buffer has stopped
+	the replay buffer holds nothing to save yet	the replay buffer holds nothing to save yet
+	the replay buffer stopped before the replay was taken	the replay buffer stopped before the replay was taken
+	the replay buffer did not hand over its video in time	the replay buffer did not hand over its video in time
+	the replay buffer is not running; start it first	the replay buffer is not running; start it first
+	streams need a bitrate	streams need a bitrate
+	the stream's encoders gave no configuration	the stream's encoders gave no configuration
+	the stream has no destination; add a server in Settings › Stream	the stream has no destination; add a server in Settings › Stream
+	every destination is off; turn one on in Settings › Stream	every destination is off; turn one on in Settings › Stream
+	the stream is ending	the stream is ending
+	the stream is not running	the stream is not running
+	the destination has no id	the destination has no id
+	the destination stopped unexpectedly	the destination stopped unexpectedly
+	an earlier lookup of the server's name has not finished	an earlier lookup of the server's name has not finished
+	too many lookups of server names have not finished	too many lookups of server names have not finished
+	the lookup of the server's name ended without an answer	the lookup of the server's name ended without an answer
+	the copy of the stream stopped unexpectedly; the file may not play	the copy of the stream stopped unexpectedly; the file may not play
+	set a server in Settings › Stream first	set a server in Settings › Stream first
+	a stream runs the built-in encoders only	a stream runs the built-in encoders only
+	ffmpeg stopped reading video	ffmpeg stopped reading video
+	ffmpeg stopped reading audio	ffmpeg stopped reading audio
+	ffmpeg's input could not be opened	ffmpeg's input could not be opened
+	ffmpeg did not finish in time and was stopped	ffmpeg did not finish in time and was stopped
+	ffmpeg's handle was lost	ffmpeg's handle was lost
+	the output was lost	the output was lost
+	the hardware encoder tests were canceled	the hardware encoder tests were canceled
+	nothing can be recorded or streamed without the graphics device	nothing can be recorded or streamed without the graphics device
+	the virtual camera works on Linux only for now	the virtual camera works on Linux only for now
+	the virtual camera did not stop in time	the virtual camera did not stop in time
+	the virtual camera stopped unexpectedly	the virtual camera stopped unexpectedly
+	the virtual camera shows nothing without the graphics device	the virtual camera shows nothing without the graphics device
+	a virtual camera device (load the v4l2loopback kernel module) was not found	a virtual camera device (load the v4l2loopback kernel module) was not found
+@msg	the speech model `{id}` is not downloaded	the speech model `{id}` is not downloaded
+@msg	unknown speech model `{id}`	unknown speech model `{id}`
+@msg	speech-to-text is not available in this build ({reason})	speech-to-text is not available in this build ({reason})
+@msg	model: {error}	model: {error}
+@msg	download: {error}	download: {error}
+@msg	there is no speech model `{id}`	there is no speech model `{id}`
+@msg	the captions thread could not start: {error}	the captions thread could not start: {error}
+@msg	`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`	`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`
+@msg	the speech model `{id}` is not downloaded; use Tools › Download Speech Model or captions.download first	the speech model `{id}` is not downloaded; use Tools › Download Speech Model or captions.download first
+@msg	the speech model `{id}` is already being downloaded	the speech model `{id}` is already being downloaded
+@msg	an earlier download of the speech model `{id}` has not ended yet; try again shortly	an earlier download of the speech model `{id}` has not ended yet; try again shortly
+@msg	the download could not start: {error}	the download could not start: {error}
+@msg	the install could not start: {error}	the install could not start: {error}
+@msg	the download stopped unexpectedly	the download stopped unexpectedly
+@msg	the install stopped unexpectedly	the install stopped unexpectedly
+@msg	the face tracking model could not be read: {error}	the face tracking model could not be read: {error}
+@msg	the face tracking model could not run: {error}	the face tracking model could not run: {error}
+@msg	the camera picture is not usable: {error}	the camera picture is not usable: {error}
+@msg	the face tracking model could not be installed: {error}	the face tracking model could not be installed: {error}
+@msg	there is no face tracking model `{id}`	there is no face tracking model `{id}`
+@msg	the face tracking model `{id}` is already being downloaded	the face tracking model `{id}` is already being downloaded
+@msg	the face tracking model `{id}` is already being installed	the face tracking model `{id}` is already being installed
+@msg	an earlier download or install of the face tracking model `{id}` has not ended yet; try again shortly	an earlier download or install of the face tracking model `{id}` has not ended yet; try again shortly
+@msg	the model file {path} could not be read: {error}	the model file {path} could not be read: {error}
+@msg	{path} is not a file	{path} is not a file
+@msg	{path} is {count} bytes; the face tracking model {model} is {size} bytes	{path} is {count} bytes; the face tracking model {model} is {size} bytes
+@msg	the recording folder could not be scanned: {error}	the recording folder could not be scanned: {error}
+@msg	a {width} x {height} picture cannot hold {count} bytes	a {width} x {height} picture cannot hold {count} bytes
+@msg	the audio editor is not on the PATH and no editor path is set	the audio editor is not on the PATH and no editor path is set
+@msg	the editor path {path} is not a file	the editor path {path} is not a file
+@msg	{path} could not be started: {error}	{path} could not be started: {error}
+@msg	the folder {path} could not be shown: {error}	the folder {path} could not be shown: {error}
+@msg	{reason}, and {error}	{reason}, and {error}
+@msg	{count} openings of audio tracks are already running	{count} openings of audio tracks are already running
+@msg	the opening thread could not start: {error}	the opening thread could not start: {error}
+@msg	{count} repairs of audio tracks are already running	{count} repairs of audio tracks are already running
+@msg	the repair could not start: {error}	the repair could not start: {error}
+@msg	{path} is not a folder	{path} is not a folder
+@msg	the recording folder {path} could not be read, so nothing is repaired: {error}	the recording folder {path} could not be read, so nothing is repaired: {error}
+@msg	{file} is not inside the recording folder {path}; only takes there are repaired	{file} is not inside the recording folder {path}; only takes there are repaired
+	built without the `whisper` feature	built without the `whisper` feature
+	built without the `download` feature	built without the `download` feature
+	live captions are already running	live captions are already running
+	live captions are still stopping	live captions are still stopping
+	the caption files could not be written	the caption files could not be written
+	the take of audio tracks is still being written; its session opens once it ends	the take of audio tracks is still being written; its session opens once it ends
+	no take of audio tracks has ended since StudioCraft started	no take of audio tracks has ended since StudioCraft started
+	no take of audio tracks is running	no take of audio tracks is running

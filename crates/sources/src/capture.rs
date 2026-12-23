@@ -84,7 +84,7 @@ impl From<Result<(), PlatformError>> for Grabbed {
             Ok(()) => Grabbed::Picture,
             Err(PlatformError::Unchanged) => Grabbed::Unchanged,
             Err(PlatformError::Waiting) => Grabbed::Waiting,
-            Err(PlatformError::Stopped(m)) => Grabbed::Stopped(PluginError::Unavailable(m)),
+            Err(PlatformError::Stopped(m)) => Grabbed::Stopped(PluginError::Unavailable(m.into())),
             Err(e) => Grabbed::Lost(stopped(e)),
         }
     }

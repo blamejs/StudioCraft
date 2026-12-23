@@ -167,7 +167,7 @@ fn shown_in(m: &Message, i18n: &I18n, lang: Lang) -> String {
     }
     let value = |name: &str, v: &Value| match v {
         // A path reads left to right in every language. One from `craft_i18n::ltr` already does.
-        Value::Text(t) if matches!(name, "file" | "path") && !t.starts_with('\u{2066}') => craft_i18n::ltr(t),
+        Value::Text(t) if matches!(name, "file" | "path" | "folder" | "session") && !t.starts_with('\u{2066}') => craft_i18n::ltr(t),
         Value::Text(t) => t.clone(),
         Value::Message(m) => shown_in(m, i18n, lang),
     };

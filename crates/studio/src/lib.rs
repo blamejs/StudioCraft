@@ -87,7 +87,7 @@ pub enum StudioError {
     #[error("no picture arrived within {} ms", .0.as_millis())]
     CaptureTimeout(Duration),
     #[error("the picture could not be encoded: {0}")]
-    Image(String),
+    Image(Message),
     /// A failure whose text carries a value, which the interface translates.
     #[error("{0}")]
     Message(Message),
@@ -103,7 +103,7 @@ impl From<StudioError> for Message {
             StudioError::Message(m) => m,
             StudioError::Gpu(why) => message!("the graphics device is not available: {error}", error = why),
             StudioError::CaptureTimeout(after) => message!("no picture arrived within {ms} ms", ms = after.as_millis()),
-            StudioError::Image(why) => message!("the picture could not be encoded: {error}", error = why),
+            StudioError::Image(why) => message!("the picture could not be encoded: {error}").with("error", why),
             StudioError::Output(text) => Message::plain(text),
             e @ (StudioError::NoGpu | StudioError::NoPreview | StudioError::CaptureBusy) => Message::plain(e.to_string()),
         }
@@ -1802,7 +1802,8 @@ impl Studio {
     pub fn stream_copy_json(&self) -> Value {
         self.outputs.stream_copy().map_or(Value::Null, |c| {
             json!({
-                "file": c.path.display().to_string(), "bytes": c.bytes, "lost_packets": c.lost_packets, "finished": c.finished, "error": c.failure,
+                "file": c.path.display().to_string(), "bytes": c.bytes, "lost_packets": c.lost_packets, "finished": c.finished,
+                "error": c.failure.map(|e| e.to_string()),
             })
         })
     }

@@ -235,6 +235,11 @@ fn a_path_in_an_error_reads_left_to_right() {
     let marked = tmsg!("ffmpeg at {path} was not found", path = craft_i18n::ltr(path));
     assert_eq!(marked.shown_in(&I18N, Lang::EN), wanted);
     assert_eq!(marked.english(), format!("ffmpeg at {path} was not found"));
+    // The folder and the session file of audio tracks are paths too.
+    let folder = studiocraft_media::message!("Audio tracks saved in {folder}", folder = path);
+    assert_eq!(Msg::from(folder).shown_in(&I18N, Lang::EN), format!("Audio tracks saved in \u{2066}{path}\u{2069}"));
+    let session = studiocraft_media::message!("Audio tracks opened in the audio editor: {session}", session = path);
+    assert_eq!(Msg::from(session).shown_in(&I18N, Lang::EN), format!("Audio tracks opened in the audio editor: \u{2066}{path}\u{2069}"));
 }
 
 #[test]
@@ -444,7 +449,7 @@ fn interface_sources() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(&manifest.join("src"), &mut out);
     walk(&manifest.join("../../src"), &mut out);
-    for name in ["engine", "platform", "plugin", "render", "sources", "studio"] {
+    for name in ["encode", "engine", "outputs", "platform", "plugin", "render", "sources", "studio"] {
         walk(&manifest.join("..").join(name).join("src"), &mut out);
     }
     out.sort();
@@ -502,17 +507,23 @@ struct Use {
 }
 
 /// Every literal looked up by the translation macros in [`interface_sources`]. Comment lines and
-/// the `#[cfg(test)]` part of a file are left out, and so is a call whose text is not a literal.
+/// the test module at the end of a file are left out, and so is a call whose text is not a literal.
 fn literal_uses() -> Vec<Use> {
     let mut uses = Vec::new();
     for path in interface_sources() {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let code: String = text
-            .lines()
-            .take_while(|l| *l != "#[cfg(test)]")
-            .map(|l| if l.trim_start().starts_with("//") { "" } else { l })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut lines = text.lines().peekable();
+        let mut code = String::new();
+        while let Some(l) = lines.next() {
+            // A test-only item in the middle of a file does not end the scan.
+            if l == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.contains("mod ")) {
+                break;
+            }
+            if !l.trim_start().starts_with("//") {
+                code.push_str(l);
+            }
+            code.push('\n');
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for (at, _) in code.match_indices("!(") {
             let head = code.get(..at).unwrap_or("");

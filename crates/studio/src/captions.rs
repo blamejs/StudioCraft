@@ -32,6 +32,8 @@ use serde_json::{Value, json};
 use studiocraft_engine::mixer::MixerCmd;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{AudioBlock, BLOCK_FRAMES, CHANNELS, PooledBlock, SAMPLE_RATE};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_sources::CaptionBoard;
 use studiocraft_sources::captions::CAPTIONS_ID;
@@ -85,6 +87,30 @@ pub fn default_models_dir() -> PathBuf {
     dirs::data_local_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("StudioCraft").join("models")
 }
 
+/// `e` as a message the interface translates. What a variant holds is translated only when it is a
+/// fixed text with a row of its own.
+pub(crate) fn speech_message(e: SpeechError) -> Message {
+    match e {
+        SpeechError::Canceled => Message::plain(e.to_string()),
+        SpeechError::NotInstalled(id) => message!("the speech model `{id}` is not downloaded", id = id),
+        SpeechError::UnknownModel(id) => message!("unknown speech model `{id}`", id = id),
+        SpeechError::Unavailable(why) => message!("speech-to-text is not available in this build ({reason})").with("reason", Message::plain(why)),
+        SpeechError::Model(why) => message!("model: {error}").with("error", Message::plain(why)),
+        SpeechError::Download(why) => message!("download: {error}").with("error", Message::plain(why)),
+        SpeechError::Io(why) => Message::plain(why),
+    }
+}
+
+/// The error when there is no speech model `id`.
+fn no_speech_model(id: &str) -> StudioError {
+    StudioError::Message(message!("there is no speech model `{id}`", id = id))
+}
+
+/// The error when a thread of the captions could not start.
+fn captions_not_started(e: std::io::Error) -> StudioError {
+    StudioError::Message(message!("the captions thread could not start: {error}", error = e))
+}
+
 /// Where live captions are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptionState {
@@ -93,7 +119,8 @@ pub enum CaptionState {
     /// Finishing the audio it was given after a stop.
     Stopping,
     Stopped,
-    Failed(String),
+    /// Why they failed.
+    Failed(Message),
 }
 
 impl CaptionState {
@@ -306,7 +333,7 @@ fn recognize_loop(job: RecognizeJob, shared: Arc<Shared>) {
     let recognizer = match (job.loader)(&job.models_dir, &job.model) {
         Ok(r) => r,
         Err(e) => {
-            shared.set_state(CaptionState::Failed(e.to_string()));
+            shared.set_state(CaptionState::Failed(speech_message(e)));
             shared.ending.store(true, Ordering::Relaxed);
             return;
         }
@@ -347,7 +374,7 @@ fn recognize_loop(job: RecognizeJob, shared: Arc<Shared>) {
             // The phrase that was being heard is not finished, so it is not left on screen.
             job.board.set_partial("", job.clock.now());
             shared.ending.store(true, Ordering::Relaxed);
-            shared.set_state(CaptionState::Failed(e.to_string()));
+            shared.set_state(CaptionState::Failed(speech_message(e)));
         }
     }
 }
@@ -506,7 +533,7 @@ pub(crate) struct Captions {
     /// The language setting of the last run.
     language: String,
     /// Why the last run failed, kept until the next start.
-    failure: Option<String>,
+    failure: Option<Message>,
     /// Caption files being written.
     writes: Vec<JoinHandle<Result<Vec<PathBuf>, String>>>,
     /// When set, the status reports whether a model is downloaded only for models whose paths it passes.
@@ -612,15 +639,17 @@ impl Studio {
         let (source_model, source_language) = self.caption_source_settings();
         let model = model.or(source_model).unwrap_or_else(|| models::DEFAULT_MODEL.to_string());
         let language = language.or(source_language).unwrap_or_else(|| "auto".into());
-        let info = models::find(&model).ok_or_else(|| StudioError::Output(format!("there is no speech model `{model}`")))?;
+        let info = models::find(&model).ok_or_else(|| no_speech_model(&model))?;
         if !valid_language(&language) {
-            return Err(StudioError::Output(format!(
-                "`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`"
+            return Err(StudioError::Message(message!(
+                "`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`",
+                language = language
             )));
         }
         if !self.captions.own_loader && !models::present(&self.captions.models_dir, info) {
-            return Err(StudioError::Output(format!(
-                "the speech model `{model}` is not downloaded; use Tools › Download Speech Model or captions.download first"
+            return Err(StudioError::Message(message!(
+                "the speech model `{id}` is not downloaded; use Tools › Download Speech Model or captions.download first",
+                id = model
             )));
         }
         self.captions.failure = None;
@@ -651,14 +680,14 @@ impl Studio {
             let (q, s) = (Arc::clone(&queue), Arc::clone(&shared));
             spawn("captions-reader", Box::new(move || read_loop(q, s)))
         }
-        .map_err(|e| StudioError::Output(format!("the captions thread could not start: {e}")))?;
+        .map_err(captions_not_started)?;
         let s = Arc::clone(&shared);
         let recognizer = match spawn("captions-recognizer", Box::new(move || recognize_loop(job, s))) {
             Ok(h) => h,
             Err(e) => {
                 shared.ending.store(true, Ordering::Relaxed);
                 let _ = reader.join();
-                return Err(StudioError::Output(format!("the captions thread could not start: {e}")));
+                return Err(captions_not_started(e));
             }
         };
         self.mixer.send(MixerCmd::AddOutput { id: CAPTIONS_OUTPUT, queue });
@@ -696,14 +725,15 @@ impl Studio {
     pub(crate) fn download_speech_model(&mut self, model: Option<String>) -> Result<Value, StudioError> {
         let model = model.or_else(|| self.caption_source_settings().0).unwrap_or_else(|| models::DEFAULT_MODEL.to_string());
         let model = model.as_str();
-        let info = models::find(model).ok_or_else(|| StudioError::Output(format!("there is no speech model `{model}`")))?;
+        let info = models::find(model).ok_or_else(|| no_speech_model(model))?;
         if let Some(d) = &self.captions.download {
-            return Err(StudioError::Output(format!("the speech model `{}` is already being downloaded", d.model)));
+            return Err(StudioError::Message(message!("the speech model `{id}` is already being downloaded", id = d.model)));
         }
         // A download a closed studio stopped still holds the model's folder until it ends, so this
         // one cannot have its part files deleted.
-        let held = crate::model_jobs::Held::take(&models::model_dir(&self.captions.models_dir, info))
-            .ok_or_else(|| StudioError::Output(format!("an earlier download of the speech model `{model}` has not ended yet; try again shortly")))?;
+        let held = crate::model_jobs::Held::take(&models::model_dir(&self.captions.models_dir, info)).ok_or_else(|| {
+            StudioError::Message(message!("an earlier download of the speech model `{id}` has not ended yet; try again shortly", id = model))
+        })?;
         // The worker checks the files already there, so a large model is not hashed on this thread.
         let (cancel, done, total) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(info.size())));
         let (c, d, t, dir) = (Arc::clone(&cancel), Arc::clone(&done), Arc::clone(&total), self.captions.models_dir.clone());
@@ -718,7 +748,7 @@ impl Studio {
                 drop(held);
                 result
             })
-            .map_err(|e| StudioError::Output(format!("the download could not start: {e}")))?;
+            .map_err(|e| StudioError::Message(message!("the download could not start: {error}", error = e)))?;
         self.captions.download = Some(Download { model: model.to_string(), cancel, done, total, handle });
         Ok(json!({"model": model, "downloading": true, "bytes": info.size()}))
     }
@@ -739,7 +769,7 @@ impl Studio {
             self.notices.push(match result {
                 Ok(()) => Notice::new("Speech model {model} downloaded", vec![("model", name)], false),
                 Err(SpeechError::Canceled) => Notice::new("The download of speech model {model} was canceled", vec![("model", name)], false),
-                Err(e) => Notice::new("Speech model {model} could not be downloaded: {error}", vec![("model", name), ("error", e.to_string())], true),
+                Err(e) => Notice::failed("Speech model {model} could not be downloaded: {error}", speech_message(e)).with("model", name),
             });
         }
         let start = self.outputs.start_of(OutputKind::Recording);
@@ -756,7 +786,7 @@ impl Studio {
         {
             w.reported = true;
             self.mixer.send(MixerCmd::RemoveOutput { id: CAPTIONS_OUTPUT });
-            self.notices.push(Notice::new("Live captions stopped: {error}", vec![("error", e)], true));
+            self.notices.push(Notice::failed("Live captions stopped: {error}", e));
         }
         // Read `finished` before the cues, so a run that ended has given every cue it made.
         let finished = self.captions.worker.as_ref().is_some_and(Worker::finished);
@@ -821,7 +851,7 @@ impl Studio {
                     let first = paths.first().map(|p| p.display().to_string()).unwrap_or_default();
                     self.notices.push(Notice::new("Captions saved to {path}", vec![("path", first)], false));
                 }
-                Err(e) => self.notices.push(Notice::new("The captions could not be saved: {error}", vec![("error", e)], true)),
+                Err(e) => self.notices.push(Notice::failed("The captions could not be saved: {error}", e)),
             }
         }
     }
@@ -1148,7 +1178,7 @@ mod tests {
             clock: studiocraft_media::clock::MasterClock::new(),
         };
         recognize_loop(job, Arc::clone(&s));
-        assert!(matches!(s.state(), CaptionState::Failed(e) if e.contains("decoder")));
+        assert!(matches!(s.state(), CaptionState::Failed(e) if e.to_string().contains("decoder")));
         let snap = board.snapshot();
         assert!(snap.generation >= 2, "the first answer was shown, then taken off");
         assert!(snap.partial.is_none() && snap.lines.is_empty(), "{snap:?}");
@@ -1168,8 +1198,36 @@ mod tests {
             clock: studiocraft_media::clock::MasterClock::new(),
         };
         recognize_loop(job, Arc::clone(&s));
-        assert!(matches!(s.state(), CaptionState::Failed(e) if e.contains("whisper-tiny")));
+        assert_eq!(s.state(), CaptionState::Failed(message!("the speech model `{id}` is not downloaded", id = "whisper-tiny")));
         assert!(s.ending.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_speech_errors_message_reads_as_its_own_text() {
+        for e in [
+            SpeechError::Canceled,
+            SpeechError::NotInstalled("whisper-tiny".into()),
+            SpeechError::UnknownModel("{id}".into()),
+            SpeechError::Unavailable("built without the `whisper` feature".into()),
+            SpeechError::Model("config.json: {error}".into()),
+            SpeechError::Download("the download stopped unexpectedly".into()),
+            SpeechError::Io("the disk is full".into()),
+        ] {
+            assert_eq!(speech_message(e.clone()).to_string(), e.to_string());
+        }
+    }
+
+    #[test]
+    fn a_refused_start_or_download_keeps_its_values_apart() {
+        let mut s = crate::tests::headless();
+        let e = s.start_captions(Some("nope".into()), None).unwrap_err();
+        assert_eq!(e, StudioError::Message(message!("there is no speech model `{id}`", id = "nope")));
+        let e = s.download_speech_model(Some("nope".into())).unwrap_err();
+        assert_eq!(e.to_string(), "there is no speech model `nope`");
+        let e = s.start_captions(None, Some("zz".into())).unwrap_err();
+        let template = "`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`";
+        assert_eq!(e, StudioError::Message(message!(template, language = "zz")));
+        assert_eq!(e.to_string(), "`zz` is not a language the speech models recognize; use a code such as `en`, or `auto`");
     }
 
     #[test]
