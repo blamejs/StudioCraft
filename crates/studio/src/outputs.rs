@@ -18,6 +18,7 @@ use studiocraft_encode::hardware::{self, Hardware};
 use studiocraft_engine::mixer::MixerCmd;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::SAMPLE_RATE;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame};
@@ -439,7 +440,7 @@ fn finish_notice(kind: OutputKind, target: &str, failed: bool, r: Result<(), Plu
                 OutputKind::Streaming => "The stream could not be finished: {error}",
                 OutputKind::Replay => "The replay buffer could not be stopped: {error}",
             };
-            Some(Notice::new(template, vec![("error", e.to_string())], true))
+            Some(Notice::failed(template, e))
         }
     }
 }
@@ -980,7 +981,7 @@ impl Outputs {
 fn save_notice(path: &Path, r: std::thread::Result<Result<(), PluginError>>) -> Notice {
     match r {
         Ok(Ok(())) => Notice::new("Replay saved to {path}", vec![("path", path.display().to_string())], false),
-        Ok(Err(e)) => Notice::new("The replay could not be saved: {error}", vec![("error", e.to_string())], true),
+        Ok(Err(e)) => Notice::failed("The replay could not be saved: {error}", e),
         Err(_) => Notice::new("The replay could not be saved", Vec::new(), true),
     }
 }
@@ -1914,7 +1915,7 @@ impl Studio {
                 // The settings or the graphics device changed while the tests ran, or another
                 // output took an encoder since: test again.
                 if let Err(e) = self.start_output(kind) {
-                    self.notices.push(Notice::plain(e.to_string(), true));
+                    self.notices.push(Notice::error(e));
                 }
                 continue;
             }
@@ -1923,16 +1924,16 @@ impl Studio {
                     self.outputs.resolved.insert(kind, resolved);
                     if let Err(e) = self.start_output(kind) {
                         self.outputs.resolved.remove(&kind);
-                        self.notices.push(Notice::plain(e.to_string(), true));
+                        self.notices.push(Notice::error(e));
                     }
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
                     if !canceled {
-                        self.notices.push(Notice::plain(e.to_string(), true));
+                        self.notices.push(Notice::error(e));
                     }
                 }
-                Err(_) => self.notices.push(Notice::new(TESTS_FAILED, vec![("error", "the test thread stopped unexpectedly".to_string())], true)),
+                Err(_) => self.notices.push(Notice::failed(TESTS_FAILED, message!("the test thread stopped unexpectedly"))),
             }
         }
     }

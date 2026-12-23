@@ -18,6 +18,7 @@ use studiocraft_platform::window::{WindowCapture as Window, WindowInfo};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
 use crate::capture::{Grab, Grabbed, REOPEN, display_label, displays, displays_stamp, period, rate_field, windows, windows_stamp};
+use crate::unavailable;
 
 /// How often a staged window or display that is not presented is captured.
 const WARM: Duration = Duration::from_secs(1);
@@ -56,7 +57,7 @@ impl Grab for Screen {
         match DisplayCapture::open_exact(id) {
             Ok(cap) => Ok(Screen(cap)),
             Err(PlatformError::NotFound(_)) => Err(PluginError::Unavailable(NOT_CONNECTED.into())),
-            Err(e) => Err(PluginError::Unavailable(e.to_string())),
+            Err(e) => Err(unavailable(e)),
         }
     }
     fn grab(&mut self, frame: &mut VideoFrame) -> Grabbed {

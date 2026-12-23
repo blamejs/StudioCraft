@@ -2466,6 +2466,37 @@ fn graphics_notices_name_the_adapter_and_the_count() {
     assert_eq!(failed.text(), "The graphics adapter GPU could not be opened: out of memory");
 }
 
+/// The control channel answers with an error's own text and the window shows its message, so the
+/// two read the same in English.
+#[test]
+fn an_errors_message_reads_as_its_own_text() {
+    use studiocraft_render::RenderError;
+    fn same<E: std::fmt::Display + Into<Message>>(e: E) {
+        let own = e.to_string();
+        assert_eq!(e.into().to_string(), own);
+    }
+    let id = || "7".to_string();
+    same(EngineError::NoScene(id()));
+    same(EngineError::NoSource(id()));
+    same(EngineError::NoItem(id()));
+    same(EngineError::NoFilter(7));
+    same(EngineError::NameInUse("{name}".into()));
+    same(EngineError::BadName);
+    same(EngineError::LastScene);
+    same(EngineError::Locked("Mic".into()));
+    same(EngineError::FilterMismatch("audio", "video"));
+    same(StudioError::Engine(EngineError::Plugin(PluginError::Unknown { kind: "filter", id: "blur".into() })));
+    same(StudioError::Plugin(PluginError::Duplicate { kind: "source", id: "color".into() }));
+    same(StudioError::Gpu("lost".into()));
+    same(StudioError::NoGpu);
+    same(StudioError::CaptureTimeout(Duration::from_millis(1500)));
+    same(StudioError::Image("full".into()));
+    same(RenderError::NoAdapter("none".into()));
+    same(RenderError::NoDevice("refused".into()));
+    same(RenderError::Shader { key: "fade".into(), message: "bad token".into() });
+    same(RenderError::Device("lost".into()));
+}
+
 mod audio_tracks {
     use studiocraft_audio_tracks::journal::{self, Line};
     use studiocraft_model::AudioTracksWhen;
@@ -4174,8 +4205,7 @@ mod virtual_camera {
         assert_eq!(s.state_json()["virtual_camera"], json!({"active": false}));
         let notices = s.take_notices();
         let n = notices.iter().find(|n| n.template == "The virtual camera stopped: {error}").expect("a notice");
-        assert_eq!(n.args, [("error", "unplugged".to_string())]);
-        assert!(n.error);
+        assert_eq!(*n, Notice::new(n.template, vec![("error", "unplugged".to_string())], true));
     }
 
     #[test]
