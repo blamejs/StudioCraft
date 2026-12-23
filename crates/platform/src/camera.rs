@@ -241,8 +241,9 @@ impl Capturing {
     /// its first reader. A capture that is still opening its camera is waited for, and the reader
     /// joins it once it streams; when it fails or is stopped before it streams, this thread
     /// captures the camera. A camera that streamed and was stopped while its thread still waits
-    /// on the camera is an error: "the camera is still closing". Waits while the camera's formats
-    /// are being read.
+    /// on the camera is an error: "the camera is still closing". So is a format that the camera did
+    /// not offer when the capture opened it ([`supported`]). Waits while the camera's formats are
+    /// being read.
     fn reserve(key: String, reader: &Arc<Reader>) -> Result<Reserved, PlatformError> {
         let cannot = || PlatformError::Failed("the camera capture could not start".into());
         let (lock, done) = capturing();
@@ -256,15 +257,17 @@ impl Capturing {
                 continue;
             }
             let Some((_, shared)) = cameras.open.iter().find(|(k, _)| *k == key) else { break };
-            let opened = shared.format.get().is_some();
-            if opened && shared.stop.load(Ordering::Acquire) {
-                return Err(PlatformError::Failed("the camera is still closing".into()));
-            }
-            if !opened {
+            let Some(opened) = shared.opened.get() else {
                 #[cfg(test)]
                 reader.waited.store(true, Ordering::Release);
                 cameras = done.wait(cameras).map_err(|_| cannot())?;
                 continue;
+            };
+            if shared.stop.load(Ordering::Acquire) {
+                return Err(PlatformError::Failed("the camera is still closing".into()));
+            }
+            if let Some(wanted) = reader.wanted {
+                supported(&opened.offered, wanted)?;
             }
             let shared = Arc::clone(shared);
             shared.join(reader).map_err(|()| cannot())?;
@@ -275,7 +278,7 @@ impl Capturing {
             readers: Mutex::new(vec![Arc::clone(reader)]),
             changed: AtomicU64::new(0),
             stop: AtomicBool::new(false),
-            format: OnceLock::new(),
+            opened: OnceLock::new(),
         });
         cameras.open.push((key, Arc::clone(&shared)));
         let _ = reader.capture.set(Arc::clone(&shared));
@@ -384,12 +387,33 @@ struct Reader {
 }
 
 impl Reader {
+    fn new(wanted: Option<CameraFormat>) -> Reader {
+        Reader {
+            slot: FrameSlot::default(),
+            stop: AtomicBool::new(false),
+            error: Mutex::new(None),
+            wanted,
+            capture: OnceLock::new(),
+            camera: OnceLock::new(),
+            #[cfg(test)]
+            waited: AtomicBool::new(false),
+        }
+    }
+
     fn fail(&self, e: PlatformError) {
         if let Ok(mut error) = self.error.lock() {
             error.get_or_insert(e);
         }
         self.slot.set_state(State::Failed);
     }
+}
+
+/// How a capture thread opened its camera.
+struct Opened {
+    /// The format the camera was opened in.
+    format: CameraFormat,
+    /// The formats [`read_formats`] gave then; empty when none are known.
+    offered: Vec<CameraFormat>,
 }
 
 /// What a capture thread shares with its readers.
@@ -400,8 +424,8 @@ struct Shared {
     changed: AtomicU64,
     /// Set when the last reader leaves.
     stop: AtomicBool,
-    /// The format the camera was opened in, once it streams.
-    format: OnceLock<CameraFormat>,
+    /// How the camera was opened, set once it streams.
+    opened: OnceLock<Opened>,
 }
 
 impl Shared {
@@ -446,23 +470,15 @@ impl CameraCapture {
     /// Capture the system camera `key` ([`CameraInfo::key`]; empty for the first camera) in
     /// `format`, or in [`default_format`] when it is `None`. Returns at once; the camera opens on
     /// the capture thread. A camera that another capture of this app already reads is shared in
-    /// the format it was opened in ([`CameraCapture::other_format`]).
+    /// the format it was opened in ([`CameraCapture::other_format`]). A `format` the camera does not
+    /// offer fails the capture in both cases.
     pub fn open(key: &str, format: Option<CameraFormat>) -> Result<CameraCapture, PlatformError> {
         CameraCapture::open_with(system(), key, format)
     }
 
     /// [`CameraCapture::open`] with the cameras of `backend`.
     pub fn open_with(backend: Arc<dyn CameraBackend>, key: &str, format: Option<CameraFormat>) -> Result<CameraCapture, PlatformError> {
-        let reader = Arc::new(Reader {
-            slot: FrameSlot::default(),
-            stop: AtomicBool::new(false),
-            error: Mutex::new(None),
-            wanted: format,
-            capture: OnceLock::new(),
-            camera: OnceLock::new(),
-            #[cfg(test)]
-            waited: AtomicBool::new(false),
-        });
+        let reader = Arc::new(Reader::new(format));
         let (theirs, want) = (Arc::clone(&reader), CameraInfo::parse_key(key));
         // The thread is not joined: a camera can keep it waiting for a frame, and it ends on its
         // own once it sees the stop flag or its camera fails. Until then the camera stays
@@ -496,7 +512,7 @@ impl CameraCapture {
     /// The format the camera streams in, when this capture asked for another one: the camera was
     /// already open in that format for another capture, and this one shares it.
     pub fn other_format(&self) -> Option<CameraFormat> {
-        let open = *self.reader.capture.get()?.format.get()?;
+        let open = self.reader.capture.get()?.opened.get()?.format;
         self.reader.wanted.filter(|w| *w != open).map(|_| open)
     }
 
@@ -545,13 +561,24 @@ fn run(backend: &dyn CameraBackend, want: &CameraInfo, reader: &Arc<Reader>) -> 
     Ok(())
 }
 
+/// Check that a camera that offers `offered` can be asked for `wanted`. An empty list, from a camera
+/// whose formats are not known, refuses nothing.
+fn supported(offered: &[CameraFormat], wanted: CameraFormat) -> Result<(), PlatformError> {
+    if offered.is_empty() || offered.contains(&wanted) {
+        return Ok(());
+    }
+    Err(PlatformError::Message(message!("the camera does not offer {format}", format = wanted.label())))
+}
+
 /// Open `camera` in `format` (the default one when `None`) and publish its frames to the readers
 /// of `shared` until it is stopped.
 fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<CameraFormat>, shared: &Shared) -> Result<(), PlatformError> {
     let offered = read_formats(backend, camera);
     let format = match format {
-        Some(f) if offered.is_empty() || offered.contains(&f) => f,
-        Some(f) => return Err(PlatformError::Message(message!("the camera does not offer {format}", format = f.label()))),
+        Some(f) => {
+            supported(&offered, f)?;
+            f
+        }
         None => default_format(&offered).ok_or_else(|| PlatformError::Failed("the camera offers no format StudioCraft reads".into()))?,
     };
     // A capture stopped before its camera opened does not open it: a reader waiting for it
@@ -568,7 +595,7 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
         if shared.stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        let _ = shared.format.set(format);
+        let _ = shared.opened.set(Opened { format, offered });
         drop(cameras);
         done.notify_all();
     }
@@ -1660,6 +1687,40 @@ mod tests {
         grab_next(&mut b, &mut fb).unwrap();
         assert_eq!((fb.width, fb.height), (2, 1), "frames come in the open format");
         assert_eq!(first.opened.lock().unwrap().as_slice(), &[(camera, GRAY)]);
+    }
+
+    /// What a capture of `camera`, which another capture streams, gives when it asks for `format`:
+    /// the open format it shares, or why it failed. The capture's thread is this one, which is
+    /// done once the capture has joined or failed.
+    fn joined(camera: &CameraInfo, format: CameraFormat) -> Result<Option<CameraFormat>, PlatformError> {
+        let (_, rx) = mpsc::channel::<Step>();
+        let backend = Fake { list: vec![camera.clone()], ..Fake::new(rx) };
+        let c = CameraCapture { reader: Arc::new(Reader::new(Some(format))) };
+        run(&backend, camera, &c.reader)?;
+        Ok(c.other_format())
+    }
+
+    #[test]
+    fn a_capture_that_joins_an_open_camera_is_refused_a_format_the_camera_does_not_offer() {
+        let camera = cam("Shared camera", "join-unoffered-format");
+        let odd = CameraFormat { width: 999, height: 9, fps: 7, pixel: CameraPixel::Rgb };
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
+        let mut a = CameraCapture::open_with(first, &camera.key(), Some(GRAY)).unwrap();
+        let mut f = VideoFrame::default();
+        grab_after(&mut a, &tx, Step::Frame(vec![1, 2], GRAY), &mut f).unwrap();
+        let refused = Err(PlatformError::Message(message!("the camera does not offer {format}", format = "999 x 9, 7 fps, RGB")));
+        assert_eq!(joined(&camera, odd), refused, "the error it gives when it opens the camera alone");
+        assert_eq!(joined(&camera, HD), Ok(Some(GRAY)), "a format the camera offers shares the open one");
+        assert_eq!(grab_after(&mut a, &tx, Step::Frame(vec![3, 4], GRAY), &mut f), Ok(()), "the first capture goes on");
+        // A camera whose formats could not be read is opened in any format, and joined in any.
+        let unread = cam("Shared camera", "join-unread-formats");
+        let formats = Err(PlatformError::Failed("the camera's formats could not be read".into()));
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(Fake { list: vec![unread.clone()], formats, ..Fake::new(rx) });
+        let mut b = CameraCapture::open_with(first, &unread.key(), Some(GRAY)).unwrap();
+        grab_after(&mut b, &tx, Step::Frame(vec![1, 2], GRAY), &mut f).unwrap();
+        assert_eq!(joined(&unread, odd), Ok(Some(GRAY)), "nothing says the camera does not offer it");
     }
 
     #[test]
