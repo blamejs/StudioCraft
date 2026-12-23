@@ -1376,6 +1376,7 @@ fn a_marker_renamed_during_the_take_and_after_it_keeps_its_new_name_in_the_sessi
     assert_eq!(names(&path), marked("Opening goal", "Save", "Save"), "the last rename wins");
     let lines = journal::read(&recording.join("Show Audio").join("Audio Files")).unwrap();
     assert!(lines.contains(&Line::Rename { number: goal, name: "Opening goal".into() }), "the rename is journaled: {lines:?}");
+    assert!(matches!(lines.first(), Some(Line::Start { version: 2, .. })), "the journal names the version with renames: {lines:?}");
     // After the take, the marker is renamed in the session file, the one asked for of two with
     // the same place and name.
     markers.rename(again, "Save", "Encore").unwrap();
@@ -1402,5 +1403,19 @@ fn repair_gives_a_renamed_marker_its_new_name() {
     let session = r.session.unwrap();
     let names: Vec<String> = session_at(&session).markers.iter().map(|m| m.name.clone()).collect();
     assert_eq!(names, ["Kickoff", "Save"]);
+    let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
+}
+
+#[test]
+fn repair_leaves_a_take_with_a_newer_journal_as_it_is() {
+    let dir = crashed_own_take("session-repair-newer");
+    let path = dir.join(journal::FILE_NAME);
+    let newer = std::fs::read_to_string(&path).unwrap().replacen("\"version\":1", "\"version\":3", 1);
+    std::fs::write(&path, &newer).unwrap();
+    let audio = std::fs::read(dir.join("Mic.wav")).unwrap();
+    let e = recover::repair(&dir).unwrap_err();
+    assert_eq!(e.to_string(), "the journal was written by a newer StudioCraft (journal version 3, this build reads up to 2)");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "the journal is not ended");
+    assert!(std::fs::read(dir.join("Mic.wav")).unwrap() == audio, "the audio file keeps its header and its last bytes");
     let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
 }

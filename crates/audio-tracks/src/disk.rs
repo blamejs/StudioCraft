@@ -323,7 +323,7 @@ impl Writer {
         let t = &cfg.timing;
         let anchor = if t.anchor.is_empty() { "none".to_string() } else { t.anchor.clone() };
         let start = Line::Start {
-            version: 1,
+            version: crate::journal::BASE_VERSION,
             sample_rate: studiocraft_media::audio::SAMPLE_RATE,
             channels: 2,
             anchor,

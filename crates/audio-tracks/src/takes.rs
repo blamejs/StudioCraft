@@ -377,8 +377,8 @@ fn listed_tilde_names<'a>(dir: &Path, files: impl Iterator<Item = &'a str>) -> O
 
 /// The totals of the journal lines in `file`, read a line at a time. A last line cut short by a
 /// crash, which has no newline, is left out when it does not read; any other line that does not
-/// read is an error, and so is a journal longer than [`journal::MAX_BYTES`] or a line longer than
-/// [`MAX_LINE_BYTES`].
+/// read is an error, and so is a journal longer than [`journal::MAX_BYTES`], a line longer than
+/// [`MAX_LINE_BYTES`] or a version newer than [`journal::VERSION`].
 fn read_lines(file: &mut File) -> std::io::Result<Totals> {
     let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
     if file.metadata()?.len() > journal::MAX_BYTES {
@@ -388,6 +388,7 @@ fn read_lines(file: &mut File) -> std::io::Result<Totals> {
     let mut totals = Totals::default();
     let mut buf = Vec::new();
     let mut read = 0u64;
+    let mut first = true;
     for n in 1u64.. {
         buf.clear();
         let got = (&mut reader).take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut buf)?;
@@ -404,6 +405,9 @@ fn read_lines(file: &mut File) -> std::io::Result<Totals> {
         }
         if buf.iter().all(u8::is_ascii_whitespace) {
             continue;
+        }
+        if std::mem::take(&mut first) {
+            journal::check_version(&buf).map_err(invalid)?;
         }
         match serde_json::from_slice::<Line>(&buf) {
             Ok(line) => totals.add(line).map_err(invalid)?,
@@ -539,6 +543,35 @@ mod tests {
         let none = list(&folder.join("missing"));
         assert!(none.takes.is_empty());
         assert_eq!(none.unreadable.len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_renamed_marker_is_listed_with_either_version_and_a_newer_version_is_named() {
+        let folder = scratch("versions");
+        let lines = [
+            start(Some(5)),
+            Line::Marker { at: 5, name: "Goal".into(), number: Some(1) },
+            Line::Rename { number: 1, name: "Kickoff".into() },
+            Line::End { frames: 0 },
+        ];
+        let now = take(&folder, "B", &lines, &[]).join(journal::FILE_NAME);
+        let text = std::fs::read_to_string(&now).unwrap();
+        // A copy of the take whose journal's start line names another version.
+        let copy = |stem: &str, version: &str, rest: &str| {
+            let dir = take(&folder, stem, &[], &[]);
+            let other = text.replacen("\"version\":2", version, 1);
+            assert_ne!(other, text, "the take's journal names version 2");
+            std::fs::write(dir.join(journal::FILE_NAME), other + rest).unwrap();
+            dir
+        };
+        copy("A", "\"version\":1", "");
+        let newer = copy("C", "\"version\":3", "{\"mood\":{\"at\":1}}\n");
+        let got = list(&folder);
+        let takes: Vec<(&str, u64, TakeState)> = got.takes.iter().map(|t| (t.name.as_str(), t.markers, t.state)).collect();
+        assert_eq!(takes, [("A", 1, TakeState::Finished), ("B", 1, TakeState::Finished)]);
+        let why = "the journal was written by a newer StudioCraft (journal version 3, this build reads up to 2)";
+        assert_eq!(got.unreadable, [(newer, why.to_string())]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
