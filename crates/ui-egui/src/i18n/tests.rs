@@ -249,8 +249,14 @@ fn a_sources_error_with_a_value_is_translated_in_the_window() {
     let source = a.selection().map(|(_, s, _)| s).unwrap();
     let (tx, answered) = std::sync::mpsc::sync_channel(1);
     assert!(a.studio().notify_source_shown(source, tx), "the source runs");
-    answered.recv().unwrap();
-    let english = a.studio().source_error(source).expect("a missing picture is an error");
+    // The first message can be for the empty content the source publishes before it fails. The
+    // failure sends its own, once the error can be read.
+    let english = loop {
+        answered.recv().unwrap();
+        if let Some(error) = a.studio().source_error(source) {
+            break error;
+        }
+    };
     assert!(english.starts_with(&format!("{file}: ")), "the control channel keeps the English text: {english}");
     a.open_properties(source);
     let texts: Vec<String> = shown(&mut a, &ctx).iter().map(|t| craft_i18n::strip_isolates(t)).collect();
