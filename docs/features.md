@@ -884,7 +884,10 @@ MOV or Lossless recording cannot use it. Software only uses
 x264 without testing the hardware encoders. Automatic tests each candidate with a one-frame
 encode, in an order set by the graphics adapter's vendor, and uses x264 when none works, or
 H.264 (built in) for a stream. One test stops after 5 s, and the tests of one start stop after
-10 s together; a candidate left untested is tested at the next start. The results are kept in
+10 s together; a candidate left untested is tested at the next start. A stream that waits for its
+tests is not started when the destinations it was started for change, and a message asks to start
+it again. Turning a destination on or off changes them, and so does changing the server or key of
+one that is on. The results are kept in
 `hardware-encoder-tests.txt` in the settings folder, for the `ffmpeg` program, its version, the
 graphics driver and the StudioCraft version they were found with. A change to any of them, or a
 new graphics device after a device loss, tests the encoders again. Tools › Test Hardware Encoders
@@ -967,8 +970,10 @@ frame.
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
 content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
-key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
-and the focus ring have at least 3:1.
+key or F6. When Tab or an arrow key moves the focus to a widget that is scrolled out of view in a
+dock, in Settings, in a source's properties or in the Streaming window, the list scrolls to show
+it. A text field taller than the list shows its start. Every text pair in both palettes has a
+contrast of at least 4.5:1, and every state mark and the focus ring have at least 3:1.
 
 ### Menu row and output controls
 

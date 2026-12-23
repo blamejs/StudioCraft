@@ -2,13 +2,18 @@
 
 use std::sync::{Arc, Mutex};
 
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_platform::PlatformError;
 use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceInfo, DeviceKind, Format, devices};
-use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
+use studiocraft_plugin::{Message, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
 
-use crate::AudioFeed;
 use crate::drift::DriftWatch;
+use crate::{AudioFeed, unavailable};
+
+/// Why a capture on Linux stopped, given in place of the sound server's own text.
+const OWN_REASONS: [&str; 2] = ["the audio stream failed", "the audio stream ended"];
 
 /// The settings with `list` as the devices.
 fn schema(list: Vec<DeviceInfo>) -> SettingsSchema {
@@ -93,7 +98,7 @@ impl<C: Capture> Instance<C> {
                 *slot = Some(e);
             }
         };
-        let capture = C::open(self.kind, &self.device, on_data, on_error).map_err(|e| PluginError::Unavailable(e.to_string()))?;
+        let capture = C::open(self.kind, &self.device, on_data, on_error).map_err(unavailable)?;
         self.capture = Some(capture);
         Ok(())
     }
@@ -109,7 +114,9 @@ impl<C: Capture> SourceInstance for Instance<C> {
         if let Some(e) = failed {
             // A device that was unplugged or reset: open it again.
             self.start(io)?;
-            return Err(PluginError::Failed(format!("the audio device stopped ({e}); it was reopened")));
+            // The reason is the system's text, or one of the app's own, which is translated.
+            let why = if OWN_REASONS.contains(&e.as_str()) { Message::plain(e).into() } else { Value::Text(e) };
+            return Err(PluginError::Message(message!("the audio device stopped ({error}); it was reopened").with("error", why)));
         }
         if self.capture.is_none() {
             self.start(io)?;
@@ -336,7 +343,13 @@ mod tests {
         let mut source = AudioOutput::instance::<FakeDevice>(&Settings::new().with("device", "speakers"), &io).unwrap();
         assert_eq!(source.produce(&io), Ok(()));
         source.capture.as_ref().unwrap().stop("unplugged");
-        assert_eq!(source.produce(&io), Err(PluginError::Failed("the audio device stopped (unplugged); it was reopened".into())));
+        let why = source.produce(&io).map_err(Message::from);
+        let stopped = message!("the audio device stopped ({error}); it was reopened");
+        assert_eq!(why, Err(stopped.clone().with("error", "unplugged".to_string())), "the system's reason is a value");
+        assert_eq!(why.map_err(|e| e.to_string()), Err("the audio device stopped (unplugged); it was reopened".into()));
+        source.capture.as_ref().unwrap().stop("the audio stream ended");
+        let own = stopped.with("error", Message::plain("the audio stream ended"));
+        assert_eq!(source.produce(&io), Err(PluginError::Message(own)), "the app's own reason is a message");
         let device = source.capture.as_ref().unwrap();
         assert_eq!((device.kind, device.id.as_str()), (DeviceKind::Output, "speakers"));
         device.send(&packet(2), Format { rate: SAMPLE_RATE, channels: 2 });

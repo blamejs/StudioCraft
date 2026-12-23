@@ -68,7 +68,7 @@ impl Studio {
         let Some(mut vcam) = self.vcam.take() else { return };
         self.update_encode_target();
         if let Err(e) = vcam.instance.stop() {
-            self.notices.push(Notice::new("The virtual camera could not be stopped: {error}", vec![("error", e.to_string())], true));
+            self.notices.push(Notice::failed("The virtual camera could not be stopped: {error}", e));
         }
     }
 

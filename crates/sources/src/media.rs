@@ -19,12 +19,14 @@ use craft_media::FileReader;
 use craft_media::ogg::{self, Codec, OggFile};
 use studiocraft_media::audio::SAMPLE_RATE;
 use studiocraft_media::clock::MasterClock;
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
 use studiocraft_media::video::PixelFormat;
 use studiocraft_model::{Field, FieldKind, PathMode, Settings, SettingsSchema};
 use studiocraft_platform::ffmpeg;
-use studiocraft_plugin::{AudioOut, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent, VideoOut};
+use studiocraft_plugin::{AudioOut, Message, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent, VideoOut};
 
-use crate::{AudioFeed, FfmpegSetting};
+use crate::{AudioFeed, FfmpegSetting, unavailable};
 
 pub struct MediaSource {
     ffmpeg: FfmpegSetting,
@@ -61,7 +63,7 @@ impl Source for MediaSource {
         let configured = self.ffmpeg.read().map(|s| s.clone()).unwrap_or_default();
         // An Ogg Vorbis file plays without ffmpeg, so a missing ffmpeg is reported only for the
         // files that need it.
-        let program = ffmpeg::locate(&configured).map_err(|e| e.to_string());
+        let program = ffmpeg::locate(&configured).map_err(unavailable);
         let mut i = Instance::new(program);
         i.restart(settings, io)?;
         Ok(Box::new(i))
@@ -70,7 +72,7 @@ impl Source for MediaSource {
 
 struct Instance {
     /// The ffmpeg program, or why it was not found.
-    program: Result<PathBuf, String>,
+    program: Result<PathBuf, PluginError>,
     file: String,
     looping: bool,
     children: Vec<Child>,
@@ -83,7 +85,7 @@ struct Instance {
     /// The settings of a restart that failed, tried again on the next produce.
     retry: Option<Settings>,
     /// Why ffmpeg, or the Ogg Vorbis player, ended before the file did.
-    failure: Option<String>,
+    failure: Option<PluginError>,
     /// The ffmpeg processes started for the file, and how many of them ended with an error. A
     /// file without video, or without sound, ends one of them at once.
     started: usize,
@@ -97,7 +99,7 @@ impl Drop for Instance {
 }
 
 impl Instance {
-    fn new(program: Result<PathBuf, String>) -> Self {
+    fn new(program: Result<PathBuf, PluginError>) -> Self {
         Instance {
             program,
             file: String::new(),
@@ -159,7 +161,7 @@ impl Instance {
         }
         let path = Path::new(&self.file);
         if !path.is_file() {
-            return Err(PluginError::Failed(format!("{} was not found", path.display())));
+            return Err(PluginError::Message(message!("{file} was not found", file = path.display())));
         }
         let path = path.to_path_buf();
         match read_ogg_head(&path) {
@@ -167,10 +169,14 @@ impl Instance {
             OggHead::VorbisRateOutOfRange(rate) => {
                 if let Err(e) = &self.program {
                     let (low, high) = (VORBIS_RATES.start(), VORBIS_RATES.end());
-                    return Err(PluginError::Unavailable(format!(
-                        "{} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {e}",
-                        path.display()
-                    )));
+                    let why = message!(
+                        "{file} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {error}",
+                        file = path.display(),
+                        rate = rate,
+                        low = low,
+                        high = high
+                    );
+                    return Err(PluginError::Message(why.with("error", Message::from(e.clone()))));
                 }
             }
             OggHead::Other => {}
@@ -180,7 +186,7 @@ impl Instance {
 
     /// Play the file through two ffmpeg processes and their reader threads.
     fn start_ffmpeg(&mut self, path: &Path, io: &SourceIo) -> Result<(), PluginError> {
-        let program = self.program.clone().map_err(PluginError::Unavailable)?;
+        let program = self.program.clone()?;
         let video = self.spawn(&program, path, &["-map", "0:v:0?", "-an", "-f", "image2pipe", "-c:v", "pam", "-pix_fmt", "rgba", "pipe:1"])?;
         self.children.push(video);
         let rate = SAMPLE_RATE.to_string();
@@ -246,6 +252,7 @@ impl Instance {
                             video.end();
                         }
                     })
+                    .map_err(Value::from)
                 }
                 Ok(None) => {
                     let _ = state.end.set(PlayerEnd::NeedsFfmpeg);
@@ -254,7 +261,8 @@ impl Instance {
                 Err(e) => Err(e),
             };
             if let Err(e) = played {
-                let _ = state.end.set(PlayerEnd::Failed(format!("{} could not be played: {e}", path.display())));
+                let why = message!("{file} could not be played: {error}", file = path.display()).with("error", e);
+                let _ = state.end.set(PlayerEnd::Failed(PluginError::Message(why)));
             }
         });
         match started {
@@ -274,7 +282,7 @@ impl Instance {
             cmd.args(["-stream_loop", "-1"]);
         }
         cmd.arg("-i").arg(input).args(output).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        cmd.spawn().map_err(|e| PluginError::Failed(format!("ffmpeg could not be started: {e}")))
+        cmd.spawn().map_err(|e| PluginError::Message(message!("ffmpeg could not be started: {error}", error = e)))
     }
 }
 
@@ -302,7 +310,8 @@ impl SourceInstance for Instance {
         if let Some(status) = ended {
             self.ended_with_error += errors;
             if self.ended_with_error >= self.started {
-                self.failure = Some(format!("ffmpeg could not read {} ({status})", self.file));
+                let why = message!("ffmpeg could not read {file} ({status})", file = self.file, status = status);
+                self.failure = Some(PluginError::Message(why));
             }
         }
         match self.player.end.get() {
@@ -317,13 +326,13 @@ impl SourceInstance for Instance {
                 let started = self.start_ffmpeg(&path, io);
                 self.started = self.children.len();
                 if let Err(e) = started {
-                    self.failure = Some(e.to_string());
+                    self.failure = Some(e.clone());
                     return Err(e);
                 }
             }
             None => {}
         }
-        self.failure.clone().map_or(Ok(()), |e| Err(PluginError::Failed(e)))
+        self.failure.clone().map_or(Ok(()), Err)
     }
     fn update(&mut self, s: &Settings, io: &SourceIo) -> Result<(), PluginError> {
         let file = s.str("file").unwrap_or_default();
@@ -418,7 +427,7 @@ struct PlayerState {
 
 enum PlayerEnd {
     /// The file could not be read or decoded.
-    Failed(String),
+    Failed(PluginError),
     /// The file holds more than one stream, or its sample rate is outside [`VORBIS_RATES`], and it
     /// plays through ffmpeg instead.
     NeedsFfmpeg,
@@ -454,12 +463,14 @@ impl VorbisFile {
     /// holds any stream besides one Vorbis stream, or its sample rate is outside [`VORBIS_RATES`].
     /// The decoder refuses a header without channels or with block sizes that Vorbis I §4.2.2 does
     /// not allow.
-    fn open(path: &Path) -> Result<Option<Self>, String> {
+    fn open(path: &Path) -> Result<Option<Self>, Value> {
         let src = FileReader::open(path).map_err(|e| e.to_string())?;
         let ogg = ogg::open(&src).map_err(|e| e.to_string())?;
         let stream = 0;
         let Some(s) = ogg.streams.first().filter(|s| ogg.streams.len() == 1 && s.codec == Codec::Vorbis) else { return Ok(None) };
-        let [id, comment, setup, ..] = s.headers.as_slice() else { return Err("the Vorbis stream ends before its setup header".into()) };
+        let [id, comment, setup, ..] = s.headers.as_slice() else {
+            return Err(Message::plain("the Vorbis stream ends before its setup header").into());
+        };
         let decoder = Decoder::new(id, comment, setup).map_err(|e| e.to_string())?;
         if !VORBIS_RATES.contains(&decoder.identification().sample_rate) {
             return Ok(None);
@@ -998,18 +1009,25 @@ mod tests {
         }
     }
 
+    fn no_ffmpeg() -> PluginError {
+        PluginError::Unavailable("ffmpeg (set its location in Settings › Output) was not found".into())
+    }
+
     #[test]
     fn an_ogg_vorbis_file_outside_the_sample_rates_reports_a_missing_ffmpeg() {
         let (dir, file) = temp_file("vorbis-rate-no-ffmpeg", "rate.ogg", &at_rate(&ogg_vorbis(2, 4800), 1));
         let io = SourceIo::new(MasterClock::new());
-        let mut i = Instance::new(Err("ffmpeg (set its location in Settings › Output) was not found".into()));
+        let mut i = Instance::new(Err(no_ffmpeg()));
         let started = i.update(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io);
         let player = i.player_thread.is_some();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!player, "no player thread is started");
-        assert!(
-            matches!(&started, Err(PluginError::Unavailable(e)) if e.contains("sample rate of 1 Hz") && e.contains("was not found")),
-            "{started:?}"
+        let Err(PluginError::Message(why)) = started else { panic!("{started:?}") };
+        assert_eq!(why.args().last(), Some(&("error", Value::Message(no_ffmpeg().into()))), "why ffmpeg is missing is a message of its own");
+        let (file, ffmpeg) = (file.display(), no_ffmpeg());
+        assert_eq!(
+            why.to_string(),
+            format!("{file} has a sample rate of 1 Hz; Ogg Vorbis files outside 8000 to 192000 Hz play only through ffmpeg, and {ffmpeg}")
         );
     }
 
@@ -1152,7 +1170,7 @@ mod tests {
         let other = dir.join("clip.mkv");
         std::fs::write(&other, b"not a video").unwrap();
         let io = SourceIo::new(MasterClock::new());
-        let mut i = Instance::new(Err("ffmpeg (set its location in Settings › Output) was not found".into()));
+        let mut i = Instance::new(Err(no_ffmpeg()));
         let started = i.update(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io);
         let player = (i.player_thread.is_some(), i.children.len());
         // The player sees the stop before the file ends.
@@ -1172,7 +1190,7 @@ mod tests {
         let bytes = ogg_vorbis(2, 4800);
         let (dir, file) = temp_file("vorbis-cut", "cut.ogg", &bytes[..first_page(&bytes)]);
         let io = SourceIo::new(MasterClock::new());
-        let mut i = Instance::new(Err("ffmpeg (set its location in Settings › Output) was not found".into()));
+        let mut i = Instance::new(Err(no_ffmpeg()));
         let started = i.update(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io);
         // Once the player has ended, its error is in place.
         let _ = i.player_thread.take().map(JoinHandle::join);
@@ -1204,7 +1222,7 @@ mod tests {
         let (dir, file) = temp_file("vorbis-chained", "chained.ogg", &bytes);
         let opened = VorbisFile::open(&file).map(|f| f.is_none());
         let io = SourceIo::new(MasterClock::new());
-        let mut i = Instance::new(Err("ffmpeg (set its location in Settings › Output) was not found".into()));
+        let mut i = Instance::new(Err(no_ffmpeg()));
         let started = i.update(&Settings::new().with("file", file.to_string_lossy().as_ref()), &io);
         let _ = i.player_thread.take().map(JoinHandle::join);
         let produced = i.produce(&io);
