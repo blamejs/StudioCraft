@@ -257,7 +257,9 @@ was opening it is dropped first, the waiting capture opens the camera itself. A 
 before its camera opens does not open it. The camera stays in the format the first capture opened
 it in. A capture that asked for another format reads the format the camera is open in, and the
 camera source polls at that format's frame rate and gives the note "the camera is already open in
-another format" while it shows the picture. A failed stream
+another format" while it shows the picture. A capture that asked for a format the camera did not
+offer when it was opened does not join it, and fails with the error it gives when it opens the
+camera itself. A failed stream
 fails every reader, and each source opens the camera again after 2 s: the first to do so opens it,
 and the others join.
 
