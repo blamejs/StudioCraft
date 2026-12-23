@@ -12,22 +12,25 @@ pub(crate) const RUNS_FAST: &str = "the device runs more than 0.1% fast; short q
 pub(crate) const RUNS_SLOW: &str = "the device runs more than 0.1% slow; short quiet moments of its audio are lengthened";
 /// Seconds of checks between two log lines about the runs dropped and inserted.
 const LOG_EVERY_SECONDS: u32 = 60;
-/// Seconds of checks from the first run to a later one before the notice is shown. A device that
-/// loses or gains a few blocks of audio once has its runs made within a few seconds.
-pub(crate) const NOTICE_AFTER_SECONDS: u32 = 30;
-/// Seconds of checks without a run dropped or inserted after which the notice goes away. A device
-/// just past the ratio's limit needs a run only now and then: one 0.11% off needs one of 96 frames
-/// every 20 seconds, and one 0.101% off every 200 seconds.
+/// Seconds for which the device keeps up a pace past the ratio's limit before a run counts for the
+/// notice. A device that loses or gains some audio at once also has runs, but its pace comes back
+/// within seconds when its clock is accurate, and within about 45 seconds when its clock is 0.095%
+/// off. The feed takes the time after that off again, so another loss later does not add up to it.
+pub(crate) const NOTICE_AFTER_SECONDS: u32 = 60;
+/// The same for a run that keeps a notice already shown. Late callbacks take some of the time off,
+/// and a device just past the limit has few runs.
+const NOTICE_KEPT_SECONDS: u32 = 30;
+/// Seconds of checks without such a run after which the notice goes away. A device just past the
+/// ratio's limit needs a run only now and then: one 0.11% off needs one of 96 frames every 20
+/// seconds, and one 0.101% off every 200 seconds.
 const NOTICE_SECONDS: u32 = 300;
 
-/// Runs dropped or inserted at checks no more than [`NOTICE_SECONDS`] apart.
+/// The last runs made for a device that had kept up its pace for [`NOTICE_AFTER_SECONDS`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Runs {
-    /// The notice for the runs the last check found.
+    /// The notice for these runs.
     notice: &'static str,
-    /// Checks from the first of these runs to the last.
-    span: u32,
-    /// Checks since the last of them.
+    /// Checks since they were found.
     quiet: u32,
 }
 
@@ -43,7 +46,7 @@ pub(crate) struct DriftWatch {
     logged: ((u64, u64), u32),
     /// The runs dropped and inserted at the last check.
     seen: (u64, u64),
-    /// The runs seen lately.
+    /// The runs the notice is about, while it is shown.
     runs: Option<Runs>,
 }
 
@@ -78,28 +81,29 @@ impl DriftWatch {
         }
     }
 
-    /// Note runs dropped or inserted since the last check: the device runs fast when more were
-    /// dropped than inserted, and slow otherwise. Runs [`NOTICE_SECONDS`] after the last ones
-    /// start a new stretch.
+    /// Note runs dropped since the last check for a device that has kept up a fast pace for
+    /// [`NOTICE_AFTER_SECONDS`], and runs inserted for one that has kept up a slow one. Other runs
+    /// neither show the notice nor keep it longer, and a pace kept up the other way ends it.
     fn watch(&mut self) {
         let (now, gone_after) = (self.counts(), self.checks_in(NOTICE_SECONDS));
-        if now != self.seen {
-            let (drops, inserts) = (now.0.saturating_sub(self.seen.0), now.1.saturating_sub(self.seen.1));
-            let notice = if drops >= inserts { RUNS_FAST } else { RUNS_SLOW };
-            let span = self.runs.map_or(0, |r| r.span.saturating_add(r.quiet).saturating_add(1));
-            self.runs = Some(Runs { notice, span, quiet: 0 });
-            self.seen = now;
+        let held = self.stats.drift_held_ms.load(Ordering::Relaxed);
+        let (notice, more) = if held < 0 { (RUNS_FAST, now.0 > self.seen.0) } else { (RUNS_SLOW, now.1 > self.seen.1) };
+        self.runs = self.runs.filter(|r| held == 0 || r.notice == notice);
+        let after = if self.runs.is_some() { NOTICE_KEPT_SECONDS } else { NOTICE_AFTER_SECONDS };
+        if more && held.unsigned_abs() >= u64::from(after) * 1000 {
+            self.runs = Some(Runs { notice, quiet: 0 });
         } else if let Some(runs) = self.runs.as_mut() {
             runs.quiet += 1;
             if runs.quiet >= gone_after {
                 self.runs = None;
             }
         }
+        self.seen = now;
     }
 
-    /// The notice for runs that have gone on for [`NOTICE_AFTER_SECONDS`] or more.
+    /// The notice for the runs of a device that keeps up a pace past the ratio's limit.
     pub(crate) fn notice(&self) -> Option<&'static str> {
-        self.runs.filter(|r| r.span >= self.checks_in(NOTICE_AFTER_SECONDS)).map(|r| r.notice)
+        self.runs.map(|r| r.notice)
     }
 
     /// The checks made in `seconds`.
@@ -142,38 +146,47 @@ mod tests {
     fn the_notice_names_the_latest_runs_and_goes_away_once_they_stop() {
         for per_second in [1, 4] {
             let mut w = watch(per_second);
-            let seconds = |w: &mut DriftWatch, n: u32| (0..n * per_second).for_each(|_| w.watch());
+            let held = |w: &DriftWatch, ms: i64| w.stats.drift_held_ms.store(ms, Ordering::Relaxed);
+            let after = i64::from(NOTICE_AFTER_SECONDS) * 1000;
             w.watch();
             assert_eq!(w.notice(), None, "no runs yet");
-            // Runs made over a few seconds only, as for a device that lost some audio once.
-            for _ in 0..5 {
-                w.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
-                seconds(&mut w, 1);
-            }
-            assert_eq!(w.notice(), None, "runs over 4 seconds");
-            seconds(&mut w, NOTICE_SECONDS);
-            assert_eq!(w.runs, None, "the stretch of runs is over");
-            // Runs that go on: one every 10 seconds.
             w.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
+            held(&w, 1 - after);
             w.watch();
-            for n in 1..=3 {
-                assert_eq!(w.notice(), None, "runs over {} seconds", (n - 1) * 10);
-                for _ in 1..10 * per_second {
-                    w.watch();
-                }
-                w.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
-                w.watch();
-            }
-            assert_eq!(w.notice(), Some(RUNS_FAST), "runs over 30 seconds");
-            // Runs inserted since the last check, though fewer than were dropped in all, mean slow.
+            assert_eq!(w.notice(), None, "the pace has been kept up for less than a minute");
+            held(&w, -after);
+            w.watch();
+            assert_eq!(w.notice(), None, "no run since the pace has been kept up for a minute");
+            w.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+            w.watch();
+            assert_eq!(w.notice(), None, "a run inserted for a fast device makes up for a loss");
+            w.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
+            w.watch();
+            assert_eq!(w.notice(), Some(RUNS_FAST), "a run after a minute");
+            // The device runs slow from now on.
+            held(&w, 1);
+            w.watch();
+            assert_eq!(w.notice(), None, "no longer fast");
+            held(&w, after);
             w.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
             w.watch();
-            assert_eq!(w.notice(), Some(RUNS_SLOW));
-            // A device back within the limit makes no more runs, and the notice goes away.
-            for _ in 1..NOTICE_SECONDS * per_second {
-                w.watch();
-            }
-            assert_eq!(w.notice(), Some(RUNS_SLOW), "until the checks without a run add up");
+            assert_eq!(w.notice(), Some(RUNS_SLOW), "the direction of the latest runs");
+            // Late callbacks took half the time off, and a run still keeps the notice.
+            let quiet = |w: &mut DriftWatch, insert: u64| {
+                for _ in 1..NOTICE_SECONDS * per_second {
+                    w.stats.drift_inserts.fetch_add(insert, Ordering::Relaxed);
+                    w.watch();
+                }
+            };
+            quiet(&mut w, 0);
+            let kept = i64::from(NOTICE_KEPT_SECONDS) * 1000;
+            held(&w, kept);
+            w.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+            w.watch();
+            // The runs of a device back within the limit, for a loss of audio, do not keep it.
+            held(&w, kept - 1);
+            quiet(&mut w, 1);
+            assert_eq!(w.notice(), Some(RUNS_SLOW), "until the checks without such a run add up");
             w.watch();
             assert_eq!(w.notice(), None);
         }

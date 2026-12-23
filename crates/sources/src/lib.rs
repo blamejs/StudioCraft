@@ -32,7 +32,7 @@ mod staged;
 mod text;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use studiocraft_media::Tick;
@@ -108,6 +108,11 @@ pub struct FeedStats {
     /// Short runs of frames inserted at a quiet point because the device runs more than
     /// [`MAX_RATIO_OFFSET`] slow for the feed's ratio to follow.
     pub drift_inserts: AtomicU64,
+    /// Milliseconds for which the device has kept up a pace past the ratio's limit, less those since
+    /// in which its pace was back within the limit: below 0 for a fast device and above 0 for a slow
+    /// one, and at most 90,000 either way. A device that loses or gains some audio once passes the
+    /// limit only for as long as the ratio needs to make up for it.
+    pub drift_held_ms: AtomicI64,
 }
 
 /// The queue depth, in blocks, that a feed keeping in step holds on average: halfway between an
@@ -134,6 +139,14 @@ const DRIFT_BEYOND_MOST_BLOCKS: f64 = 0.4;
 /// How far, in blocks, the smoothed pace must move beyond the pace at the limit before the device
 /// counts as running past the limit.
 const DRIFT_PAST_LIMIT_BLOCKS: f64 = 0.2;
+/// How far, in blocks, the smoothed pace must stay beyond the pace at the limit for the device to
+/// count as keeping up a pace past it. The pace of a device past the limit stays at
+/// [`DRIFT_BEYOND_MOST_BLOCKS`], and that of a device within the limit falls from there after a loss
+/// or gain of audio.
+const DRIFT_HELD_BLOCKS: f64 = 0.3;
+/// The most seconds a device counts as keeping up a pace past the limit: half a minute more than
+/// its notice needs, so late callbacks do not hold the notice back.
+const DRIFT_HELD_MOST_SECONDS: f64 = 90.0;
 /// Seconds after the measurement starts before the feed checks for a device past the limit, for
 /// the smoothed pace to settle.
 const DRIFT_SETTLE_SECONDS: f64 = 2.0 * DRIFT_SMOOTHING_SECONDS;
@@ -168,6 +181,11 @@ impl LimitWatch {
     fn past(&self) -> bool {
         self.beyond >= DRIFT_PAST_LIMIT_BLOCKS
     }
+
+    /// The device keeps up a pace past this watch's limit.
+    fn holds(&self) -> bool {
+        self.beyond >= DRIFT_HELD_BLOCKS
+    }
 }
 
 /// Keeps a feed's queue for the mixer at [`DRIFT_TARGET_BLOCKS`] by nudging its reblocker's ratio,
@@ -196,6 +214,11 @@ struct DriftLoop {
     /// It is set when a watch finds the device past its limit, and cleared when that watch's
     /// pace comes back to the pace at the limit.
     past_limit: i32,
+    /// Seconds for which a watch [`LimitWatch::holds`], less the seconds measured since in which its
+    /// pace was back at the limit or the other watch held: below 0 for the fast watch and above 0
+    /// for the slow one, and at most [`DRIFT_HELD_MOST_SECONDS`] either way. Callbacks that arrive
+    /// late take a few seconds off it. A measurement that starts again keeps it.
+    held: f64,
 }
 
 impl DriftLoop {
@@ -244,6 +267,21 @@ impl DriftLoop {
         } else {
             self.past_limit
         };
+        if counting {
+            // While the pace is on its way up to where a watch holds, as after a pause, or on its way
+            // down from there, the time stands still.
+            let on_the_way = if self.held < 0.0 { self.fast.beyond > 0.0 } else { self.slow.beyond > 0.0 };
+            let step = if self.fast.holds() {
+                -dt
+            } else if self.slow.holds() {
+                dt
+            } else if on_the_way {
+                0.0
+            } else {
+                -self.held.clamp(-dt, dt)
+            };
+            self.held = (self.held + step).clamp(-DRIFT_HELD_MOST_SECONDS, DRIFT_HELD_MOST_SECONDS);
+        }
         let error = DRIFT_TARGET_BLOCKS - smoothed;
         self.integral = (self.integral + DRIFT_INTEGRAL_GAIN * error * dt).clamp(-MAX_RATIO_OFFSET, MAX_RATIO_OFFSET);
         // A device past the limit needs the ratio at that limit for as long as it stays past it. The
@@ -354,6 +392,9 @@ impl AudioFeed {
         });
         if self.drift.is_some() {
             self.keep_step(queued, frames_before, now);
+        }
+        if let Some(drift) = &self.drift {
+            self.stats.drift_held_ms.store((drift.held * 1000.0) as i64, Ordering::Relaxed);
         }
         let step = Tick::from_units(BLOCK_FRAMES as i64, i64::from(SAMPLE_RATE));
         let last = self.pending.len().saturating_sub(1);
@@ -537,6 +578,9 @@ mod tests {
         dropped: u32,
         /// The runs the feed had dropped and inserted halfway through.
         runs_at_half: (u64, u64),
+        /// The first notice a watch on the feed, checked once a second, gave, and the second it
+        /// gave it.
+        noticed: Option<(&'static str, f64)>,
     }
 
     /// A device `ppm` parts per million fast (negative: slow) sends callbacks of `chunk` frames to
@@ -552,6 +596,14 @@ mod tests {
     struct Disturbance {
         /// Seconds of device time from which the device sends nothing, and for how long.
         gap: Option<(f64, f64)>,
+        /// Seconds of device time at which the device gains (positive) or loses (negative) this many
+        /// seconds of audio.
+        jumps: &'static [(f64, f64)],
+        /// How often, in seconds of device time, the device sends nothing, and for how long.
+        pauses: Option<(f64, f64)>,
+        /// How often, in seconds of device time, the callbacks are held up, and for how long; they
+        /// all arrive at the end of it.
+        stalls: Option<(f64, f64)>,
         /// Each callback arrives up to this many seconds late, by an amount that varies from one
         /// callback to the next, and never before the one ahead of it.
         jitter: f64,
@@ -568,20 +620,36 @@ mod tests {
             f64::from(SAMPLE_RATE) * (1.0 + ppm * 1e-6)
         };
         let period = BLOCK_FRAMES as f64 / f64::from(SAMPLE_RATE);
-        let samples = vec![0.25f32; chunk * 2];
+        let mut samples = Vec::new();
         let (mut device, mut mixer) = (0.0, read_from);
         let (mut missing, mut dropped) = (0, 0);
-        let in_gap = |t: f64, grace: f64| d.gap.is_some_and(|(from, long)| t >= from && t < from + long + grace);
+        // The seconds left of a pause or stall at `t`, 0 outside one.
+        let left = |every: Option<(f64, f64)>, t: f64| every.map_or(0.0, |(every, long)| (long - t % every).max(0.0));
+        let in_gap = |t: f64, grace: f64| d.gap.is_some_and(|(from, long)| t >= from && t < from + long + grace) || left(d.pauses, t) > 0.0;
         // A small linear congruential generator, so the lateness is the same on every run.
         let mut seed: u32 = 0x2545_f491;
         let (mut late, mut arrived) = (0.0, 0.0f64);
         let mut runs_at_half = None;
+        let (mut watch, mut checked, mut noticed) = (drift::DriftWatch::new("a device".into(), 1, feed.stats()), 0.0, None);
+        // The frames the device sends on top of its next callbacks, or leaves out of them.
+        let (mut jumps, mut extra) = (d.jumps, 0i64);
         while device < seconds {
+            if device >= checked + 1.0 {
+                checked += 1.0;
+                watch.check();
+                noticed = noticed.or(watch.notice().map(|n| (n, checked)));
+            }
+            if let [(at, long), rest @ ..] = jumps
+                && device >= *at
+            {
+                extra += (long * f64::from(SAMPLE_RATE)) as i64;
+                jumps = rest;
+            }
             let counted = device > seconds / 2.0;
             if counted && runs_at_half.is_none() {
                 runs_at_half = Some(runs(&feed));
             }
-            let arrives = (device + late).max(arrived);
+            let arrives = (device + left(d.stalls, device) + late).max(arrived);
             if mixer <= arrives {
                 let counted = counted && !in_gap(mixer, period);
                 while audio.queued() > MIXER_KEEPS {
@@ -594,6 +662,9 @@ mod tests {
                 mixer += period;
             } else {
                 if !in_gap(device, 0.0) {
+                    let sent = (chunk as i64 + extra).max(0);
+                    extra += chunk as i64 - sent;
+                    samples.resize(sent as usize * 2, 0.25);
                     feed.push_at(&samples, Tick::from_seconds_f64(arrives));
                     arrived = arrives;
                 }
@@ -602,7 +673,7 @@ mod tests {
                 late = d.jitter * f64::from(seed >> 8) / f64::from(1u32 << 24);
             }
         }
-        DriftRun { runs_at_half: runs_at_half.unwrap_or_else(|| runs(&feed)), feed, missing, dropped }
+        DriftRun { runs_at_half: runs_at_half.unwrap_or_else(|| runs(&feed)), feed, missing, dropped, noticed }
     }
 
     fn drifting_feed(keep_in_step: bool) -> (AudioFeed, Arc<AudioOut>) {
@@ -917,6 +988,82 @@ mod tests {
         for ppm in [2000.0, -2000.0] {
             assert_past_the_limit(ppm, 480, late);
         }
+    }
+
+    #[test]
+    fn a_device_just_past_the_limit_has_a_notice() {
+        // One 0.11% off has a run about every 20 s, and one 0.101% off about every 200 s.
+        let late = Disturbance { jitter: 0.015, ..Disturbance::default() };
+        for (ppm, chunk, seconds, d) in
+            [(1100.0, 480, 400.0, Disturbance::default()), (1100.0, 1024, 400.0, late), (1010.0, 480, 1500.0, Disturbance::default())]
+        {
+            for (ppm, notice) in [(ppm, drift::RUNS_FAST), (-ppm, drift::RUNS_SLOW)] {
+                let (feed, audio) = drifting_feed(true);
+                let run = drift_run_with(feed, &audio, ppm, chunk, seconds, 0.0, d);
+                assert_eq!(run.noticed.map(|(n, _)| n), Some(notice), "{ppm} ppm, {chunk}-frame callbacks: {:?} runs", runs(&run.feed));
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_that_loses_or_gains_audio_twice_has_runs_and_no_notice() {
+        // The two are 35 s or four minutes apart. The notice says the clock is off, and it is not.
+        const CASES: [(f64, &[(f64, f64)]); 7] = [
+            (0.0, &[(100.0, -0.05), (135.0, -0.05)]),
+            (0.0, &[(100.0, -0.05), (340.0, -0.05)]),
+            (0.0, &[(100.0, -0.5), (135.0, -0.5)]),
+            (-900.0, &[(100.0, -0.05), (135.0, -0.05)]),
+            (0.0, &[(100.0, 0.05), (135.0, 0.05)]),
+            (0.0, &[(100.0, 0.05), (340.0, 0.05)]),
+            (900.0, &[(100.0, 0.05), (135.0, 0.05)]),
+        ];
+        for (ppm, jumps) in CASES {
+            let (feed, audio) = drifting_feed(true);
+            let at = jumps[1].0;
+            // The first run ends just before the second loss or gain, and counts the runs so far.
+            let first = drift_run_with(feed, &audio, ppm, 480, at, 0.0, Disturbance { jumps, ..Disturbance::default() });
+            let (drops, inserts) = runs(&first.feed);
+            assert!(if jumps[0].1 > 0.0 { drops > 0 && inserts == 0 } else { inserts > 0 && drops == 0 }, "{ppm} ppm, {jumps:?}: {drops}, {inserts}");
+            let (feed, audio) = drifting_feed(true);
+            let both = drift_run_with(feed, &audio, ppm, 480, at + 200.0, 0.0, Disturbance { jumps, ..Disturbance::default() });
+            let all = runs(&both.feed);
+            assert!(all.0 + all.1 > drops + inserts, "{ppm} ppm, {jumps:?}: runs for the second one too, {all:?}");
+            assert_eq!(both.noticed, None, "{ppm} ppm, {jumps:?}: a notice for losses or gains");
+        }
+    }
+
+    #[test]
+    fn a_device_past_the_limit_has_a_notice_though_its_callbacks_stall_or_pause() {
+        // The callbacks of 0.3 s arrive together, or the device sends nothing for 2 s, after which
+        // the measurement starts again.
+        let stalls = Disturbance { stalls: Some((30.0, 0.3)), ..Disturbance::default() };
+        let pauses = |every: f64| Disturbance { pauses: Some((every, 2.0)), ..Disturbance::default() };
+        for (ppm, d) in [(2000.0, stalls), (2000.0, pauses(45.0)), (1100.0, pauses(100.0))] {
+            for (ppm, notice) in [(ppm, drift::RUNS_FAST), (-ppm, drift::RUNS_SLOW)] {
+                let (feed, audio) = drifting_feed(true);
+                let run = drift_run_with(feed, &audio, ppm, 480, 400.0, 0.0, d);
+                assert_eq!(run.noticed.map(|(n, _)| n), Some(notice), "{ppm} ppm, stalls {:?}, pauses {:?}", d.stalls, d.pauses);
+            }
+        }
+    }
+
+    #[test]
+    fn the_time_past_the_limit_runs_down_within_it_and_past_the_other_limit() {
+        let mut drift = DriftLoop::default();
+        let blocks = f64::from(SAMPLE_RATE) / BLOCK_FRAMES as f64;
+        let mut second = 0;
+        let mut step = |made: f64| {
+            drift.update(DRIFT_TARGET_BLOCKS, made, Tick::from_seconds_f64(f64::from(second)), 1.0);
+            second += 1;
+            drift.held
+        };
+        // Half a block a second too many for two minutes, and then a second without any.
+        let fast = (0..120).map(|_| step(blocks + 0.5)).last();
+        assert_eq!(fast, Some(-DRIFT_HELD_MOST_SECONDS), "fast for longer than the most that counts");
+        assert_eq!(step(0.0), 1.0 - DRIFT_HELD_MOST_SECONDS, "slow for one second");
+        // The device keeps the mixer's pace.
+        let accurate = (0..200).map(|_| step(blocks)).last();
+        assert_eq!(accurate, Some(0.0), "neither fast nor slow for longer than the most that counts");
     }
 
     #[test]

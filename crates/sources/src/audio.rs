@@ -266,15 +266,17 @@ mod tests {
     fn a_device_whose_runs_go_on_has_a_notice_until_it_is_opened_again() {
         let io = SourceIo::new(MasterClock::new());
         let mut source = AudioInput::instance::<FakeDevice>(&Settings::new().with("device", "mic"), &io).unwrap();
-        // One run a second, and one check.
+        // One run a second, and one check, while the device keeps up its pace.
         for second in 0..NOTICE_AFTER_SECONDS {
             source.drift.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+            source.drift.stats.drift_held_ms.store(i64::from(second) * 1000, Ordering::Relaxed);
             source.produce(&io).unwrap();
             assert_eq!(source.notice(), None, "runs over {second} seconds");
         }
         source.drift.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+        source.drift.stats.drift_held_ms.store(i64::from(NOTICE_AFTER_SECONDS) * 1000, Ordering::Relaxed);
         source.produce(&io).unwrap();
-        assert_eq!(source.notice(), Some(RUNS_SLOW), "runs over 30 seconds");
+        assert_eq!(source.notice(), Some(RUNS_SLOW), "runs over a minute");
         source.update(&Settings::new().with("device", "headset"), &io).unwrap();
         source.produce(&io).unwrap();
         assert_eq!((source.notice(), source.drift.counts()), (None, (0, 0)), "another device starts at zero");
