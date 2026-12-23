@@ -1075,6 +1075,72 @@ fn a_right_click_on_a_dock_title_opens_the_dock_menu() {
     assert!(egui::Popup::is_any_open(&ctx), "the dock menu is open");
 }
 
+/// The app in Studio Mode with the program on its first scene of two, after two frames; the
+/// scenes' ids and the middles of their rows in the Scenes dock.
+fn two_scene_rows(ctx: &egui::Context, size: egui::Vec2) -> (StudioApp, [(SceneId, egui::Pos2); 2]) {
+    let mut a = app();
+    run(&mut a, ctx, "scene.add", json!({"name": "Second"})).unwrap();
+    let ids: Vec<SceneId> = a.studio().collection().scenes.iter().map(|s| s.id).collect();
+    run(&mut a, ctx, "scene.select", json!({"scene": ids[0]})).unwrap();
+    run(&mut a, ctx, "studio.toggle", json!({})).unwrap();
+    for _ in 0..2 {
+        frame_at(&mut a, ctx, size);
+    }
+    let dock = rect_of(&a.ui_inspect(ctx)["docks"][0]["rect"]);
+    let sizes = theme::sizes(ctx);
+    let first = egui::pos2(dock.center().x, dock.top() + sizes.panel_header + sizes.pad_panel.y + 10.0);
+    let second = first + egui::vec2(0.0, 20.0 + ctx.global_style().spacing.item_spacing.y);
+    (a, [(ids[0], first), (ids[1], second)])
+}
+
+#[test]
+fn only_two_primary_clicks_on_a_scene_send_it_to_the_program() {
+    use egui::PointerButton::{Middle, Primary, Secondary};
+    let size = egui::vec2(1280.0, 800.0);
+    // Without a time of its own each frame is 1/60 second after the last one, so two clicks are
+    // within the double-click delay.
+    let program_after = |first, second| {
+        let ctx = egui::Context::default();
+        let (mut a, [(on_air, _), (scene, at)]) = two_scene_rows(&ctx, size);
+        assert_eq!(a.studio().collection().program_scene, on_air);
+        frame_with(&mut a, &ctx, size, vec![Event::PointerMoved(at)]);
+        for button in [first, second] {
+            for pressed in [true, false] {
+                frame_with(&mut a, &ctx, size, vec![Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+            }
+        }
+        frame_at(&mut a, &ctx, size);
+        assert_eq!(a.studio().engine().edit_scene(), scene, "the primary click selects the scene for the preview");
+        a.studio().collection().program_scene == scene
+    };
+    assert!(program_after(Primary, Primary), "a double-click sends the scene to the program");
+    assert!(!program_after(Middle, Primary), "a middle click and a primary click leave the program as it is");
+    assert!(!program_after(Secondary, Primary), "a right-click and a primary click leave the program as it is");
+}
+
+#[test]
+fn a_scene_that_takes_a_clicked_scenes_row_needs_two_clicks_of_its_own() {
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1280.0, 800.0);
+    let (mut a, [(on_air, _), (_, at)]) = two_scene_rows(&ctx, size);
+    run(&mut a, &ctx, "scene.add", json!({"name": "Third"})).unwrap();
+    let third = a.studio().collection().scenes[2].id;
+    let click = |a: &mut StudioApp| {
+        for pressed in [true, false] {
+            let event = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame_with(a, &ctx, size, vec![event]);
+        }
+    };
+    frame_with(&mut a, &ctx, size, vec![Event::PointerMoved(at)]);
+    click(&mut a);
+    run(&mut a, &ctx, "scene.move", json!({"scene": third, "to": "up"})).unwrap();
+    frame_at(&mut a, &ctx, size);
+    click(&mut a);
+    frame_at(&mut a, &ctx, size);
+    assert_eq!(a.studio().engine().edit_scene(), third, "the second click selects the scene now in the row");
+    assert_eq!(a.studio().collection().program_scene, on_air, "one click on a scene leaves the program as it is");
+}
+
 fn names(v: &Value) -> Vec<String> {
     v.as_array().unwrap_or(&Vec::new()).iter().filter_map(|d| d["dock"].as_str().map(str::to_string)).collect()
 }
