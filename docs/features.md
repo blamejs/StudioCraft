@@ -237,7 +237,9 @@ or Ease in and out.
 ### Studio mode
 
 In studio mode you edit a preview scene beside the program scene. You then send the preview to
-the program with the chosen transition, or with a quick cut or fade.
+the program with the chosen transition, or with a quick cut or fade. A double-click on a scene in
+the Scenes dock also sends it to the program with the chosen transition. Both clicks must be on
+that scene and with the primary mouse button.
 
 ## Audio
 
