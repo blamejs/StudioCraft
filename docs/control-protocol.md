@@ -513,6 +513,12 @@ is required. The outputs are renamed this way:
   renames are waiting to be written, and while another marker is being added to or renamed in the
   take at the same moment, the rename is an error for the take.
 
+Each marker of a timeline file has an id in its metadata (`studiocraft.marker_id`). The rename finds
+the marker by that id, its time and its old name, so it is found after another app has added,
+deleted or reordered other markers. When another app has dropped the marker's id, the rename is
+made only when the file still has as many markers as StudioCraft wrote, the marker is still in its
+place in the list, and no other marker has its name and time.
+
 It returns `{"index", "name", "seconds", "recording", "stream_copy", "audio_tracks"}` as
 `marker.list` lists the marker, with `recording`, `stream_copy` and `audio_tracks` each
 `{"seconds"}` when that output has the new name, `{"error"}` when it does not, or `null` when the

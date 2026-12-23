@@ -580,22 +580,53 @@ fn not_done(what: &str, results: &Results) -> Option<String> {
     (!causes.is_empty()).then(|| format!("{what} ({})", causes.join("; ")))
 }
 
-/// The `marked_range` of each marker of the timeline written for `ended`, in order.
-pub(crate) fn marker_ranges(ended: &Ended) -> Vec<Value> {
-    let v = timeline(ended);
-    let markers = v.pointer("/tracks/markers").and_then(Value::as_array);
-    markers.map(|ms| ms.iter().map(|m| m["marked_range"].clone()).collect()).unwrap_or_default()
+/// The markers of the timeline written for `ended`, in order.
+pub(crate) fn file_markers(ended: &Ended) -> Vec<Value> {
+    let mut v = timeline(ended);
+    match v.pointer_mut("/tracks/markers").map(Value::take) {
+        Some(Value::Array(markers)) => markers,
+        _ => Vec::new(),
+    }
 }
 
-/// Rename the marker at `index` of the timeline file `path`, named `old`, to `name`, and write
-/// the file again through a temporary file and a rename. `ranges` holds each marker's
-/// `marked_range` as the file was written ([`marker_ranges`]). The file's size is checked before
-/// it is read. A file that has no marker named `old` at that place, or another number of markers,
-/// or the marker at another time, as after it was changed in another app, is an error, and the
-/// file is left as it is. So is a file that changed after it was read, as when another app saved
-/// it meanwhile ([`studiocraft_audio_tracks::replace::replace_unchanged`]). A marker that is
-/// already named `name` is not written again.
-pub(crate) fn rename_in_timeline(path: &Path, ranges: &[Value], index: usize, old: &str, name: &str) -> Result<(), String> {
+/// The id [`timeline`] gave the timeline marker `m`: it stays with the marker when another app
+/// puts the markers in another order. `None` for a marker of another app, or of one that does not
+/// keep the metadata.
+fn marker_id(m: &Value) -> Option<&str> {
+    m.pointer("/metadata/studiocraft/marker_id").and_then(Value::as_str)
+}
+
+/// Where the marker `written[index]`, now named `old`, is in the `markers` of its timeline file:
+/// the one marker with its id, that name and its time. When no marker has its id, as after another
+/// app dropped it, the file must have as many markers as were written, with a marker without an id
+/// in the old place and no other one with that name and time.
+fn place_in_timeline(markers: &[Value], written: &[Value], index: usize, old: &str) -> Result<usize, String> {
+    let gone = || format!("the timeline has no marker {old:?} in that place");
+    let own = written.get(index).ok_or_else(gone)?;
+    let has_id = markers.iter().any(|m| marker_id(m) == marker_id(own));
+    let same_id = |m: &Value| !has_id || marker_id(m) == marker_id(own);
+    let matches = |m: &Value| m["name"].as_str() == Some(old) && m["marked_range"] == own["marked_range"] && same_id(m);
+    let mut found = markers.iter().enumerate().filter(|(_, m)| matches(m)).map(|(i, _)| i);
+    let place = found.next().ok_or_else(gone)?;
+    if found.next().is_some() {
+        return Err(format!("the timeline has more than one marker {old:?} in that place"));
+    }
+    let other = markers.get(place).and_then(marker_id).is_some();
+    if !has_id && (other || markers.len() != written.len() || place != index) {
+        return Err(gone());
+    }
+    Ok(place)
+}
+
+/// Rename the marker `written[index]` of the timeline file `path`, now named `old`, to `name`, and
+/// write the file again through a temporary file and a rename. `written` holds the markers as the
+/// file was first written ([`file_markers`]). The file's size is checked before it is read. A
+/// file in which that marker is not found ([`place_in_timeline`]), as after it was changed in
+/// another app, is an error, and the file is left as it is. So is a file that changed after it was
+/// read, as when another app saved it meanwhile
+/// ([`studiocraft_audio_tracks::replace::replace_unchanged`]). A marker that is already named
+/// `name` is not written again.
+pub(crate) fn rename_in_timeline(path: &Path, written: &[Value], index: usize, old: &str, name: &str) -> Result<(), String> {
     use std::io::Read;
     let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let meta = std::fs::symlink_metadata(path).map_err(|e| at(&e))?;
@@ -614,16 +645,14 @@ pub(crate) fn rename_in_timeline(path: &Path, ranges: &[Value], index: usize, ol
         return Err(too_large());
     }
     let mut v: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
-    let markers = v.pointer("/tracks/markers").and_then(Value::as_array);
-    let same = markers.is_some_and(|ms| ms.len() == ranges.len() && ms.get(index).map(|m| &m["marked_range"]) == ranges.get(index));
-    let slot = v.pointer_mut(&format!("/tracks/markers/{index}/name")).filter(|n| same && n.as_str() == Some(old));
-    let Some(slot) = slot else {
-        return Err(at(&format!("the timeline has no marker {old:?} in that place")));
-    };
+    let markers = v.pointer("/tracks/markers").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let place = place_in_timeline(markers, written, index, old).map_err(|e| at(&e))?;
     if old == name {
         return Ok(());
     }
-    *slot = Value::String(name.to_string());
+    if let Some(slot) = v.pointer_mut(&format!("/tracks/markers/{place}/name")) {
+        *slot = Value::String(name.to_string());
+    }
     let out = serde_json::to_vec_pretty(&v).map_err(|e| at(&e))?;
     #[cfg(test)]
     if let Some(save) = BEFORE_TIMELINE_WRITE.with(std::cell::Cell::get) {
@@ -677,7 +706,8 @@ fn time_range(start: i64, duration: i64, rate: FrameRate) -> Value {
 /// ([`Ended::opening`]) are left out of the clip, and the markers are placed in the file. A file
 /// that ends before the last of those frames ([`Ended::last_frame`]) ends the clip there too. A
 /// marker after the last frame is put on the last frame, and one before the file's start on its
-/// first.
+/// first. Each marker's metadata holds its id ([`marker_id`]): the recording's file name and the
+/// marker's number in it.
 pub(crate) fn timeline(ended: &Ended) -> Value {
     let rate = ended.rate.sane();
     let file = ended.recording.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -726,14 +756,15 @@ pub(crate) fn timeline(ended: &Ended) -> Value {
     let markers: Vec<Value> = ended
         .markers
         .iter()
-        .map(|m| {
+        .zip(1_usize..)
+        .map(|(m, number)| {
             json!({
                 "OTIO_SCHEMA": "Marker.2",
                 "name": m.name,
                 "comment": "",
                 "color": "GREEN",
                 "marked_range": time_range(rate.frame_at(in_recording(ended.written.as_ref(), m.at)).saturating_sub(before).clamp(0, frames - 1), 0, rate),
-                "metadata": {},
+                "metadata": {"studiocraft": {"marker_id": format!("{file}/{number}")}},
             })
         })
         .collect();
@@ -804,7 +835,8 @@ pub(crate) struct RecordingMarkers {
     /// Copies of streams that stopped with markers, until their files are finished.
     copies_finishing: Vec<Ended>,
     writes: Vec<(PathBuf, JoinHandle<Result<(PathBuf, Vec<Value>), String>>)>,
-    /// Each recording or copy of the session whose timeline was written, the timeline file, and
+    /// Each recording or copy of the session whose timeline was written, the timeline file, and its
+    /// markers ([`file_markers`]), which a rename finds in the file by the id and
     /// the `marked_range` of each marker as it was written.
     timelines: Vec<(PathBuf, PathBuf, Vec<Value>)>,
 }
@@ -926,7 +958,7 @@ impl Studio {
             ended.last_frame = self.outputs.copy_last_video(&ended.recording).map(|ns| tick_of(Duration::from_nanos(ns)));
         }
         let recording = ended.recording.clone();
-        match std::thread::Builder::new().name("recording-markers".into()).spawn(move || write_timeline(&ended).map(|p| (p, marker_ranges(&ended)))) {
+        match std::thread::Builder::new().name("recording-markers".into()).spawn(move || write_timeline(&ended).map(|p| (p, file_markers(&ended)))) {
             Ok(h) => self.recording_markers.writes.push((recording, h)),
             Err(e) => self.notices.push(Notice::new("The markers could not be saved: {error}", vec![("error", e.to_string())], true)),
         }
@@ -1536,10 +1568,10 @@ mod tests {
             failed: None,
         };
         let path = write_timeline(&ended).unwrap();
-        let ranges = marker_ranges(&ended);
-        assert_eq!(ranges.len(), 2);
-        assert!(rename_in_timeline(&path, &ranges, 2, "Goal", "Kickoff").unwrap_err().contains("no marker"), "an index past the markers");
-        rename_in_timeline(&path, &ranges, 1, "Goal", "Kickoff").unwrap();
+        let written = file_markers(&ended);
+        assert_eq!(written.len(), 2);
+        assert!(rename_in_timeline(&path, &written, 2, "Goal", "Kickoff").unwrap_err().contains("no marker"), "an index past the markers");
+        rename_in_timeline(&path, &written, 1, "Goal", "Kickoff").unwrap();
         let files: Vec<String> = dir.path().read_dir().unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(files, ["take.otio"], "no temporary file is left");
         // The first marker was deleted in another app, and the next one, with the same name, moved
@@ -1549,22 +1581,127 @@ mod tests {
         v.pointer_mut("/tracks/markers/0/name").map(|n| *n = json!("Goal")).unwrap();
         let shifted = serde_json::to_vec_pretty(&v).unwrap();
         std::fs::write(&path, &shifted).unwrap();
-        assert!(rename_in_timeline(&path, &ranges, 0, "Goal", "Kickoff").unwrap_err().contains("no marker"));
+        assert!(rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap_err().contains("no marker"));
         assert_eq!(std::fs::read(&path).unwrap(), shifted);
         // The same count of markers, with the marker at another time.
         let moved = Ended { markers: vec![Marker { at: t(500), name: "Goal".into() }, Marker { at: t(900), name: "Goal".into() }], ..ended };
         std::fs::write(&path, serde_json::to_vec_pretty(&timeline(&moved)).unwrap()).unwrap();
-        assert!(rename_in_timeline(&path, &ranges, 0, "Goal", "Kickoff").unwrap_err().contains("no marker"));
+        assert!(rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap_err().contains("no marker"));
         let text = dir.path().join("text.otio");
         std::fs::write(&text, b"not a timeline").unwrap();
-        assert!(rename_in_timeline(&text, &ranges, 0, "Goal", "Kickoff").is_err());
+        assert!(rename_in_timeline(&text, &written, 0, "Goal", "Kickoff").is_err());
         assert_eq!(std::fs::read(&text).unwrap(), b"not a timeline");
         let big = dir.path().join("big.otio");
         std::fs::File::create(&big).unwrap().set_len(MAX_TIMELINE_BYTES + 1).unwrap();
-        let e = rename_in_timeline(&big, &ranges, 0, "Goal", "Kickoff").unwrap_err();
+        let e = rename_in_timeline(&big, &written, 0, "Goal", "Kickoff").unwrap_err();
         assert!(e.ends_with(&format!("larger than {MAX_TIMELINE_BYTES} bytes")), "{e}");
-        assert!(rename_in_timeline(dir.path(), &ranges, 0, "Goal", "Kickoff").unwrap_err().ends_with("not a file"));
-        assert!(rename_in_timeline(&dir.path().join("none.otio"), &ranges, 0, "Goal", "Kickoff").is_err());
+        assert!(rename_in_timeline(dir.path(), &written, 0, "Goal", "Kickoff").unwrap_err().ends_with("not a file"));
+        assert!(rename_in_timeline(&dir.path().join("none.otio"), &written, 0, "Goal", "Kickoff").is_err());
+    }
+
+    /// A written timeline with the markers "Goal" and "Goal" on frame 3 and "Save" on frame 15,
+    /// after another app gave each a comment, "a", "b" and "c", and then made `change` to the list.
+    /// The file and the markers as they were written.
+    fn edited_timeline(dir: &Path, change: impl FnOnce(&mut Vec<Value>)) -> (PathBuf, Vec<Value>) {
+        let marker = |ms, name: &str| Marker { at: t(ms), name: name.into() };
+        let ended = Ended {
+            recording: dir.join("take.mkv"),
+            rate: FrameRate::new(30, 1),
+            length: t(1000),
+            written: None,
+            opening: Tick(0),
+            last_frame: None,
+            markers: vec![marker(100, "Goal"), marker(110, "Goal"), marker(500, "Save")],
+            failed: None,
+        };
+        let path = write_timeline(&ended).unwrap();
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let markers = v.pointer_mut("/tracks/markers").and_then(Value::as_array_mut).unwrap();
+        for (m, comment) in markers.iter_mut().zip(["a", "b", "c"]) {
+            m["comment"] = json!(comment);
+        }
+        change(markers);
+        std::fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        (path, file_markers(&ended))
+    }
+
+    /// The comment and the name of each marker of the timeline file `path`.
+    fn comments_and_names(path: &Path) -> Vec<String> {
+        let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let text = |m: &Value| format!("{} {}", m["comment"].as_str().unwrap(), m["name"].as_str().unwrap());
+        v["tracks"]["markers"].as_array().unwrap().iter().map(text).collect()
+    }
+
+    #[test]
+    fn a_marker_is_renamed_by_its_id_after_another_app_changed_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two markers with one name on one frame, in the other order.
+        let (path, written) = edited_timeline(dir.path(), |ms| ms.swap(0, 1));
+        rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap();
+        assert_eq!(comments_and_names(&path), ["b Goal", "a Kickoff", "c Save"]);
+        // The first one was deleted, and one without an id was added at the start.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| {
+            ms[0]["metadata"] = json!({});
+            ms[0]["comment"] = json!("new");
+        });
+        let before = comments_and_names(&path);
+        let e = rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap_err();
+        assert!(e.ends_with("the timeline has more than one marker \"Goal\" in that place"), "{e}");
+        assert_eq!(comments_and_names(&path), before, "neither of the others is taken for the deleted one");
+        rename_in_timeline(&path, &written, 1, "Goal", "Kickoff").unwrap();
+        assert_eq!(comments_and_names(&path), ["new Goal", "b Kickoff", "c Save"]);
+        // The first one was deleted, so the second one is in its place, and one was added at the end.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| {
+            ms.remove(0);
+            ms.push(json!({"name": "New", "comment": "new"}));
+        });
+        let e = rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap_err();
+        assert!(e.ends_with("the timeline has no marker \"Goal\" in that place"), "{e}");
+        assert_eq!(comments_and_names(&path), ["b Goal", "c Save", "new New"]);
+        // The first one was deleted, so the list is shorter.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| drop(ms.remove(0)));
+        rename_in_timeline(&path, &written, 2, "Save", "Final save").unwrap();
+        assert_eq!(comments_and_names(&path), ["b Goal", "c Final save"]);
+        // The marker was copied in its place, id and all: which of the two was meant is unknown.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| ms.push(ms[2].clone()));
+        let e = rename_in_timeline(&path, &written, 2, "Save", "Final save").unwrap_err();
+        assert!(e.ends_with("the timeline has more than one marker \"Save\" in that place"), "{e}");
+        assert_eq!(comments_and_names(&path), ["a Goal", "b Goal", "c Save", "c Save"]);
+    }
+
+    #[test]
+    fn a_timeline_whose_ids_were_dropped_is_renamed_only_in_a_marker_that_is_certain() {
+        fn drop_ids(ms: &mut [Value]) {
+            ms.iter_mut().for_each(|m| m["metadata"] = json!({}));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| drop_ids(ms));
+        let e = rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap_err();
+        assert!(e.ends_with("the timeline has more than one marker \"Goal\" in that place"), "{e}");
+        rename_in_timeline(&path, &written, 2, "Save", "Final save").unwrap();
+        assert_eq!(comments_and_names(&path), ["a Goal", "b Goal", "c Final save"]);
+        // One marker lost its id and the others kept theirs.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, written) = edited_timeline(dir.path(), |ms| drop_ids(&mut ms[2..]));
+        rename_in_timeline(&path, &written, 2, "Save", "Final save").unwrap();
+        assert_eq!(comments_and_names(&path), ["a Goal", "b Goal", "c Final save"]);
+        // Another number of markers, or the marker at another place in the list.
+        let changes: [fn(&mut Vec<Value>); 2] = [|ms| ms.push(json!({"name": "New"})), |ms| ms.swap(1, 2)];
+        for change in changes {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, written) = edited_timeline(dir.path(), |ms| {
+                drop_ids(ms);
+                change(ms);
+            });
+            let before = std::fs::read(&path).unwrap();
+            let e = rename_in_timeline(&path, &written, 2, "Save", "Final save").unwrap_err();
+            assert!(e.ends_with("the timeline has no marker \"Save\" in that place"), "{e}");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]
@@ -1581,7 +1718,7 @@ mod tests {
             failed: None,
         };
         let path = write_timeline(&ended).unwrap();
-        let ranges = marker_ranges(&ended);
+        let written = file_markers(&ended);
         // Another app saves the file after the rename read and checked it.
         fn save(path: &Path) {
             let mut v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -1589,7 +1726,7 @@ mod tests {
             std::fs::write(path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
         }
         BEFORE_TIMELINE_WRITE.with(|b| b.set(Some(save)));
-        let e = rename_in_timeline(&path, &ranges, 0, "Goal", "Kickoff");
+        let e = rename_in_timeline(&path, &written, 0, "Goal", "Kickoff");
         BEFORE_TIMELINE_WRITE.with(|b| b.set(None));
         let e = e.unwrap_err();
         assert!(e.contains("changed after it was read"), "{e}");
@@ -1598,7 +1735,7 @@ mod tests {
         let files: Vec<String> = dir.path().read_dir().unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(files, ["take.otio"], "no temporary file is left");
         // Without a save in between, the rename goes through.
-        rename_in_timeline(&path, &ranges, 0, "Goal", "Kickoff").unwrap();
+        rename_in_timeline(&path, &written, 0, "Goal", "Kickoff").unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!((&v["name"], &v["tracks"]["markers"][0]["name"]), (&json!("Edited"), &json!("Kickoff")));
     }
