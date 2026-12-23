@@ -123,8 +123,7 @@ pub fn label(choice: &Preference, listed: &[Candidate]) -> String {
 
 /// A notice about the adapter choice, translated when it is shown.
 pub fn notice_msg(n: &Notice) -> Msg {
-    let n = studiocraft_studio::gpu_notice(n);
-    Msg::new(n.template, n.args)
+    Msg::from(studiocraft_studio::gpu_notice(n))
 }
 
 #[cfg(test)]

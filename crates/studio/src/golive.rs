@@ -300,6 +300,25 @@ pub(crate) fn prints(p: &Profile, held: &HashMap<String, String>) -> HashMap<Str
     p.stream.destinations.iter().filter_map(|d| destination_key(p, held, d).map(|k| (d.id.clone(), print(&d.server, k)))).collect()
 }
 
+/// The id and fingerprint of each destination of `p` that is on, with the key trimmed as the stream
+/// sends it. The fingerprint is `None` for a held key not set for this session.
+fn enabled_prints<'a>(p: &'a Profile, held: &'a HashMap<String, String>) -> impl Iterator<Item = (&'a str, Option<u64>)> {
+    let on = p.stream.destinations.iter().filter(|d| d.enabled);
+    on.map(|d| (d.id.as_str(), destination_key(p, held, d).map(|k| print(&d.server, k.trim()))))
+}
+
+/// What a start of the stream is asked to send to: the fingerprint of each destination of `p` that
+/// is on, by id.
+pub(crate) fn start_prints(p: &Profile, held: &HashMap<String, String>) -> HashMap<String, Option<u64>> {
+    enabled_prints(p, held).map(|(id, print)| (id.to_string(), print)).collect()
+}
+
+/// Whether the destinations of `p` that are on are still those of `asked`, from [`start_prints`].
+/// Ids are unique within a profile.
+pub(crate) fn same_start(asked: &HashMap<String, Option<u64>>, p: &Profile, held: &HashMap<String, String>) -> bool {
+    enabled_prints(p, held).count() == asked.len() && enabled_prints(p, held).all(|(id, print)| asked.get(id) == Some(&print))
+}
+
 /// `text` cut to [`MAX_ERROR_CHARS`] characters.
 fn clip(text: &str) -> String {
     match text.char_indices().nth(MAX_ERROR_CHARS) {
@@ -389,7 +408,7 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
             out.push(item(Check::Problem, "The stream key of destination {name} is not entered for this session", vec![]));
             continue;
         };
-        let target = Target { id: d.id.clone(), server: d.server.clone(), key: key.to_string(), enabled: true };
+        let target = Target { id: d.id.clone(), server: d.server.clone(), key: key.to_string(), enabled: true, encoder: None };
         if let Err(e) = target.check() {
             // Without a key, the address must end with the stream's name; the key is named as
             // missing only when the address works with one.
@@ -599,7 +618,7 @@ mod tests {
     use studiocraft_plugin::{Cause, Failure};
 
     fn dest(id: &str, server: &str, key: KeyRef, enabled: bool) -> Destination {
-        Destination { id: id.into(), name: String::new(), enabled, server: server.into(), key, service: String::new() }
+        Destination { id: id.into(), enabled, server: server.into(), key, ..Destination::default() }
     }
 
     fn state(id: &str, status: DestinationStatus) -> DestinationState {

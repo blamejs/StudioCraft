@@ -37,6 +37,8 @@ use studiocraft_engine::mixer::{LoudnessReading, Mixer, MixerCmd};
 use studiocraft_engine::scheduler::Scheduler;
 use studiocraft_engine::{CanvasSize, Command, Engine, EngineError, PauseValues, RuntimeAction, SourceSize};
 use studiocraft_media::clock::{MasterClock, duration_of, tick_of};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_media::mix::{BlockLevels, Levels};
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::{EncoderStats, RenderStats, Snapshot};
@@ -57,6 +59,7 @@ pub use outputs::{
 };
 pub use pause::{countdown_text, media_extensions as pause_media_extensions, paused_text};
 pub use studiocraft_audio_tracks::{State as AudioTracksState, Status as AudioTracksStatus, StopReason as AudioTracksStopReason};
+pub use studiocraft_outputs::encoders::HARDWARE as HARDWARE_ENCODER;
 pub use studiocraft_outputs::stream::diagnose;
 pub use studiocraft_outputs::stream::ingests;
 pub use studiocraft_platform::PlatformError;
@@ -85,6 +88,26 @@ pub enum StudioError {
     CaptureTimeout(Duration),
     #[error("the picture could not be encoded: {0}")]
     Image(String),
+    /// A failure whose text carries a value, which the interface translates.
+    #[error("{0}")]
+    Message(Message),
+}
+
+/// The error as a message the interface translates. The text of [`StudioError::Output`] is looked
+/// up whole, so one with a value in it is shown in English.
+impl From<StudioError> for Message {
+    fn from(e: StudioError) -> Message {
+        match e {
+            StudioError::Engine(e) => e.into(),
+            StudioError::Plugin(e) => e.into(),
+            StudioError::Message(m) => m,
+            StudioError::Gpu(why) => message!("the graphics device is not available: {error}", error = why),
+            StudioError::CaptureTimeout(after) => message!("no picture arrived within {ms} ms", ms = after.as_millis()),
+            StudioError::Image(why) => message!("the picture could not be encoded: {error}", error = why),
+            StudioError::Output(text) => Message::plain(text),
+            e @ (StudioError::NoGpu | StudioError::NoPreview | StudioError::CaptureBusy) => Message::plain(e.to_string()),
+        }
+    }
 }
 
 /// What the interface does for a command the studio itself does not carry out.
@@ -95,45 +118,53 @@ pub enum UiAction {
 }
 
 /// A message for the status bar or a notification: an English template with `{name}`
-/// placeholders and their values. The interface translates the template when it shows it.
+/// placeholders and their values. The interface translates the template, and each value that is a
+/// [`Message`], when it shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub template: &'static str,
-    pub args: Vec<(&'static str, String)>,
+    pub args: Vec<(&'static str, message::Value)>,
     pub error: bool,
 }
 
 impl Notice {
+    /// A notice whose values are names, numbers or texts shown as they are.
     pub fn new(template: &'static str, args: Vec<(&'static str, String)>, error: bool) -> Notice {
-        Notice { template, args, error }
+        Notice { template, args: args.into_iter().map(|(name, value)| (name, value.into())).collect(), error }
     }
 
-    /// A message with no template of its own, such as an error text from another crate.
+    /// An error notice whose `{error}` is `why`, translated on its own.
+    pub fn failed(template: &'static str, why: impl Into<Message>) -> Notice {
+        Notice::new(template, Vec::new(), true).with("error", why.into())
+    }
+
+    /// An error with no words around it, translated on its own.
+    pub fn error(why: impl Into<Message>) -> Notice {
+        Notice::new("{text}", Vec::new(), true).with("text", why.into())
+    }
+
+    /// A text shown as it is, such as one from a script.
     pub fn plain(text: impl Into<String>, error: bool) -> Notice {
         Notice::new("{text}", vec![("text", text.into())], error)
     }
 
+    /// This notice with the placeholder `name` standing for `value`, which can be a message.
+    #[must_use]
+    pub fn with(mut self, name: &'static str, value: impl Into<message::Value>) -> Notice {
+        self.args.push((name, value.into()));
+        self
+    }
+
     /// The message in English, with the values filled in.
     pub fn text(&self) -> String {
-        let mut out = String::with_capacity(self.template.len());
-        let mut rest = self.template;
-        while let Some(open) = rest.find('{') {
-            out.push_str(&rest[..open]);
-            let after = &rest[open + 1..];
-            let value = after.find('}').and_then(|close| Some((close, self.args.iter().find(|(k, _)| *k == &after[..close])?)));
-            match value {
-                Some((close, (_, v))) => {
-                    out.push_str(v);
-                    rest = &after[close + 1..];
-                }
-                None => {
-                    out.push('{');
-                    rest = after;
-                }
-            }
-        }
-        out.push_str(rest);
-        out
+        Message::from(self.clone()).to_string()
+    }
+}
+
+/// The notice as a message the interface translates.
+impl From<Notice> for Message {
+    fn from(n: Notice) -> Message {
+        Message::new(n.template, n.args)
     }
 }
 
@@ -763,7 +794,7 @@ impl Studio {
                 v.thumbnail_views = Some(views);
             }
             while let Some(e) = v.shared.errors.pop() {
-                self.notices.push(Notice::plain(e.to_string(), true));
+                self.notices.push(Notice::error(e));
             }
         }
         self.monitor.poll(&mut self.mixer, &mut self.notices);
@@ -836,7 +867,7 @@ impl Studio {
                 self.restart_video();
             }
             Err(e) => {
-                self.notices.push(Notice::new("No graphics device could be opened again: {error}", vec![("error", e.to_string())], true));
+                self.notices.push(Notice::failed("No graphics device could be opened again: {error}", e));
                 loss.retry_at = Some(Instant::now() + GPU_RETRY);
             }
         }
@@ -875,7 +906,7 @@ impl Studio {
         let failed = if self.safe_mode { Vec::new() } else { self.sources.sync(c, self.engine.registry()) };
         for (id, problem) in failed {
             let name = c.source(id).map_or_else(|| id.to_string(), |s| s.name.clone());
-            self.notices.push(Notice::new("{name}: {problem}", vec![("name", name), ("problem", problem.to_string())], true));
+            self.notices.push(wiring::problem(&name, problem));
         }
         let program = c.program_scene;
         let quick = self.quick.take();
@@ -1187,7 +1218,7 @@ impl Studio {
             return Err(StudioError::Engine(EngineError::Invalid("the pause screen can't start in Safe Mode; leave Safe Mode first".into())));
         }
         if let Some(m) = values.media.as_deref().filter(|m| !m.is_empty()) {
-            pause::media_kind(self.engine.registry(), m).map_err(|e| StudioError::Engine(EngineError::Invalid(e)))?;
+            pause::media_kind(self.engine.registry(), m).map_err(StudioError::Message)?;
         }
         let now_ms = self.now_ms();
         let canvas = self.canvas();
@@ -1205,7 +1236,7 @@ impl Studio {
                 l.set_media(self.engine.registry(), self.clock, &state.settings.media, &mut problems);
                 l.look.clone_from(&state.settings);
                 for p in problems {
-                    self.notices.push(Notice::new(pause::MEDIA_NOTICE, vec![("error", p)], true));
+                    self.notices.push(Notice::failed(pause::MEDIA_NOTICE, p));
                 }
             }
             if hold != held {
@@ -1236,15 +1267,13 @@ impl Studio {
                 l.set_canvas(&state.settings, canvas);
                 l.set_text(self.engine.registry(), self.clock, &state.settings, canvas, state.text(now_ms).as_deref());
                 l.look.clone_from(&state.settings);
-                (Some(l), problems)
+                (Ok(l), problems)
             }
             None => pause::Layers::start(self.engine.registry(), self.clock, &state.settings, canvas, state.text(now_ms).as_deref()),
         };
-        let Some(layers) = layers else {
-            return Err(StudioError::Output(format!("the pause screen could not start: {}", problems.join("; "))));
-        };
+        let layers = layers.map_err(|e| StudioError::Message(message!("the pause screen could not start: {error}").with("error", e)))?;
         for p in problems {
-            self.notices.push(Notice::new(pause::MEDIA_NOTICE, vec![("error", p)], true));
+            self.notices.push(Notice::failed(pause::MEDIA_NOTICE, p));
         }
         let hold = state.settings.mute_scene;
         self.pause_layers = Some(layers);
@@ -1300,7 +1329,8 @@ impl Studio {
     /// Whether the program is paused, since when, the countdown, and the settings the running pause uses.
     pub fn pause_json(&self) -> Value {
         let layers = self.pause_layers.as_ref();
-        let (media_error, text_error) = (layers.and_then(pause::Layers::media_error), layers.and_then(pause::Layers::text_error));
+        let english = |e: Option<Message>| e.map(|m| m.to_string());
+        let (media_error, text_error) = (english(layers.and_then(pause::Layers::media_error)), english(layers.and_then(pause::Layers::text_error)));
         self.pause.as_ref().map_or_else(|| json!({"paused": false}), |p| p.json(self.now_ms(), media_error.as_deref(), text_error.as_deref()))
     }
 
@@ -1347,7 +1377,7 @@ impl Studio {
         let seen: PauseSeen = (state.remaining_ms(now_ms).map(|ms| ms.div_ceil(1000)), state.reached, state.total_s, canvas, layers.sizes());
         if self.pause_seen.as_ref() == Some(&seen) {
             for (template, e) in layers.untold_errors() {
-                self.notices.push(Notice::new(template, vec![("error", e)], true));
+                self.notices.push(Notice::failed(template, e));
             }
             return;
         }
@@ -1356,7 +1386,7 @@ impl Studio {
         layers.set_canvas(&state.settings, canvas);
         layers.set_text(self.engine.registry(), self.clock, &state.settings, canvas, state.text(now_ms).as_deref());
         for (template, e) in layers.untold_errors() {
-            self.notices.push(Notice::new(template, vec![("error", e)], true));
+            self.notices.push(Notice::failed(template, e));
         }
         self.pause_seen = Some(seen);
         if placed_changed {
@@ -1373,7 +1403,7 @@ impl Studio {
         let compositor = match Compositor::new(gpu, vs.base_width, vs.base_height) {
             Ok(c) => c,
             Err(e) => {
-                self.notices.push(Notice::plain(StudioError::Gpu(e.to_string()).to_string(), true));
+                self.notices.push(Notice::failed("the graphics device is not available: {error}", e));
                 return;
             }
         };
@@ -1463,9 +1493,14 @@ impl Studio {
         self.sources.io(id).is_some_and(|io| io.video.notify_published(tx))
     }
 
-    /// Why a source is not working, if it is not.
+    /// Why a source is not working, if it is not, in English.
     pub fn source_error(&self, id: SourceId) -> Option<String> {
         self.sources.error(id)
+    }
+
+    /// [`Studio::source_error`] with its values apart, for the interface to translate.
+    pub fn source_error_message(&self, id: SourceId) -> Option<studiocraft_media::message::Message> {
+        self.sources.error_message(id)
     }
 
     /// A note a working source shows beside its picture, in English. It is not an error.
@@ -1669,7 +1704,7 @@ impl Studio {
             }
             Ok(_) => {}
             Err(e) => {
-                self.notices.push(Notice::new("The scenes could not be laid out for the new canvas: {error}", vec![("error", e.to_string())], true));
+                self.notices.push(Notice::failed("The scenes could not be laid out for the new canvas: {error}", e));
             }
         }
         self.engine.seal_history();
@@ -1752,7 +1787,7 @@ impl Studio {
             }
             Ok(_) => {}
             Err(e) => {
-                self.notices.push(Notice::new("The scenes could not be laid out for the new canvas: {error}", vec![("error", e.to_string())], true));
+                self.notices.push(Notice::failed("The scenes could not be laid out for the new canvas: {error}", e));
             }
         }
         self.engine.seal_history();
@@ -1834,7 +1869,8 @@ impl Studio {
         let vs = self.profile.video.sanitized();
         let mut sinks = self.outputs.video_sinks();
         sinks.extend(self.virtual_camera_sink());
-        let target = (!sinks.is_empty()).then(|| studiocraft_render::EncodeTarget { width: vs.output_width, height: vs.output_height, sinks });
+        let held = self.outputs.video_held();
+        let target = (!sinks.is_empty()).then(|| studiocraft_render::EncodeTarget { width: vs.output_width, height: vs.output_height, sinks, held });
         v.shared.encode.publish(target);
     }
 
@@ -1856,7 +1892,7 @@ impl Studio {
         let canvas = self.canvas();
         let target = self.scope_feed.as_ref().map(|f| {
             let (width, height) = scope_size(canvas, f.max_width, f.max_height);
-            studiocraft_render::EncodeTarget { width, height, sinks: vec![Arc::clone(&f.sink)] }
+            studiocraft_render::EncodeTarget { width, height, sinks: vec![Arc::clone(&f.sink)], held: 0 }
         });
         v.shared.scope.publish(target);
     }

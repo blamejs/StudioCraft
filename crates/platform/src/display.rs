@@ -158,7 +158,11 @@ fn pixels(width: u32, height: u32, scale: f32) -> (u32, u32) {
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn fill(frame: &mut VideoFrame, width: u32, height: u32, rgba: &[u8]) -> Result<(), PlatformError> {
     if !frame.reshape(width, height, studiocraft_media::video::PixelFormat::Rgba8) || frame.data.len() != rgba.len() {
-        return Err(PlatformError::Failed(format!("a {width} x {height} picture could not be used")));
+        return Err(PlatformError::Message(studiocraft_media::message!(
+            "a {width} x {height} picture could not be used",
+            width = width,
+            height = height
+        )));
     }
     frame.data.copy_from_slice(rgba);
     Ok(())

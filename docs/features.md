@@ -638,13 +638,14 @@ connection to {name}; reconnecting" when a destination that is still trying lose
 and "Reconnected to {name}" when it is live again. Each destination gets at most one loss notice a
 minute (StudioCraft's own value), and a reconnect notice only after a loss notice; `session.events`
 keeps every lost connection.
-Each try looks the server's name up again, so a changed DNS record is used on the next try. A try
-waits at most 10 s for the lookup and then counts as a failed try, and stopping a destination or
-the stream does not wait for a lookup. The system may keep working on a lookup it never answers;
-each destination has at most two lookups outstanding and StudioCraft at most 32, and a try that
-finds either limit reached starts no lookup and counts as failed. An answer that arrives after its
-try gave up is not used. A server given as an IP address is not looked up, so these limits do not
-apply to it.
+Each try asks the system to look the server's name up again. The system and the DNS server can
+answer from a cache, so a changed DNS record is used on the first try after the cached answer
+expires. A try waits at most 10 s for the lookup and then counts as a failed try, and stopping a
+destination or the stream does not wait for a lookup. The system may keep working on a lookup it
+never answers; each destination has at most two lookups outstanding and StudioCraft at most 32, and
+a try that finds either limit reached starts no lookup and counts as failed. An answer that arrives
+after its try gave up is not used. A server given as an IP address is not looked up, so these limits
+do not apply to it.
 Before trying again, a destination asks the system whether it has a network route to the server.
 The check sends nothing. For a server given as an IP address with no route, the destination shows
 "Waiting for the network" and does not try; each longest wait spent without a route counts as a
@@ -683,7 +684,12 @@ waits to try again shows its try number out of the tries it has, such as "try 3 
 the next try starts, as a countdown in seconds, or "when a network route to the server returns" for
 a server given as an IP address that has no route. Try Now starts that try at once, without a route
 too; unlike Stop and Start, the try counts toward the tries. A destination added
-after the stream started is sent to from the next start, and so are changes to a server or a key.
+after the stream started shows "Not in this stream yet", and Start sends to it at once, from the
+stream's next keyframe, without restarting the stream. A destination that is not sending starts
+with its server and key as they are set when Start is pressed. One that is sending keeps the server
+and key it started with until it is stopped and started again; started again before its connection
+closed, it closes that connection and connects with the new ones. While a stream started with another
+profile runs, the destinations of the profile in use are sent to from the next start.
 
 Check Connection, under each destination of the Streaming window, checks what this computer's
 network can reach on the way to the destination's server and shows one verdict, such as "The DNS
@@ -748,7 +754,7 @@ Hold keeps the typed key in memory for this session and Forget drops it. Remove 
 destination; one that is sending must be stopped first. Each change is saved in the profile; a change
 that cannot be saved is undone. When Settings is open, the changed destination is also changed in
 its Stream tab, and edits not yet applied there to other destinations stay. A new destination
-never takes the id of one the running stream still holds.
+never takes the id of one the running stream holds or held before an added one took its place.
 
 The `golive.check` command lists what would stop the stream from starting or spoil it. It has an
 item for each destination that is on, the stream's video encoder, the free space in the recording
@@ -759,6 +765,39 @@ not connected yet is unknown. Less than 10 GB free in the recording folder, a li
 chose, is a problem. Live captions that are off are a problem only when a Live Captions source is
 in the scene collection. The window does not show the check yet
 ([Control protocol](control-protocol.md#golivecheck)).
+
+### Destination encoders
+
+By default every destination sends what the stream's video encoder makes. In the Destination
+encoders section of Settings › Stream, a destination can choose a video encoder of its own and a
+video bitrate of its own (100 to 200000 kbps). The section lists which destinations share which
+encoder, and the Streaming window shows the same list while any destination has an encoder of its
+own. While the stream runs, the window's list shows the profile's encoders, and a destination that
+is sending keeps the encoder it started with until it is stopped and started again. A destination
+whose encoder and bitrate are the stream's shares the stream's encoder.
+Destinations that choose the same encoder and bitrate share one encoder of their own, which uses
+the encoder's settings from Settings › Stream. Every encoder encodes the same frames at the stream's
+picture size, frame rate and keyframe interval, with its own AAC sound at the stream's audio
+bitrate, so each one adds CPU or GPU time. The encoders are the built-in ones a stream can run; the
+hardware choice is available to a destination only through the stream's own encoder.
+
+The stream's encoder runs for as long as the stream does, and the copy of the stream holds what it
+makes. An encoder of a destination's own starts when the first destination that uses it starts, and
+runs until the stream stops or no destination uses it any more. One that cannot start, or that stops while the stream runs, fails its
+destinations with the encoder's error, and the stream and the other destinations go on. When one
+fails as the stream stops, a message names each destination that was live on it, because the end of
+the stream may not have reached that destination. Starting a destination whose encoder stopped while
+the stream runs starts its encoder again. A destination the running stream does not have
+yet is not added to it when its encoder cannot start: its Start fails with the encoder's error, and
+the destination stays "Not in this stream yet". A destination started while the stream runs
+shares the stream's encoder only when it names the encoder and bitrate the stream started with,
+also when Settings › Stream changed the stream's since. A destination with an encoder of its own can be
+added to a running stream only when the stream started with at least one destination that has an
+encoder of its own, on or off; otherwise the stream has to be stopped and started again first. A
+stream runs at most 64 encoders for its destinations, besides its own; an encoder that stopped does
+not count ([Control protocol](control-protocol.md#viewstreaming-and-the-streamdestination-commands)).
+A destination that is stopped keeps its encoder. When it is started again with another encoder and
+no other destination uses its old one, the old encoder stops.
 
 ### Copy of the stream
 
@@ -856,7 +895,10 @@ MOV or Lossless recording cannot use it. Software only uses
 x264 without testing the hardware encoders. Automatic tests each candidate with a one-frame
 encode, in an order set by the graphics adapter's vendor, and uses x264 when none works, or
 H.264 (built in) for a stream. One test stops after 5 s, and the tests of one start stop after
-10 s together; a candidate left untested is tested at the next start. The results are kept in
+10 s together; a candidate left untested is tested at the next start. A stream that waits for its
+tests is not started when the destinations it was started for change, and a message asks to start
+it again. Turning a destination on or off changes them, and so does changing the server or key of
+one that is on. The results are kept in
 `hardware-encoder-tests.txt` in the settings folder, for the `ffmpeg` program, its version, the
 graphics driver and the StudioCraft version they were found with. A change to any of them, or a
 new graphics device after a device loss, tests the encoders again. Tools › Test Hardware Encoders
@@ -951,8 +993,10 @@ frame.
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
 content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
-key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
-and the focus ring have at least 3:1.
+key or F6. When Tab or an arrow key moves the focus to a widget that is scrolled out of view in a
+dock, in Settings, in a source's properties or in the Streaming window, the list scrolls to show
+it. A text field taller than the list shows its start. Every text pair in both palettes has a
+contrast of at least 4.5:1, and every state mark and the focus ring have at least 3:1.
 
 ### Menu row and output controls
 

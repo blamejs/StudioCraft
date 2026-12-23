@@ -8,7 +8,7 @@ use studiocraft_platform::display::{self, DisplayCapture as Display, DisplayInfo
 use studiocraft_platform::window::{self, WindowCapture as Window, WindowInfo};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
-use crate::uint;
+use crate::{stopped, uint, unavailable};
 
 /// How long a lost display or window waits before it is looked for again.
 pub(crate) const REOPEN: Duration = Duration::from_secs(2);
@@ -85,7 +85,7 @@ impl From<Result<(), PlatformError>> for Grabbed {
             Err(PlatformError::Unchanged) => Grabbed::Unchanged,
             Err(PlatformError::Waiting) => Grabbed::Waiting,
             Err(PlatformError::Stopped(m)) => Grabbed::Stopped(PluginError::Unavailable(m)),
-            Err(e) => Grabbed::Lost(PluginError::Failed(e.to_string())),
+            Err(e) => Grabbed::Lost(stopped(e)),
         }
     }
 }
@@ -105,7 +105,7 @@ pub(crate) trait Grab {
 
 impl Grab for Display {
     fn open(target: &str) -> Result<Self, PluginError> {
-        Display::open_shared(target).map_err(|e| PluginError::Unavailable(e.to_string()))
+        Display::open_shared(target).map_err(unavailable)
     }
     fn grab(&mut self, frame: &mut studiocraft_media::video::VideoFrame) -> Grabbed {
         Display::grab(self, frame).into()
@@ -117,7 +117,7 @@ impl Grab for Display {
 
 impl Grab for Window {
     fn open(target: &str) -> Result<Self, PluginError> {
-        let mut w = Window::open(target).map_err(|e| PluginError::Unavailable(e.to_string()))?;
+        let mut w = Window::open(target).map_err(unavailable)?;
         w.share_on_gpu();
         Ok(w)
     }

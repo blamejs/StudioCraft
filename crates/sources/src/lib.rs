@@ -38,6 +38,7 @@ use studiocraft_media::Tick;
 use studiocraft_media::audio::{BLOCK_FRAMES, MAX_ADJUST_FRAMES, MAX_RATIO_OFFSET, PooledBlock, Reblocker, SAMPLE_RATE};
 use studiocraft_media::clock::MasterClock;
 use studiocraft_model::Settings;
+use studiocraft_platform::PlatformError;
 use studiocraft_plugin::{AUDIO_QUEUE_BLOCKS, AudioOut, PluginError, Registry};
 
 pub use app_audio::AppAudioSource;
@@ -54,6 +55,22 @@ pub use text::TextSource;
 /// The ffmpeg location from Settings › Output (empty: search for it), shared with the sources
 /// that run ffmpeg.
 pub type FfmpegSetting = Arc<RwLock<String>>;
+
+/// `e` as the error of a source that cannot start. The values of its text stay apart from it.
+fn unavailable(e: PlatformError) -> PluginError {
+    match e {
+        PlatformError::Message(m) => PluginError::Message(m),
+        e => PluginError::Unavailable(e.to_string()),
+    }
+}
+
+/// `e` as the error of a source that stopped working, like [`unavailable`].
+fn stopped(e: PlatformError) -> PluginError {
+    match e {
+        PlatformError::Message(m) => PluginError::Message(m),
+        e => PluginError::Failed(e.to_string()),
+    }
+}
 
 /// Register every built-in source and filter. The Live Captions sources draw the text on `captions`.
 pub fn register_all(reg: &mut Registry, ffmpeg: &FfmpegSetting, captions: &Arc<CaptionBoard>) -> Result<(), PluginError> {

@@ -984,6 +984,139 @@ fn a_running_streams_destinations_start_and_stop_one_at_a_time() {
 }
 
 #[test]
+fn a_destination_added_or_changed_while_the_stream_runs_starts_without_a_restart() {
+    use studiocraft_model::{Destination, KeyRef};
+    use studiocraft_plugin::DestinationStatus;
+    let listen = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
+        (url, connections(l))
+    };
+    let ((a_url, a), (b_url, b), (c_url, c)) = (listen(), listen(), listen());
+    let mut p = small_profile();
+    p.stream.key = "profile-key".into();
+    p.stream.destinations = vec![Destination { id: "a".into(), server: a_url, key: KeyRef::Profile, ..Destination::default() }];
+    let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+    s.start_output(OutputKind::Streaming).unwrap();
+    // The destination connects at the start.
+    let a_conn = a.from(&s, "a");
+    let status = |s: &Studio, id: &str| s.stream_destinations().into_iter().find(|d| d.id == id).map(|d| d.status);
+    // A destination added to the profile after the stream started joins it.
+    let mut p = s.profile().clone();
+    p.stream.destinations.push(Destination { id: "b".into(), server: b_url.clone(), key: KeyRef::Held("b".into()), ..Destination::default() });
+    s.set_profile(p).unwrap();
+    assert_eq!(status(&s, "b"), None, "an added destination is not sent to until it is started");
+    let Err(e) = s.set_stream_destination("b", true) else { panic!("started without its held key") };
+    assert!(e.to_string().contains("the stream key `b` for destination `b` is not set for this session"), "{e}");
+    assert_eq!(status(&s, "b"), None, "a destination that could not start is not added");
+    s.hold_stream_key("b", "held");
+    // Its server changed in the profile before Start: it is sent to at the new one.
+    let mut p = s.profile().clone();
+    p.stream.destinations[1].server = c_url;
+    s.set_profile(p).unwrap();
+    s.set_stream_destination("b", true).unwrap();
+    // The added destination connects to its server as it is now.
+    let c_conn = c.from(&s, "b");
+    assert!(b.accept().is_none(), "the server it had before is not tried");
+    let ids: Vec<String> = s.stream_destinations().into_iter().map(|d| d.id).collect();
+    assert_eq!(ids, ["a", "b"]);
+    // A start of one that is sending does nothing, so it keeps its server and needs no key of the
+    // profile.
+    let mut p = s.profile().clone();
+    p.stream.destinations[1].key = KeyRef::Held("not-held".into());
+    p.stream.destinations[1].server = b_url;
+    s.set_profile(p).unwrap();
+    s.set_stream_destination("b", true).unwrap();
+    assert!(b.accept().is_none(), "one that is sending keeps its server");
+    // Nor does it check an encoder choice it cannot run, since it keeps the encoder it started with.
+    let mut p = s.profile().clone();
+    p.stream.destinations[1].key = KeyRef::Held("b".into());
+    p.stream.destinations[1].video_encoder = crate::HARDWARE_ENCODER.into();
+    s.set_profile(p).unwrap();
+    s.set_stream_destination("b", true).unwrap();
+    assert!(b.accept().is_none(), "one that is sending keeps its server");
+    assert!(!matches!(status(&s, "a"), Some(DestinationStatus::Stopped | DestinationStatus::Failed(_))), "the other destination goes on");
+    // Under another profile, only the stream's own destinations start.
+    let mut other = s.profile().clone();
+    other.name = "Other".into();
+    other.stream.destinations.push(Destination { id: "x".into(), server: "rtmp://127.0.0.1:1/live".into(), ..Destination::default() });
+    s.set_profile(other).unwrap();
+    assert!(s.set_stream_destination("x", true).is_err());
+    drop((a_conn, c_conn));
+    s.stop_output(OutputKind::Streaming);
+}
+
+#[test]
+fn destinations_added_and_removed_while_the_stream_runs_leave_no_records_behind() {
+    use studiocraft_model::{Destination, KeyRef};
+    use studiocraft_plugin::DestinationStatus;
+    // More than the 64 destinations a stream lists, so the added ones take the places of ended ones.
+    const ADDED: usize = 80;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a_url = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
+    let a = connections(l);
+    // The added destinations' server closes each connection, so each one fails and ends at once.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closing = format!("rtmp://127.0.0.1:{}/live", l.local_addr().unwrap().port());
+    std::thread::spawn(move || l.incoming().for_each(drop));
+    let mut p = small_profile();
+    p.stream.key = "profile-key".into();
+    p.stream.destinations = vec![Destination { id: "a".into(), server: a_url, key: KeyRef::Profile, ..Destination::default() }];
+    let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+    s.start_output(OutputKind::Streaming).unwrap();
+    // The destination connects at the start.
+    let a_conn = a.from(&s, "a");
+    s.outputs.note_reconnect("a");
+    let status = |s: &Studio, id: &str| s.stream_destinations().into_iter().find(|d| d.id == id).map(|d| d.status);
+    for i in 0..ADDED {
+        let id = format!("added{i}");
+        let mut p = s.profile().clone();
+        p.stream.destinations.push(Destination { id: id.clone(), server: closing.clone(), key: KeyRef::Profile, ..Destination::default() });
+        s.set_profile(p).unwrap();
+        s.set_stream_destination(&id, true).unwrap();
+        // Each one lost its connection once and got a notice for it.
+        s.outputs.note_reconnect(&id);
+        s.set_stream_destination(&id, false).unwrap();
+        // The stopped destination ends; one the stream no longer lists before it ended fails the test.
+        loop {
+            match status(&s, &id) {
+                Some(DestinationStatus::Stopped | DestinationStatus::Failed(_)) => break,
+                None => panic!("`{id}` left the stream's list before it ended"),
+                Some(_) => std::thread::yield_now(),
+            }
+        }
+        // The first one stays in the profile.
+        if i > 0 {
+            let mut p = s.profile().clone();
+            p.stream.destinations.retain(|d| d.id != id);
+            s.set_profile(p).unwrap();
+        }
+    }
+    // Only the destinations the stream still lists or the profile has keep their records. The
+    // first one gave its place to an added one.
+    let listed: Vec<String> = s.stream_destinations().into_iter().map(|d| d.id).collect();
+    assert!(listed.len() < ADDED && !listed.iter().any(|l| l == "added0"), "{listed:?}");
+    let [keys, servers, names, prints, counts, notices] = s.outputs.stream_record_ids();
+    for ids in [keys, servers, names, prints, notices] {
+        assert!(ids.iter().all(|id| *id == "added0" || listed.iter().any(|l| l == id)), "records of destinations no longer listed: {ids:?}");
+        assert!(ids.contains(&"a") && ids.contains(&"added0") && ids.contains(&format!("added{}", ADDED - 1).as_str()), "{ids:?}");
+    }
+    // A reconnect count follows the stream's list, which keeps the counts of those that left
+    // apart, for one added again.
+    assert!(counts.iter().all(|id| listed.iter().any(|l| l == id)), "counts of destinations no longer listed: {counts:?}");
+    assert!(counts.contains(&"a") && counts.contains(&format!("added{}", ADDED - 1).as_str()), "{counts:?}");
+    assert_eq!(s.outputs.gone_reconnect_counts(), ADDED + 1 - listed.len());
+    // Ids left the list, none of them a number, and only the stream's own profile avoids them.
+    assert_eq!(s.stream_ids_left(), Some(0));
+    let mut other = s.profile().clone();
+    other.name = "Other".into();
+    s.set_profile(other).unwrap();
+    assert_eq!(s.stream_ids_left(), None, "another profile's destinations did not leave the stream");
+    drop(a_conn);
+    s.stop_output(OutputKind::Streaming);
+}
+
+#[test]
 fn a_streams_automatic_check_follows_its_profile_and_ends_with_it() {
     use studiocraft_model::{Destination, KeyRef};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2187,6 +2320,87 @@ fn hardware_encoder_tests_run_off_the_calling_thread_and_a_second_toggle_cancels
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A studio whose stream sends to `a` with a session key while `b` is off, and whose recording and
+/// stream both test the hardware encoders in this process.
+fn studio_with_two_destinations() -> Studio {
+    use studiocraft_model::{Destination, KeyRef};
+    let mut p = Profile::default();
+    p.output.ffmpeg_path = std::env::temp_dir().join("studiocraft-ffmpeg-missing").to_string_lossy().into_owned();
+    p.output.video_encoder = "hardware".into();
+    p.output.format = studiocraft_model::RecordingFormat::Mkv;
+    p.stream.video_encoder = "hardware".into();
+    p.stream.destinations = vec![
+        Destination { id: "a".into(), server: "rtmp://127.0.0.1/a".into(), key: KeyRef::Held("a".into()), ..Destination::default() },
+        Destination { id: "b".into(), server: "rtmp://127.0.0.1/live/b".into(), enabled: false, ..Destination::default() },
+    ];
+    let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+    s.hold_stream_key("a", "first");
+    s
+}
+
+/// Changes the destination at `i` of the profile `s` uses.
+fn change_destination(s: &mut Studio, i: usize, f: impl FnOnce(&mut studiocraft_model::Destination)) {
+    let mut p = s.profile().clone();
+    f(&mut p.stream.destinations[i]);
+    s.set_profile(p).unwrap();
+}
+
+#[test]
+fn a_stream_waiting_for_its_encoder_tests_is_canceled_when_its_destinations_change() {
+    type Change = fn(&mut Studio);
+    let changes: [(&str, Change); 4] = [
+        ("another one is turned on", |s| change_destination(s, 1, |d| d.enabled = true)),
+        ("the server of one that is on changes", |s| change_destination(s, 0, |d| d.server = "rtmp://127.0.0.1/c".into())),
+        ("the session key of one that is on changes", |s| s.hold_stream_key("a", "second")),
+        ("the only one is turned off", |s| change_destination(s, 0, |d| d.enabled = false)),
+    ];
+    for (what, change) in changes {
+        let mut s = studio_with_two_destinations();
+        let lock = s.hardware_test_lock();
+        // The tests cannot end while this is held.
+        let _tests_wait = lock.lock().unwrap();
+        s.start_output(OutputKind::Recording).unwrap();
+        s.start_output(OutputKind::Streaming).unwrap();
+        s.tick();
+        assert!(s.testing_hardware(OutputKind::Streaming), "{what}: the stream waits for its tests");
+        s.take_notices();
+        change(&mut s);
+        s.tick();
+        assert!(!s.testing_hardware(OutputKind::Streaming), "{what}: the start is canceled");
+        assert!(s.output(OutputKind::Streaming).is_none(), "{what}: no stream starts");
+        let canceled = s.take_notices().iter().filter(|n| n.template == outputs::DESTINATIONS_CHANGED && n.error).count();
+        assert_eq!(canceled, 1, "{what}: one message says so");
+        assert!(s.testing_hardware(OutputKind::Recording), "{what}: a recording goes to no destination and still starts");
+    }
+}
+
+#[test]
+fn a_waiting_stream_goes_on_when_what_it_sends_to_is_the_same_or_it_is_started_again() {
+    let mut s = studio_with_two_destinations();
+    let lock = s.hardware_test_lock();
+    // The tests cannot end while this is held.
+    let _tests_wait = lock.lock().unwrap();
+    s.start_output(OutputKind::Streaming).unwrap();
+    // The name of one that is on, spaces around its key, and the server of one that is off.
+    change_destination(&mut s, 0, |d| d.name = "Main".into());
+    s.hold_stream_key("a", " first ");
+    change_destination(&mut s, 1, |d| d.server = "rtmp://127.0.0.1/c".into());
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the stream still sends to the same place");
+    // A start after the change is for the destinations as they are now.
+    change_destination(&mut s, 1, |d| d.enabled = true);
+    s.start_output(OutputKind::Streaming).unwrap();
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the second start asked for both destinations");
+    assert!(s.take_notices().iter().all(|n| n.template != outputs::DESTINATIONS_CHANGED));
+    // They change once more after it, to ones no start takes.
+    s.hold_stream_key("a", "");
+    let e = s.start_output(OutputKind::Streaming).unwrap_err().to_string();
+    assert!(e.contains("the stream key `a` for destination `a` is not set"), "{e}");
+    s.tick();
+    assert!(!s.testing_hardware(OutputKind::Streaming), "a change after the second start cancels it too");
+}
+
 #[test]
 fn without_ffmpeg_an_mkv_recording_and_a_stream_test_the_hardware_encoders() {
     let dir = std::env::temp_dir().join(format!("studiocraft-no-ffmpeg-{}", std::process::id()));
@@ -2250,6 +2464,37 @@ fn graphics_notices_name_the_adapter_and_the_count() {
     assert_eq!(n.text(), "The graphics device stopped working 3 times; drawing in software");
     let failed = gpu_notice(&N::DeviceFailed { adapter: "GPU".into(), error: "out of memory".into() });
     assert_eq!(failed.text(), "The graphics adapter GPU could not be opened: out of memory");
+}
+
+/// The control channel answers with an error's own text and the window shows its message, so the
+/// two read the same in English.
+#[test]
+fn an_errors_message_reads_as_its_own_text() {
+    use studiocraft_render::RenderError;
+    fn same<E: std::fmt::Display + Into<Message>>(e: E) {
+        let own = e.to_string();
+        assert_eq!(e.into().to_string(), own);
+    }
+    let id = || "7".to_string();
+    same(EngineError::NoScene(id()));
+    same(EngineError::NoSource(id()));
+    same(EngineError::NoItem(id()));
+    same(EngineError::NoFilter(7));
+    same(EngineError::NameInUse("{name}".into()));
+    same(EngineError::BadName);
+    same(EngineError::LastScene);
+    same(EngineError::Locked("Mic".into()));
+    same(EngineError::FilterMismatch("audio", "video"));
+    same(StudioError::Engine(EngineError::Plugin(PluginError::Unknown { kind: "filter", id: "blur".into() })));
+    same(StudioError::Plugin(PluginError::Duplicate { kind: "source", id: "color".into() }));
+    same(StudioError::Gpu("lost".into()));
+    same(StudioError::NoGpu);
+    same(StudioError::CaptureTimeout(Duration::from_millis(1500)));
+    same(StudioError::Image("full".into()));
+    same(RenderError::NoAdapter("none".into()));
+    same(RenderError::NoDevice("refused".into()));
+    same(RenderError::Shader { key: "fade".into(), message: "bad token".into() });
+    same(RenderError::Device("lost".into()));
 }
 
 mod audio_tracks {
@@ -3960,8 +4205,7 @@ mod virtual_camera {
         assert_eq!(s.state_json()["virtual_camera"], json!({"active": false}));
         let notices = s.take_notices();
         let n = notices.iter().find(|n| n.template == "The virtual camera stopped: {error}").expect("a notice");
-        assert_eq!(n.args, [("error", "unplugged".to_string())]);
-        assert!(n.error);
+        assert_eq!(*n, Notice::new(n.template, vec![("error", "unplugged".to_string())], true));
     }
 
     #[test]

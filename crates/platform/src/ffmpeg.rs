@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use studiocraft_media::message;
+
 use crate::PlatformError;
 
 /// The environment variable that names the ffmpeg program.
@@ -21,7 +23,7 @@ pub fn locate(configured: &str) -> Result<PathBuf, PlatformError> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let p = PathBuf::from(configured);
-        return if p.is_file() { Ok(p) } else { Err(PlatformError::NotFound(format!("ffmpeg at {}", p.display()))) };
+        return if p.is_file() { Ok(p) } else { Err(PlatformError::Message(message!("ffmpeg at {path} was not found", path = p.display()))) };
     }
     if let Some(p) = std::env::var_os(ENV).map(PathBuf::from).filter(|p| p.is_file()) {
         return Ok(p);
@@ -85,7 +87,8 @@ mod tests {
     #[test]
     fn a_configured_path_that_does_not_exist_is_an_error() {
         let e = locate("Z:/no/such/ffmpeg.exe").unwrap_err();
-        assert!(matches!(e, PlatformError::NotFound(_)));
+        assert_eq!(e, PlatformError::Message(message!("ffmpeg at {path} was not found", path = "Z:/no/such/ffmpeg.exe")));
+        assert_eq!(e.to_string(), "ffmpeg at Z:/no/such/ffmpeg.exe was not found");
     }
 
     #[test]

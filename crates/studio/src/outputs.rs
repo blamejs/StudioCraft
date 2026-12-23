@@ -18,17 +18,18 @@ use studiocraft_encode::hardware::{self, Hardware};
 use studiocraft_engine::mixer::MixerCmd;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::SAMPLE_RATE;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame};
-use studiocraft_model::{KeyRef, Profile, RecordingFormat, RecordingQuality, Settings};
+use studiocraft_model::{Destination, KeyRef, Profile, RecordingFormat, RecordingQuality, Settings};
 use studiocraft_outputs::encoders::HARDWARE;
 use studiocraft_outputs::replay::MAX_SAVES;
-use studiocraft_outputs::stream::diagnose;
+use studiocraft_outputs::stream::{MAX_DESTINATIONS, diagnose};
 use studiocraft_platform::ffmpeg;
 use studiocraft_plugin::{
-    Availability, DestinationCounts, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, OutputInstance, OutputJob, OutputStatus,
-    PluginError, RateControl, StreamCopyState, VideoFormat, VideoParams,
+    Availability, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, OutputInstance,
+    OutputJob, OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState, VideoFormat, VideoParams,
 };
 
 use crate::{Notice, Studio, StudioError};
@@ -221,6 +222,11 @@ impl Saved {
 /// The notice when the hardware encoder tests could not run at all.
 const TESTS_FAILED: &str = "The hardware encoder tests could not run: {error}";
 
+/// The notice when a stream that waited for its hardware encoder tests was canceled because its
+/// destinations changed.
+pub(crate) const DESTINATIONS_CHANGED: &str =
+    "The stream was not started: its destinations changed while the hardware encoders were being tested; start it again";
+
 struct Stopping {
     kind: OutputKind,
     target: String,
@@ -284,6 +290,12 @@ pub(crate) struct Outputs {
     stream_check_keys: HashMap<String, Vec<String>>,
     /// The reconnect settings the last stream started with.
     stream_reconnect: Option<studiocraft_model::ReconnectSettings>,
+    /// The video encoder the last stream started with, after the `hardware` choice was resolved,
+    /// for the destinations started while it runs.
+    stream_encoder_id: Option<String>,
+    /// The video encoder the last stream started with as the profile named it, and its bitrate,
+    /// for the destinations started while it runs: a change to the profile does not change them.
+    stream_encoder: Option<(String, u32)>,
     /// The last [`MAX_UNFINISHED`] outputs, by kind and target, that stopped without finishing
     /// their file or stream cleanly, oldest first.
     unfinished: Vec<(OutputKind, String)>,
@@ -312,6 +324,30 @@ pub(crate) struct Outputs {
     /// How many streams have started; the last one's number. Only the copy of that stream
     /// becomes [`Outputs::last_copy`] when its stop finishes.
     streams: u64,
+    /// [`Outputs::video_held`] at the last poll.
+    held_seen: usize,
+    /// The destinations whose own encoder failed as their stream stopped.
+    cut_ends: CutEnds,
+}
+
+/// The id and error of each destination whose own encoder failed as its stream stopped, from the
+/// thread that stopped the stream to the next [`Outputs::poll`].
+#[derive(Clone)]
+struct CutEnds(Arc<ArrayQueue<(String, String)>>);
+
+impl Default for CutEnds {
+    fn default() -> Self {
+        CutEnds(Arc::new(ArrayQueue::new(MAX_DESTINATIONS)))
+    }
+}
+
+/// The id and error of each destination of `instance` whose own encoder failed.
+fn encoder_failures(instance: &dyn OutputInstance) -> Vec<(String, String)> {
+    let failed = |d: DestinationState| match d.status {
+        DestinationStatus::Failed(f) if f.cause == Cause::Encoder => Some((d.id, f.detail)),
+        _ => None,
+    };
+    instance.destinations().into_iter().filter_map(failed).collect()
 }
 
 /// Where a stop thread puts the state of the stream's copy once the stream has ended: a queue
@@ -323,9 +359,14 @@ fn copy_slot() -> CopySlot {
     Arc::new(ArrayQueue::new(1))
 }
 
-/// Stop `instance`, then put the state of its stream's copy in `slot`.
-fn stop_instance(instance: &mut dyn OutputInstance, slot: Option<&CopySlot>) -> Result<(), PluginError> {
+/// Stop `instance`, then put the state of its stream's copy in `slot`, and its destinations whose
+/// own encoder failed during the stop in `cut`.
+fn stop_instance(instance: &mut dyn OutputInstance, slot: Option<&CopySlot>, cut: &CutEnds) -> Result<(), PluginError> {
+    let before = encoder_failures(instance);
     let r = instance.stop();
+    for end in encoder_failures(instance).into_iter().filter(|(id, _)| !before.iter().any(|(b, _)| b == id)) {
+        cut.0.force_push(end);
+    }
     if let Some((slot, state)) = slot.zip(instance.stream_copy()) {
         slot.force_push(state);
     }
@@ -366,6 +407,9 @@ struct Testing {
     device: u64,
     /// Whether another output held a hardware encoder when the tests started.
     beside_encoder: bool,
+    /// What a stream was asked to send to ([`crate::golive::start_prints`]); empty for the other
+    /// outputs.
+    destinations: HashMap<String, Option<u64>>,
 }
 
 /// Whether a destination with status `s` still tries to connect: it connects, is live, waits to
@@ -396,7 +440,7 @@ fn finish_notice(kind: OutputKind, target: &str, failed: bool, r: Result<(), Plu
                 OutputKind::Streaming => "The stream could not be finished: {error}",
                 OutputKind::Replay => "The replay buffer could not be stopped: {error}",
             };
-            Some(Notice::new(template, vec![("error", e.to_string())], true))
+            Some(Notice::failed(template, e))
         }
     }
 }
@@ -433,6 +477,35 @@ impl Outputs {
     /// The fingerprint of each destination of the running or last stream, by id.
     pub(crate) fn stream_prints(&self) -> &HashMap<String, u64> {
         &self.stream_prints
+    }
+
+    /// The ids of the keys, servers, names, fingerprints, reconnect counts and loss notices
+    /// recorded for the stream's destinations.
+    #[cfg(test)]
+    pub(crate) fn stream_record_ids(&self) -> [Vec<&str>; 6] {
+        [
+            self.stream_keys.keys().map(String::as_str).collect(),
+            self.stream_servers.keys().map(String::as_str).collect(),
+            self.stream_names.keys().map(String::as_str).collect(),
+            self.stream_prints.keys().map(String::as_str).collect(),
+            self.reconnects.ids().0,
+            self.reconnect_notices.ids(),
+        ]
+    }
+
+    /// How many reconnect counts of destinations that left the stream's list are kept.
+    #[cfg(test)]
+    pub(crate) fn gone_reconnect_counts(&self) -> usize {
+        self.reconnects.ids().1
+    }
+
+    /// Record a reconnect and a loss notice for the running stream's destination `id`.
+    #[cfg(test)]
+    pub(crate) fn note_reconnect(&mut self, id: &str) {
+        let stream = self.active.get(&OutputKind::Streaming).map(|a| a.id);
+        self.reconnects.record(stream, id, 1);
+        self.reconnect_notices.follow(stream);
+        self.reconnect_notices.lost(id, Tick(0));
     }
 
     /// The running stream's status; `None` while no stream runs.
@@ -565,8 +638,9 @@ impl Outputs {
         // can be started for it.
         let cell = Arc::new(Mutex::new(Some(a.instance)));
         let for_thread = Arc::clone(&cell);
+        let cut = self.cut_ends.clone();
         let handle = std::thread::Builder::new().name(format!("stop {}", kind.noun())).spawn(move || match for_thread.lock() {
-            Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot.as_ref())),
+            Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot.as_ref(), &cut)),
             Err(_) => Err(PluginError::Unavailable("the output was lost".into())),
         });
         match handle {
@@ -575,7 +649,7 @@ impl Outputs {
                 log::error!("no thread to finish the {}: {e}", kind.noun());
                 let slot = copy.as_ref().map(|(s, _, _)| s);
                 let r = match cell.lock() {
-                    Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot)),
+                    Ok(mut i) => i.take().map_or(Ok(()), |mut i| stop_instance(i.as_mut(), slot, &self.cut_ends)),
                     Err(_) => Err(PluginError::Unavailable("the output was lost".into())),
                 };
                 self.note_finish(kind, &target, !failed && r.is_ok());
@@ -663,6 +737,13 @@ impl Outputs {
             }
             ev.notices.extend(self.take_copy(s.copy));
         }
+        // Shown after the stream's own notice.
+        if !self.stopping.iter().any(|s| s.kind == OutputKind::Streaming) {
+            while let Some((id, error)) = self.cut_ends.0.pop() {
+                let args = vec![("destination", self.stream_destination_name(&id)), ("error", error)];
+                ev.notices.push(Notice::new("The end of the stream may not have reached {destination}: {error}", args, true));
+            }
+        }
         // A copy that stops while its stream goes on is shown once.
         if !self.copy_noticed
             && let Some(e) = self.active.get(&OutputKind::Streaming).and_then(|a| a.instance.stream_copy()).and_then(|c| c.failure)
@@ -676,7 +757,19 @@ impl Outputs {
         for s in saved {
             ev.notices.push(save_notice(&s.path, s.handle.join()));
         }
+        // An encoder a destination started while the stream runs holds frames too.
+        let held = self.video_held();
+        if held != self.held_seen {
+            self.held_seen = held;
+            ev.sinks_changed = true;
+        }
         ev
+    }
+
+    /// The frames the active outputs can hold beyond their video queues
+    /// ([`OutputInstance::video_held`]).
+    pub(crate) fn video_held(&self) -> usize {
+        self.active.values().map(|a| a.instance.video_held()).fold(0, usize::saturating_add)
     }
 
     /// Keep the state a stop thread put in `copy`'s slot as the last stream's copy, and its
@@ -888,7 +981,7 @@ impl Outputs {
 fn save_notice(path: &Path, r: std::thread::Result<Result<(), PluginError>>) -> Notice {
     match r {
         Ok(Ok(())) => Notice::new("Replay saved to {path}", vec![("path", path.display().to_string())], false),
-        Ok(Err(e)) => Notice::new("The replay could not be saved: {error}", vec![("error", e.to_string())], true),
+        Ok(Err(e)) => Notice::failed("The replay could not be saved: {error}", e),
         Err(_) => Notice::new("The replay could not be saved", Vec::new(), true),
     }
 }
@@ -1018,9 +1111,44 @@ fn stream_check_key() -> String {
     format!("stream:{}", STREAMS.fetch_add(1, Ordering::Relaxed))
 }
 
+/// The video encoder destination `d` of profile `p` runs for itself, when the stream runs the
+/// encoder `stream`, as the profile named it, at its bitrate, and `stream_id` is that encoder with
+/// the `hardware` choice resolved; `None` when it sends what the stream's encoder makes. A
+/// destination that names no encoder or bitrate takes the stream's.
+fn own_encoder(p: &Profile, d: &Destination, stream: (&str, u32), stream_id: &str) -> Result<Option<OwnEncoder>, StudioError> {
+    let named = if d.video_encoder.is_empty() { stream.0 } else { d.video_encoder.as_str() };
+    let kbps = if d.video_bitrate_kbps == 0 { stream.1 } else { d.video_bitrate_kbps };
+    if (named, kbps) == stream {
+        return Ok(None);
+    }
+    // The stream's own choice is the encoder it resolved to.
+    let encoder = if named == stream.0 { stream_id } else { named };
+    if encoder == HARDWARE {
+        return Err(StudioError::Output(format!(
+            "destination `{}` can run the hardware encoder only when the stream does; choose an encoder by name for it in Settings › Stream",
+            d.id
+        )));
+    }
+    let settings = encoder_settings(p, OutputKind::Streaming, encoder);
+    Ok(Some(OwnEncoder { encoder: encoder.to_string(), settings, kbps }))
+}
+
+/// The video encoders a destination can run for itself: the built-in H.264 encoders, without the
+/// `hardware` choice.
+fn destination_encoders(registry: &studiocraft_plugin::Registry) -> Vec<Arc<dyn Encoder>> {
+    registry
+        .encoders()
+        .iter()
+        .filter(|e| e.kind() == EncoderKind::Video && e.streams() && e.ffmpeg().is_none() && e.id() != HARDWARE)
+        .cloned()
+        .collect()
+}
+
 /// The stream output's settings for profile `p`: each destination with its server and its key,
-/// the profile's key or one of `held`, the keys held for this session by name.
-fn stream_settings(p: &Profile, held: &HashMap<String, String>) -> Result<Settings, StudioError> {
+/// the profile's key or one of `held`, the keys held for this session by name. With `stream_id`,
+/// the stream's video encoder once resolved, a destination that runs an encoder of its own also
+/// names it.
+fn stream_settings(p: &Profile, held: &HashMap<String, String>, stream_id: Option<&str>) -> Result<Settings, StudioError> {
     p.stream.check().map_err(StudioError::Output)?;
     p.stream.reconnect.check().map_err(StudioError::Output)?;
     if !p.stream.destinations.iter().any(|d| d.enabled && !d.server.trim().is_empty()) {
@@ -1038,7 +1166,23 @@ fn stream_settings(p: &Profile, held: &HashMap<String, String>) -> Result<Settin
                 None => return Err(StudioError::Output(format!("the stream key `{name}` for destination `{}` is not set for this session", d.id))),
             },
         };
-        list.push(serde_json::json!({ "id": d.id, "server": d.server.trim(), "key": key, "enabled": d.enabled, "service": d.service }));
+        let mut entry = serde_json::json!({ "id": d.id, "server": d.server.trim(), "key": key, "enabled": d.enabled, "service": d.service });
+        if let Some(stream_id) = stream_id {
+            // A choice the stream cannot run for this destination fails it alone: it names the
+            // choice, and the stream refuses it as the destination starts. One that is off is
+            // started later, and the stream can run an encoder for it once its choice is changed.
+            let own = match own_encoder(p, d, (p.stream.video_encoder.as_str(), p.stream.video_bitrate()), stream_id) {
+                Ok(own) => own,
+                Err(_) => {
+                    let (named, kbps) = p.stream.encoder_of(d);
+                    Some(OwnEncoder { encoder: named.to_string(), settings: Settings::new(), kbps })
+                }
+            };
+            if let Some(own) = own {
+                entry["own_encoder"] = serde_json::json!({ "id": own.encoder, "kbps": own.kbps, "settings": own.settings });
+            }
+        }
+        list.push(entry);
     }
     let r = &p.stream.reconnect;
     let reconnect = serde_json::json!({
@@ -1069,6 +1213,7 @@ impl Plan {
             ffmpeg,
             stats,
             start,
+            other_encoders: Vec::new(),
             captions: None,
         }
     }
@@ -1456,6 +1601,16 @@ impl Studio {
         self.outputs.active.get(&OutputKind::Streaming).map(|a| a.instance.destinations()).unwrap_or_default()
     }
 
+    /// The highest `N` of the `destination-N` ids of destinations the running stream no longer
+    /// lists, because an added one took their place; 0 when only other ids left it. `None` while
+    /// no stream of the profile in use runs or none left it.
+    pub fn stream_ids_left(&self) -> Option<usize> {
+        if self.stream_profile() != Some(self.profile.name.as_str()) {
+            return None;
+        }
+        self.outputs.reconnects.left(self.outputs.active.get(&OutputKind::Streaming).map(|a| a.id))
+    }
+
     /// Starts a connection check of the profile's stream destination `id`
     /// ([`studiocraft_outputs::stream::diagnose`]), with the service's other hosts, and with the
     /// last failure of that destination in a running stream of this profile, when it has one and
@@ -1504,13 +1659,90 @@ impl Studio {
     }
 
     /// Start (`on`) or stop sending to the destination `id` of the running stream; the other
-    /// destinations go on.
+    /// destinations go on. While the stream's own profile is in use, a destination added to it
+    /// after the stream started joins the stream, and one that is not sending starts with its
+    /// server and key as they are now.
     pub fn set_stream_destination(&mut self, id: &str, on: bool) -> Result<(), StudioError> {
+        if on {
+            // A destination added to a full stream takes the place of one that ended, so the lost
+            // connections of the destinations are seen while each is still listed.
+            self.outputs.watch_reconnects();
+        }
         let Some(a) = self.outputs.active.get(&OutputKind::Streaming) else {
             return Err(StudioError::Output("the stream is not running".into()));
         };
         if !on {
             return Ok(a.instance.stop_destination(id)?);
+        }
+        // While the profile the stream started with is in use, a destination starts as the profile
+        // has it now: one added since joins the stream, and one that is not sending takes its
+        // server, key and service as they are now.
+        let own = self.outputs.stream_profile.as_deref() == Some(self.profile.name.as_str());
+        if let Some(d) = self.profile.stream.destinations.iter().find(|d| own && d.id == id) {
+            let Some(key) = crate::golive::destination_key(&self.profile, &self.outputs.held_keys, d) else {
+                // One that is sending keeps its server and key, so it needs none of the profile's.
+                // A key that is not held is otherwise an error, also for one asked to stop or whose
+                // thread has ended. A start of one that is sending changes nothing, so none is
+                // asked for: one that ends meanwhile is not started again with the key it had.
+                if a.instance.destination_sending(id) {
+                    return Ok(());
+                }
+                let name = match &d.key {
+                    KeyRef::Held(name) => name.as_str(),
+                    _ => "",
+                };
+                return Err(StudioError::Output(format!("the stream key `{name}` for destination `{id}` is not set for this session")));
+            };
+            let stream_id = self.outputs.stream_encoder_id.as_deref().unwrap_or(self.profile.stream.video_encoder.as_str());
+            // Compared with the encoder the stream runs, not with the profile's, which may have
+            // changed since the stream started.
+            let stream = match &self.outputs.stream_encoder {
+                Some((named, kbps)) => (named.as_str(), *kbps),
+                None => (self.profile.stream.video_encoder.as_str(), self.profile.stream.video_bitrate()),
+            };
+            let encoder = match own_encoder(&self.profile, d, stream, stream_id) {
+                Ok(encoder) => encoder,
+                // One that is sending keeps the encoder it started with, and nothing changes, so
+                // its choice is checked only when it next starts afresh. No start follows the
+                // check, so one whose thread ended since is not started with its old encoder.
+                Err(_) if a.instance.destination_sending(id) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            let setup = DestinationSetup {
+                id: id.to_string(),
+                server: d.server.trim().to_string(),
+                key: key.to_string(),
+                service: d.service.clone(),
+                encoder,
+            };
+            let (source, server, name, print) = (d.key.clone(), d.server.clone(), d.name.trim().to_string(), crate::golive::print(&d.server, key));
+            // One that is sending keeps its server and key, and its record. One asked to stop that
+            // has not stopped yet still shows as sending, and takes the profile's setup.
+            let ids = |a: &Active| a.instance.destinations().into_iter().map(|d| d.id).collect::<Vec<String>>();
+            let before = ids(a);
+            let started = a.instance.start_destination_as(&setup);
+            // The one it added and the one it replaced, also when the start then failed.
+            let listed = ids(a);
+            self.outputs.reconnects.relist(&before, &listed);
+            if !started? {
+                return Ok(());
+            }
+            // It took the profile's setup now, and is recorded as it started.
+            self.outputs.stream_keys.insert(id.to_string(), source);
+            self.outputs.stream_servers.insert(id.to_string(), server);
+            self.outputs.stream_names.insert(id.to_string(), name);
+            self.outputs.stream_prints.insert(id.to_string(), print);
+            // A destination added to a full stream takes the place of one that ended. The records
+            // and loss notices of the destinations the stream no longer lists and the profile does
+            // not have are dropped.
+            let profile = &self.profile.stream.destinations;
+            let keep = |id: &String| listed.contains(id) || profile.iter().any(|d| &d.id == id);
+            self.outputs.stream_keys.retain(|id, _| keep(id));
+            self.outputs.stream_servers.retain(|id, _| keep(id));
+            self.outputs.stream_names.retain(|id, _| keep(id));
+            self.outputs.stream_prints.retain(|id, _| keep(id));
+            self.outputs.reconnect_notices.retain(keep);
+            return Ok(());
         }
         // A held key is looked up again, so one held after the stream started is used. Where a
         // key comes from is what it was when the stream started.
@@ -1565,6 +1797,13 @@ impl Studio {
     #[cfg(test)]
     pub(crate) fn testing_hardware(&self, kind: OutputKind) -> bool {
         self.outputs.testing.contains_key(&kind)
+    }
+
+    /// The lock each run of hardware encoder tests takes first: none of them runs or ends while a
+    /// test holds it.
+    #[cfg(test)]
+    pub(crate) fn hardware_test_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.outputs.probing)
     }
 
     /// Start the hardware encoder tests for `kind` on their own thread, each test with the
@@ -1640,7 +1879,16 @@ impl Studio {
         match handle {
             Ok(handle) => {
                 let device = self.outputs.device_changes;
-                let t = Testing { cancel, handle, started: Instant::now(), profile: self.profile.clone(), device, beside_encoder: encoding };
+                let destinations = if stream { crate::golive::start_prints(&self.profile, &self.outputs.held_keys) } else { HashMap::new() };
+                let t = Testing {
+                    cancel,
+                    handle,
+                    started: Instant::now(),
+                    profile: self.profile.clone(),
+                    device,
+                    beside_encoder: encoding,
+                    destinations,
+                };
                 self.outputs.testing.insert(kind, t);
             }
             Err(e) => self.notices.push(Notice::new(TESTS_FAILED, vec![("error", e.to_string())], true)),
@@ -1648,9 +1896,16 @@ impl Studio {
     }
 
     /// Start each output whose hardware encoder tests ended, or show why it could not start. A
-    /// test thread that panicked gives [`TESTS_FAILED`].
+    /// test thread that panicked gives [`TESTS_FAILED`]. A stream whose destinations changed since
+    /// it was asked for is canceled, so nothing is sent to a place the user did not start it for.
     pub(crate) fn finish_hardware_tests(&mut self) {
         self.outputs.canceled.retain(|h| !h.is_finished());
+        if let Some(t) = self.outputs.testing.get(&OutputKind::Streaming)
+            && !crate::golive::same_start(&t.destinations, &self.profile, &self.outputs.held_keys)
+        {
+            self.stop_output(OutputKind::Streaming);
+            self.notices.push(Notice::new(DESTINATIONS_CHANGED, vec![], true));
+        }
         let done: Vec<OutputKind> = self.outputs.testing.iter().filter(|(_, t)| t.handle.is_finished()).map(|(k, _)| *k).collect();
         for kind in done {
             let Some(t) = self.outputs.testing.remove(&kind) else { continue };
@@ -1660,7 +1915,7 @@ impl Studio {
                 // The settings or the graphics device changed while the tests ran, or another
                 // output took an encoder since: test again.
                 if let Err(e) = self.start_output(kind) {
-                    self.notices.push(Notice::plain(e.to_string(), true));
+                    self.notices.push(Notice::error(e));
                 }
                 continue;
             }
@@ -1669,16 +1924,16 @@ impl Studio {
                     self.outputs.resolved.insert(kind, resolved);
                     if let Err(e) = self.start_output(kind) {
                         self.outputs.resolved.remove(&kind);
-                        self.notices.push(Notice::plain(e.to_string(), true));
+                        self.notices.push(Notice::error(e));
                     }
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
                     if !canceled {
-                        self.notices.push(Notice::plain(e.to_string(), true));
+                        self.notices.push(Notice::error(e));
                     }
                 }
-                Err(_) => self.notices.push(Notice::new(TESTS_FAILED, vec![("error", "the test thread stopped unexpectedly".to_string())], true)),
+                Err(_) => self.notices.push(Notice::failed(TESTS_FAILED, message!("the test thread stopped unexpectedly"))),
             }
         }
     }
@@ -1704,7 +1959,16 @@ impl Studio {
     }
 
     pub(crate) fn start_output(&mut self, kind: OutputKind) -> Result<(), StudioError> {
-        if self.outputs.active.contains_key(&kind) || self.outputs.testing.contains_key(&kind) {
+        if self.outputs.active.contains_key(&kind) {
+            return Ok(());
+        }
+        if let Some(t) = self.outputs.testing.get_mut(&kind) {
+            if kind == OutputKind::Streaming {
+                // Asked for again while it waits: it is to send to the destinations as they are now,
+                // which are checked as for any start.
+                stream_settings(&self.profile, &self.outputs.held_keys, None)?;
+                t.destinations = crate::golive::start_prints(&self.profile, &self.outputs.held_keys);
+            }
             return Ok(());
         }
         if self.outputs.stopping.iter().any(|s| s.kind == kind) {
@@ -1719,7 +1983,9 @@ impl Studio {
         let mut check_key = None;
         if kind == OutputKind::Streaming {
             let key = stream_check_key();
-            planned.settings = stream_settings(&self.profile, &self.outputs.held_keys)?.with("profile", key.as_str());
+            // The destinations' own encoders are added once the stream's encoder is resolved.
+            planned.settings = stream_settings(&self.profile, &self.outputs.held_keys, None)?;
+            planned.settings = planned.settings.with("profile", key.as_str());
             check_key = Some(key);
             self.outputs.stream_keys = self.profile.stream.destinations.iter().map(|d| (d.id.clone(), d.key.clone())).collect();
             self.outputs.stream_prints = crate::golive::prints(&self.profile, &self.outputs.held_keys);
@@ -1792,6 +2058,14 @@ impl Studio {
         let video = VideoFormat { width: v.output_width, height: v.output_height, fps_num: v.fps_num, fps_den: v.fps_den, pixel: PixelFormat::Nv12 };
         let start = self.clock.now();
         let mut job = planned.job(encoder, video, program, Arc::clone(&stats), start);
+        if kind == OutputKind::Streaming
+            && let Some(key) = &check_key
+        {
+            planned.settings = stream_settings(&self.profile, &self.outputs.held_keys, Some(&planned.encoder_id))?.with("profile", key.as_str());
+            job.other_encoders = destination_encoders(&registry);
+            self.outputs.stream_encoder_id = Some(planned.encoder_id.clone());
+            self.outputs.stream_encoder = Some((self.profile.stream.video_encoder.clone(), self.profile.stream.video_bitrate()));
+        }
         if kind == OutputKind::Streaming {
             // Phrases live captions finish while the stream runs go out as closed captions.
             job.captions = Some(self.caption_feed());
@@ -2004,7 +2278,7 @@ pub(crate) mod tests {
     fn a_stream_sends_each_destination_with_its_key() {
         use studiocraft_model::Destination;
         let mut p = Profile::default();
-        let Err(StudioError::Output(e)) = stream_settings(&p, &HashMap::new()) else { panic!("a stream without a server") };
+        let Err(StudioError::Output(e)) = stream_settings(&p, &HashMap::new(), None) else { panic!("a stream without a server") };
         assert_eq!(e, "set a server in Settings › Stream first");
         p.stream.key = "profile-key".into();
         let d = |id: &str, server: &str, key: KeyRef, enabled: bool| Destination {
@@ -2021,10 +2295,10 @@ pub(crate) mod tests {
             d("d", "rtmp://d/live", KeyRef::Held("d".into()), false),
         ];
         p.stream.destinations[0].service = "twitch".into();
-        let Err(StudioError::Output(e)) = stream_settings(&p, &HashMap::new()) else { panic!("a held key that is not set") };
+        let Err(StudioError::Output(e)) = stream_settings(&p, &HashMap::new(), None) else { panic!("a held key that is not set") };
         assert_eq!(e, "the stream key `b` for destination `b` is not set for this session");
         let held = HashMap::from([("b".to_string(), "held-key".to_string())]);
-        let settings = stream_settings(&p, &held).unwrap();
+        let settings = stream_settings(&p, &held, None).unwrap();
         let want = serde_json::json!([
             { "id": "main", "server": "rtmp://a/live", "key": "profile-key", "enabled": true, "service": "twitch" },
             { "id": "b", "server": "rtmp://b/live", "key": "held-key", "enabled": true, "service": "" },
@@ -2038,20 +2312,100 @@ pub(crate) mod tests {
         let services: Vec<(&str, &str)> = checks.services.iter().map(|(id, s)| (id.as_str(), s.id)).collect();
         assert_eq!((services, checks.service_hosts), (vec![("main", "twitch")], false), "the service hosts are off by default");
         p.stream.check_service = true;
-        let on = stream_settings(&p, &held).unwrap();
+        let on = stream_settings(&p, &held, None).unwrap();
         assert_eq!(studiocraft_outputs::stream_checks(&on).map(|c| c.service_hosts), Ok(true));
         p.stream.check_service = false;
         let mut slow = p.clone();
         slow.stream.reconnect.max_tries = 0;
-        let Err(StudioError::Output(e)) = stream_settings(&slow, &held) else { panic!("reconnect settings out of range") };
+        let Err(StudioError::Output(e)) = stream_settings(&slow, &held, None) else { panic!("reconnect settings out of range") };
         assert!(e.contains("reconnect tries"), "{e}");
         p.stream.destinations[1].id = "main".into();
-        let Err(StudioError::Output(e)) = stream_settings(&p, &held) else { panic!("an id used twice") };
+        let Err(StudioError::Output(e)) = stream_settings(&p, &held, None) else { panic!("an id used twice") };
         assert!(e.contains("used twice"), "{e}");
         for on in &mut p.stream.destinations {
             on.enabled = false;
         }
-        assert!(stream_settings(&p, &held).is_err(), "every destination is off");
+        assert!(stream_settings(&p, &held, None).is_err(), "every destination is off");
+    }
+
+    #[test]
+    fn a_destination_with_its_own_encoder_names_it_in_the_stream_settings() {
+        use studiocraft_model::Destination;
+        let mut p = Profile::default();
+        p.stream.video_encoder = HARDWARE.into();
+        p.stream.video_bitrate_kbps = 6000;
+        p.stream.encoder_settings.insert("h264".into(), Settings::new().with("preset", "quality"));
+        let d = |id: &str, encoder: &str, kbps: u32| Destination {
+            id: id.into(),
+            server: format!("rtmp://{id}/live"),
+            key: KeyRef::None,
+            video_encoder: encoder.into(),
+            video_bitrate_kbps: kbps,
+            ..Destination::default()
+        };
+        p.stream.destinations = vec![d("a", "", 0), d("b", "h264", 2500), d("c", "", 3000), d("e", HARDWARE, 0)];
+        let settings = stream_settings(&p, &HashMap::new(), Some("h264")).unwrap();
+        let own: Vec<Option<serde_json::Value>> =
+            settings.get("destinations").and_then(|l| l.as_array()).unwrap().iter().map(|d| d.get("own_encoder").cloned()).collect();
+        assert_eq!(
+            own,
+            [
+                None,
+                Some(serde_json::json!({ "id": "h264", "kbps": 2500, "settings": { "preset": "quality" } })),
+                // The stream's choice is the encoder it resolved to, at the destination's bitrate.
+                Some(serde_json::json!({ "id": "h264", "kbps": 3000, "settings": { "preset": "quality" } })),
+                // Naming the stream's choice and bitrate shares the stream's encoder.
+                None,
+            ]
+        );
+        let targets = studiocraft_outputs::stream_targets(&settings).unwrap();
+        assert_eq!(targets[1].encoder, Some(OwnEncoder { encoder: "h264".into(), settings: Settings::new().with("preset", "quality"), kbps: 2500 }));
+        assert_eq!(targets[0].encoder, None);
+        // Without the resolved encoder no destination names one.
+        let early = stream_settings(&p, &HashMap::new(), None).unwrap();
+        assert!(early.get("destinations").and_then(|l| l.as_array()).unwrap().iter().all(|d| d.get("own_encoder").is_none()));
+        // The hardware choice needs the stream to run it too. The stream still starts: the
+        // destination names the choice, and the stream fails that destination alone. One that is
+        // off is checked when it starts, and names its choice too, so the stream splits its input
+        // for it.
+        p.stream.video_encoder = "h264".into();
+        own_encoder(&p, &p.stream.destinations[3], ("h264", 6000), "h264").unwrap_err();
+        for on in [true, false] {
+            p.stream.destinations[3].enabled = on;
+            let settings = stream_settings(&p, &HashMap::new(), Some("h264")).unwrap();
+            let listed = settings.get("destinations").and_then(|l| l.as_array()).unwrap();
+            assert_eq!(listed[3].get("own_encoder"), Some(&serde_json::json!({ "id": HARDWARE, "kbps": 6000, "settings": {} })), "{on}");
+            assert!(listed[1].get("own_encoder").is_some());
+        }
+    }
+
+    #[test]
+    fn a_destination_started_while_the_stream_runs_is_compared_with_the_running_encoder() {
+        use studiocraft_model::Destination;
+        // The stream started with h264 at 6000 kbps; the profile's bitrate changed to 5000 since.
+        let mut p = Profile::default();
+        p.stream.video_encoder = "h264".into();
+        p.stream.video_bitrate_kbps = 5000;
+        let d = |encoder: &str, kbps: u32| Destination { video_encoder: encoder.into(), video_bitrate_kbps: kbps, ..Destination::default() };
+        let running = ("h264", 6000);
+        let own = own_encoder(&p, &d("", 5000), running, "h264").unwrap();
+        assert_eq!(own.map(|o| (o.encoder, o.kbps)), Some(("h264".into(), 5000)), "5000 kbps is not what the stream runs");
+        assert_eq!(own_encoder(&p, &d("", 0), running, "h264").unwrap(), None);
+        assert_eq!(own_encoder(&p, &d("h264", 6000), running, "h264").unwrap(), None);
+        let own = own_encoder(&p, &d("other", 0), running, "h264").unwrap();
+        assert_eq!(own.map(|o| (o.encoder, o.kbps)), Some(("other".into(), 6000)), "the stream's bitrate as it runs");
+    }
+
+    #[test]
+    fn destinations_run_the_built_in_stream_encoders_only() {
+        let mut registry = studiocraft_plugin::Registry::new();
+        studiocraft_outputs::register_all(&mut registry).unwrap();
+        let ids: Vec<&str> = destination_encoders(&registry).iter().map(|e| e.id()).collect();
+        assert!(ids.contains(&"h264"), "{ids:?}");
+        assert!(!ids.contains(&HARDWARE), "{ids:?}");
+        for e in destination_encoders(&registry) {
+            assert!(e.kind() == EncoderKind::Video && e.streams() && e.ffmpeg().is_none(), "{}", e.id());
+        }
     }
 
     #[test]
@@ -2415,7 +2769,15 @@ pub(crate) mod tests {
             }
             Err(StudioError::Output("never canceled".into()))
         });
-        let t = Testing { cancel, handle, started: Instant::now(), profile: Profile::default(), device: 0, beside_encoder: false };
+        let t = Testing {
+            cancel,
+            handle,
+            started: Instant::now(),
+            profile: Profile::default(),
+            device: 0,
+            beside_encoder: false,
+            destinations: HashMap::new(),
+        };
         o.testing.insert(OutputKind::Recording, t);
         // A test canceled earlier, still finishing.
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2679,6 +3041,107 @@ pub(crate) mod tests {
             }
             let failure = self.failure.lock().unwrap().clone();
             Some(StreamCopyState { path: self.ended.path.clone(), failure, ..StreamCopyState::default() })
+        }
+    }
+
+    /// A stream whose destinations' encoders hold the frames the test sets.
+    struct HoldingStream {
+        held: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl OutputInstance for HoldingStream {
+        fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn video_held(&self) -> usize {
+            self.held.load(Ordering::SeqCst)
+        }
+        fn audio(&self) -> Arc<Fifo<PooledBlock>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn status(&self) -> OutputStatus {
+            OutputStatus::Running
+        }
+        fn target(&self) -> String {
+            String::new()
+        }
+        fn stop(&mut self) -> Result<(), PluginError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_encoders_get_new_sinks_when_a_streams_destinations_hold_more_frames() {
+        let mut o = Outputs::default();
+        let held = Arc::new(std::sync::atomic::AtomicUsize::new(9));
+        let instance = Box::new(HoldingStream { held: Arc::clone(&held) });
+        let stats = Arc::new(EncoderStats::default());
+        let active = Active { id: 1, instance, stats, started: Instant::now(), start: Tick(0), target: String::new(), hardware: None };
+        o.active.insert(OutputKind::Streaming, active);
+        assert!(o.poll().sinks_changed);
+        assert_eq!(o.video_held(), 9);
+        assert!(!o.poll().sinks_changed, "nothing changed");
+        // A destination starts an encoder of its own while the stream runs.
+        held.store(9 + 31, Ordering::SeqCst);
+        assert!(o.poll().sinks_changed);
+        assert_eq!(o.video_held(), 40);
+        assert!(!o.poll().sinks_changed);
+    }
+
+    /// A stream whose destination `a` failed for its encoder while it ran, and whose destination
+    /// `b` fails for `cause` as it stops.
+    struct EndsShort {
+        cause: Cause,
+        stopped: bool,
+    }
+
+    impl OutputInstance for EndsShort {
+        fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn audio(&self) -> Arc<Fifo<PooledBlock>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn status(&self) -> OutputStatus {
+            OutputStatus::Running
+        }
+        fn target(&self) -> String {
+            String::new()
+        }
+        fn stop(&mut self) -> Result<(), PluginError> {
+            self.stopped = true;
+            Ok(())
+        }
+        fn destinations(&self) -> Vec<DestinationState> {
+            let failed = |cause, detail: &str| DestinationStatus::Failed(studiocraft_plugin::Failure::new(cause, detail.to_string()));
+            let dest = |id: &str, status| DestinationState {
+                id: id.into(),
+                target: String::new(),
+                status,
+                bytes: 0,
+                dropped: 0,
+                reconnects: 0,
+                next_try: None,
+                max_tries: 10,
+            };
+            let b = if self.stopped { failed(self.cause, "its video encoder stopped") } else { DestinationStatus::Live };
+            vec![dest("a", failed(Cause::Encoder, "it could not start")), dest("b", b)]
+        }
+    }
+
+    #[test]
+    fn a_destination_whose_encoder_fails_as_the_stream_stops_is_named_after_the_streams_notice() {
+        let ended = ("The stream ended".to_string(), false);
+        let cut = ("The end of the stream may not have reached Backup: its video encoder stopped".to_string(), true);
+        for (cause, want) in [(Cause::Encoder, vec![ended.clone(), cut]), (Cause::Lost, vec![ended])] {
+            let mut o = Outputs::default();
+            o.stream_names.insert("b".into(), "Backup".into());
+            let instance = Box::new(EndsShort { cause, stopped: false });
+            let stats = Arc::new(EncoderStats::default());
+            let active = Active { id: 1, instance, stats, started: Instant::now(), start: Tick(0), target: String::new(), hardware: None };
+            o.active.insert(OutputKind::Streaming, active);
+            assert!(o.stop(OutputKind::Streaming, false).is_some());
+            assert_eq!(notices_until_idle(&mut o), want, "{cause:?}");
         }
     }
 

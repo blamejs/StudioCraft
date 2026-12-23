@@ -9,19 +9,22 @@ use std::time::{Duration, Instant};
 use craft_keymap::{Binding, CommandRef, Keymap, MAX_BINDING_TEXT, Overrides};
 use egui::{RichText, Ui};
 use studiocraft_audio_tracks::space::TRACK_BYTES_PER_SECOND;
+use studiocraft_media::message::Message;
 use studiocraft_model::profile::DEFAULT_AUDIO_DEVICE;
 use studiocraft_model::{
     AfterStop, AudioTracksSettings, AudioTracksWhen, FitMode, KeyRef, PauseAnchor, PauseAtZero, PauseSettings, Profile, ReconnectSettings,
-    RecordingFormat, RecordingQuality, ReplaySettings, VideoSettings,
+    RecordingFormat, RecordingQuality, ReplaySettings, StreamSettings, VIDEO_BITRATE_KBPS, VideoSettings,
 };
 use studiocraft_platform::audio::{DeviceInfo, DeviceKind};
 use studiocraft_plugin::{Availability, EncoderEnv, EncoderKind, Registry, Settings};
+use studiocraft_studio::HARDWARE_ENCODER as HARDWARE;
 
 use studiocraft_render::device::{Candidate, Preference};
 
 use crate::forms::{Reply, read_off};
 use crate::hardware;
 use crate::i18n::{self, I18N, Msg};
+use crate::kit::scroll_focus::scroll_to_focused;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -75,7 +78,7 @@ pub struct SettingsWindow {
     /// Video encoders the configured ffmpeg offers (empty when it was not found).
     offered: Vec<String>,
     /// The configured ffmpeg's version text, or why it could not be read.
-    pub(crate) ffmpeg_version: Result<String, String>,
+    pub(crate) ffmpeg_version: Result<String, Msg>,
     /// The output devices the system listed at the last look.
     output_devices: Vec<DeviceInfo>,
     /// Reads the output device list.
@@ -238,15 +241,14 @@ pub(crate) fn split_bindings(text: &str) -> Vec<&str> {
     out
 }
 
-fn probe(path: &str) -> (Vec<String>, Result<String, String>) {
+fn probe(path: &str) -> (Vec<String>, Result<String, Msg>) {
     match studiocraft_platform::ffmpeg::locate(path) {
         Ok(p) => (
             studiocraft_platform::ffmpeg::encoders(&p),
-            studiocraft_platform::ffmpeg::version(&p).ok_or_else(|| {
-                craft_i18n::fmt(tl!("{program} did not report its version"), &[("program", &craft_i18n::ltr(&p.display().to_string()))])
-            }),
+            studiocraft_platform::ffmpeg::version(&p)
+                .ok_or_else(|| tmsg!("{program} did not report its version", program = craft_i18n::ltr(&p.display().to_string()))),
         ),
-        Err(e) => (Vec::new(), Err(e.to_string())),
+        Err(e) => (Vec::new(), Err(Msg::from(Message::from(e)))),
     }
 }
 
@@ -565,11 +567,82 @@ impl SettingsWindow {
             ui.end_row();
         });
         ui.add_space(12.0);
+        Self::destination_encoders(ui, registry, &self.offered, s);
+        ui.add_space(12.0);
         Self::reconnect(ui, &mut s.reconnect);
         ui.add_space(12.0);
         Self::connection_check(ui, &mut s.check_service);
         ui.add_space(12.0);
         Self::stream_copy(ui, &mut s.save_copy);
+    }
+
+    /// The Destination encoders section of the Stream tab: the video encoder and bitrate each
+    /// destination sends with, and which destinations share an encoder.
+    fn destination_encoders(ui: &mut Ui, registry: &Registry, offered: &[String], s: &mut StreamSettings) {
+        ui.label(RichText::new(tl!("Destination encoders")).strong());
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tl!(
+                "A destination can run a video encoder of its own at its own bitrate, with the same picture size, frame rate and keyframe \
+                 interval. Each encoder of its own uses more CPU or GPU time. Destinations with the same encoder, settings and bitrate \
+                 share one encoder."
+            ))
+            .small()
+            .weak(),
+        );
+        let encoders = destination_encoder_list(registry, offered);
+        let name_of = |id: &str| encoders.iter().find(|(e, _, _)| e == id).map_or_else(|| id.to_string(), |(_, n, _)| n.clone());
+        let stream_bitrate = s.video_bitrate();
+        egui::Grid::new("destination-encoders").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+            for (i, d) in s.destinations.iter_mut().enumerate() {
+                ui.label(if d.name.trim().is_empty() { d.id.clone() } else { d.name.trim().to_string() });
+                let shown = if d.video_encoder.is_empty() { tl!("The stream's encoder").to_string() } else { name_of(&d.video_encoder) };
+                craft_ui::ComboBox::from_id_salt(("destination-encoder", i)).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.video_encoder, String::new(), tl!("The stream's encoder"));
+                    for (id, name, available) in &encoders {
+                        let text = if *available {
+                            name.clone()
+                        } else {
+                            craft_i18n::fmt(tl!("{encoder} (not in this ffmpeg)"), &[("encoder", name.as_str())])
+                        };
+                        ui.add_enabled_ui(*available, |ui| ui.selectable_value(&mut d.video_encoder, id.clone(), text));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut own = d.video_bitrate_kbps != 0;
+                    if ui.checkbox(&mut own, tl!("Own bitrate")).changed() {
+                        d.video_bitrate_kbps = if own { stream_bitrate } else { 0 };
+                    }
+                    if own {
+                        ui.add(
+                            egui::DragValue::new(&mut d.video_bitrate_kbps).range(VIDEO_BITRATE_KBPS).speed(50.0).suffix(format!(" {}", tl!("kbps"))),
+                        );
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        ui.add_space(4.0);
+        for g in s.encoder_groups().into_iter().filter(|g| g.shared || !g.destinations.is_empty()) {
+            let encoder =
+                craft_i18n::fmt(tl!("{encoder} at {n} kbps"), &[("encoder", &name_of(&g.video_encoder)), ("n", &g.video_bitrate_kbps.to_string())]);
+            let names: Vec<String> = g
+                .destinations
+                .iter()
+                .map(|id| {
+                    s.destination(id).map_or_else(|| id.clone(), |d| if d.name.trim().is_empty() { d.id.clone() } else { d.name.trim().to_string() })
+                })
+                .collect();
+            let line = match (g.shared, names.is_empty()) {
+                (true, true) => craft_i18n::fmt(tl!("The stream's encoder, {encoder}: no destination"), &[("encoder", &encoder)]),
+                (true, false) => craft_i18n::fmt(
+                    tl!("The stream's encoder, {encoder}: {destinations}"),
+                    &[("encoder", &encoder), ("destinations", &names.join(", "))],
+                ),
+                _ => craft_i18n::fmt(tl!("Own encoder, {encoder}: {destinations}"), &[("encoder", &encoder), ("destinations", &names.join(", "))]),
+            };
+            ui.label(RichText::new(line).small());
+        }
     }
 
     /// The Copy of the stream section of the Stream tab: whether the stream also writes what it
@@ -631,8 +704,10 @@ impl SettingsWindow {
         });
     }
 
-    /// The Pause screen section of the Stream tab: what Pause Program shows in the program.
-    fn pause_screen(&mut self, ui: &mut Ui, out: &mut Outcome) {
+    /// The Pause screen section of the Stream tab: what Pause Program shows in the program. Returns
+    /// the place of its first field in the frame in which Pause Screen Settings… focuses it.
+    fn pause_screen(&mut self, ui: &mut Ui, out: &mut Outcome) -> Option<egui::Rect> {
+        let mut asked = None;
         ui.label(RichText::new(tl!("Pause screen")).strong());
         ui.add_space(4.0);
         let p = &mut self.draft.pause;
@@ -643,7 +718,7 @@ impl SettingsWindow {
                 let r = ui.add(egui::TextEdit::singleline(&mut p.media).hint_text(tl!("None")).desired_width(240.0));
                 if std::mem::take(focus) {
                     r.request_focus();
-                    r.scroll_to_me(Some(egui::Align::Center));
+                    asked = Some(r.rect);
                 }
                 if ui.button(tl!("Browse…")).clicked() {
                     out.pick = Some(Pick::PauseMedia);
@@ -713,6 +788,7 @@ impl SettingsWindow {
             ui.checkbox(&mut p.mute_scene, tl!("Mute the program audio while paused"));
             ui.end_row();
         });
+        asked
     }
 
     fn output(&mut self, ui: &mut Ui, registry: &Registry, out: &mut Outcome) {
@@ -759,7 +835,7 @@ impl SettingsWindow {
             ui.label("");
             match &self.ffmpeg_version {
                 Ok(v) => ui.weak(v),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, crate::i18n::Msg::plain(e.as_str()).shown()),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e.shown()),
             };
             ui.end_row();
             let r = &mut self.draft.replay;
@@ -1035,6 +1111,7 @@ impl SettingsWindow {
                     ui.end_row();
                 }
             });
+            scroll_to_focused(ui);
         });
     }
 
@@ -1062,7 +1139,11 @@ impl SettingsWindow {
                     egui::ScrollArea::vertical().id_salt("stream-tab").max_height(height).show(ui, |ui| {
                         self.stream(ui, registry);
                         ui.add_space(12.0);
-                        self.pause_screen(ui, &mut out);
+                        let asked = self.pause_screen(ui, &mut out);
+                        scroll_to_focused(ui);
+                        if let Some(field) = asked {
+                            ui.scroll_to_rect(field, Some(egui::Align::Center));
+                        }
                     });
                 }
                 Tab::Output => self.output(ui, registry, &mut out),
@@ -1171,6 +1252,16 @@ fn listed_encoders<'a>(registry: &'a Registry, offered: &[String], streaming: bo
         .collect()
 }
 
+/// The video encoders a destination can choose besides the stream's: the stream's list without
+/// the hardware choice, each with its name and whether it can start.
+pub(crate) fn destination_encoder_list(registry: &Registry, offered: &[String]) -> Vec<(String, String, bool)> {
+    listed_encoders(registry, offered, true)
+        .into_iter()
+        .filter(|(e, _)| e.id() != HARDWARE)
+        .map(|(e, available)| (e.id().to_string(), tl!(e.name()).to_string(), available))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -1192,6 +1283,40 @@ mod tests {
         assert!(!streaming.iter().any(|(id, _)| *id == "nvenc_native_hevc"), "a stream carries H.264: {streaming:?}");
         // Without an ffmpeg program the built-in encoder can still record.
         assert!(listed_encoders(registry, &[], false).iter().any(|(e, ok)| e.id() == "h264" && *ok));
+    }
+
+    #[test]
+    fn a_destination_cannot_choose_an_encoder_that_cannot_start() {
+        struct Missing;
+        impl studiocraft_plugin::Plugin for Missing {
+            fn id(&self) -> &'static str {
+                "missing"
+            }
+            fn name(&self) -> &'static str {
+                "Missing"
+            }
+            fn schema(&self) -> studiocraft_plugin::SettingsSchema {
+                studiocraft_plugin::SettingsSchema::default()
+            }
+        }
+        impl studiocraft_plugin::Encoder for Missing {
+            fn codec(&self) -> studiocraft_plugin::Codec {
+                studiocraft_plugin::Codec::H264
+            }
+            fn availability(&self, _: &EncoderEnv) -> Availability {
+                Availability::NotInFfmpeg
+            }
+        }
+        let app = crate::StudioApp::boot(crate::store::Store::memory(), None, Vec::new());
+        let mut registry = Registry::new();
+        for e in app.studio().registry().encoders() {
+            registry.register_encoder(e.clone()).unwrap();
+        }
+        registry.register_encoder(std::sync::Arc::new(Missing)).unwrap();
+        let list = destination_encoder_list(&registry, &[]);
+        assert!(list.iter().any(|(id, _, ok)| id == "h264" && *ok), "{list:?}");
+        assert!(list.iter().any(|(id, _, ok)| id == "missing" && !*ok), "{list:?}");
+        assert!(!list.iter().any(|(id, _, _)| id == HARDWARE), "{list:?}");
     }
 
     #[test]

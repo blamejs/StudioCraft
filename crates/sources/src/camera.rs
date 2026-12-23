@@ -9,6 +9,8 @@ use studiocraft_platform::PlatformError;
 use studiocraft_platform::camera::{self, CameraCapture, CameraFormat, CameraInfo, Watch, best_match};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
+use crate::{stopped, unavailable};
+
 /// How long a camera that failed waits before it is opened again.
 const REOPEN: Duration = Duration::from_secs(2);
 
@@ -167,7 +169,7 @@ impl<C: Camera> Instance<C> {
             Ok(c) => self.opened(c),
             Err(e) => {
                 self.cap = None;
-                self.error = Some(PluginError::Unavailable(e.to_string()));
+                self.error = Some(unavailable(e));
             }
         }
     }
@@ -212,7 +214,7 @@ impl<C: Camera> Instance<C> {
                     self.opened(c);
                     self.last_frame = now;
                 }
-                Err(e) => return self.lost(io, now, PluginError::Unavailable(e.to_string())),
+                Err(e) => return self.lost(io, now, unavailable(e)),
             }
         }
         let Some(cap) = self.cap.as_mut() else { return Ok(()) };
@@ -231,7 +233,7 @@ impl<C: Camera> Instance<C> {
             Err(PlatformError::Waiting) => self.lost(io, now, PluginError::Failed("the camera sent no picture".into())),
             Err(PlatformError::Unchanged) if now.saturating_duration_since(self.last_frame) < STALL => Ok(()),
             Err(PlatformError::Unchanged) => self.lost(io, now, PluginError::Failed("the camera stopped sending pictures".into())),
-            Err(e) => self.lost(io, now, PluginError::Failed(e.to_string())),
+            Err(e) => self.lost(io, now, stopped(e)),
         }
     }
 }
@@ -923,13 +925,63 @@ mod tests {
         let _ = io;
     }
 
+    /// A system without cameras. A capture's thread holds it until the thread ends, which drops the
+    /// sender.
+    struct NoCameras {
+        _ended: mpsc::Sender<()>,
+    }
+
+    impl CameraBackend for NoCameras {
+        fn cameras(&self) -> Result<Vec<CameraInfo>, PlatformError> {
+            Ok(Vec::new())
+        }
+        fn formats(&self, _camera: &CameraInfo) -> Result<Vec<CameraFormat>, PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+        fn open(&self, _camera: &CameraInfo, _format: CameraFormat) -> Result<Box<dyn CameraStream>, PlatformError> {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    /// The app's capture on a system without cameras.
+    struct Searching {
+        capture: CameraCapture,
+        /// Disconnected once the capture's thread has ended.
+        ended: mpsc::Receiver<()>,
+    }
+
+    impl Camera for Searching {
+        fn open(device: &str, format: Option<CameraFormat>) -> Result<Self, PlatformError> {
+            let (tx, ended) = mpsc::channel();
+            Ok(Searching { capture: CameraCapture::open_with(Arc::new(NoCameras { _ended: tx }), device, format)?, ended })
+        }
+        fn grab(&mut self, frame: &mut VideoFrame) -> Result<(), PlatformError> {
+            Camera::grab(&mut self.capture, frame)
+        }
+        fn other_format(&self) -> Option<CameraFormat> {
+            Camera::other_format(&self.capture)
+        }
+        fn watch() -> Option<Arc<Watch>> {
+            None
+        }
+        fn camera(&self) -> Option<CameraInfo> {
+            Camera::camera(&self.capture)
+        }
+    }
+
     #[test]
     fn the_real_source_starts_without_a_camera() {
         let io = SourceIo::new(MasterClock::new());
-        let mut i = CameraSource.create(&CameraSource.schema().defaults(), &io).unwrap();
-        // Build machines have no camera: produce reports an error instead of a frame.
-        if i.produce(&io).is_ok() {
-            let _ = io.video.size();
-        }
+        let t = Instant::now();
+        let mut c = Instance::<Searching>::new(&Settings::new(), t);
+        // The capture's thread looks for a camera and ends.
+        assert_eq!(c.cap.as_ref().unwrap().ended.recv(), Err(mpsc::RecvError));
+        assert_eq!(c.produce_at(&io, t), Err(PluginError::Failed("a camera was not found".into())));
+        assert!(matches!(io.video.take(), Some(VideoContent::Empty)));
+        // The source the app makes starts whether the system has cameras or not. None has this name,
+        // so none is turned on.
+        let settings = Settings::new().with("device", "no such camera 77").with("format", HD.key());
+        let source = CameraSource.create(&settings, &io).unwrap();
+        assert_eq!(source.pace(), Pace::Every(Duration::from_secs_f64(1.0 / 30.0)), "polled at the format's rate");
     }
 }

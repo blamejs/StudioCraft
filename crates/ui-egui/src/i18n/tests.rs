@@ -206,15 +206,109 @@ fn a_status_message_translates_its_template_and_keeps_the_value() {
 }
 
 #[test]
+fn an_error_in_an_error_is_translated_and_a_systems_reason_is_kept() {
+    use studiocraft_media::message;
+    static CATALOGS: &craft_i18n::Embedded = &[(
+        "de",
+        "",
+        "@msg\t{file} needs ffmpeg, and {error}\t{file} braucht ffmpeg, und {error}\n@msg\tffmpeg at {path} was not found\tffmpeg wurde unter {path} nicht gefunden\n",
+    )];
+    let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["en", "de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let de = i18n.from_code("de").unwrap();
+    let outer = message!("{file} needs ffmpeg, and {error}", file = "a.ogg");
+    let inner = message!("ffmpeg at {path} was not found", path = "/x/{file}");
+    let nested = Msg::from(outer.clone().with("error", inner));
+    assert_eq!(nested.shown_in(&i18n, de), "a.ogg braucht ffmpeg, und ffmpeg wurde unter /x/{file} nicht gefunden");
+    assert_eq!(nested.english(), "a.ogg needs ffmpeg, and ffmpeg at /x/{file} was not found");
+    let system = Msg::from(outer.with("error", "Access is denied. (os error 5)".to_string()));
+    assert_eq!(system.shown_in(&i18n, de), "a.ogg braucht ffmpeg, und Access is denied. (os error 5)");
+}
+
+#[test]
+fn a_path_in_an_error_reads_left_to_right() {
+    let path = "/home/\u{5d0}\u{5d1}/ffmpeg";
+    let wanted = format!("ffmpeg at \u{2066}{path}\u{2069} was not found");
+    let error = studiocraft_media::message!("ffmpeg at {path} was not found", path = path);
+    assert_eq!(Msg::from(error).shown_in(&I18N, Lang::EN), wanted);
+    // A path that is marked already is not marked twice.
+    let marked = tmsg!("ffmpeg at {path} was not found", path = craft_i18n::ltr(path));
+    assert_eq!(marked.shown_in(&I18N, Lang::EN), wanted);
+    assert_eq!(marked.english(), format!("ffmpeg at {path} was not found"));
+}
+
+#[test]
+fn a_sources_error_with_a_value_is_translated_in_the_window() {
+    let mut a = StudioApp::boot(Store::memory(), None, Vec::new());
+    set_lang(Lang::PSEUDO);
+    let ctx = egui::Context::default();
+    // The folder does not exist.
+    let folder = std::env::temp_dir().join(format!("studiocraft-no-picture-{}", std::process::id()));
+    let file = folder.join("logo.png").to_string_lossy().into_owned();
+    a.perform(&ctx, &CommandRef::with_params("source.add", json!({"kind": "image", "name": "Logo", "settings": {"file": file}}))).unwrap();
+    let source = a.selection().map(|(_, s, _)| s).unwrap();
+    let (tx, answered) = std::sync::mpsc::sync_channel(1);
+    assert!(a.studio().notify_source_shown(source, tx), "the source runs");
+    // The first message can be for the empty content the source publishes before it fails. The
+    // failure sends its own, once the error can be read.
+    let english = loop {
+        answered.recv().unwrap();
+        if let Some(error) = a.studio().source_error(source) {
+            break error;
+        }
+    };
+    assert!(english.starts_with(&format!("{file}: ")), "the control channel keeps the English text: {english}");
+    a.open_properties(source);
+    let texts: Vec<String> = shown(&mut a, &ctx).iter().map(|t| craft_i18n::strip_isolates(t)).collect();
+    // The template went through translation, and the file's name and the system's reason did not.
+    let wanted = format!("\u{27e6}{english}\u{27e7}");
+    assert!(texts.contains(&wanted), "`{wanted}` is not among {texts:?}");
+    let looked = I18N.looked_up();
+    assert!(looked.contains("{file}: {error}") && !looked.contains(&english), "the text was looked up whole");
+}
+
+#[test]
 fn studio_notices_are_translated_with_their_values() {
     let de = I18N.from_code("de").unwrap();
     let saved = studiocraft_studio::Notice::new("Recording saved to {path}", vec![("path", "/v/a.mkv".into())], false);
     assert_eq!(saved.text(), "Recording saved to /v/a.mkv");
-    assert_eq!(Msg::new(saved.template, saved.args).shown_in(&I18N, de), "Aufnahme gespeichert unter /v/a.mkv");
+    assert_eq!(Msg::from(saved).shown_in(&I18N, de), "Aufnahme gespeichert unter /v/a.mkv");
     // A plain notice, such as an error from another crate, is shown as it is.
     let plain = studiocraft_studio::Notice::plain("{path} x", true);
     assert_eq!(plain.text(), "{path} x");
-    assert_eq!(Msg::new(plain.template, plain.args).shown_in(&I18N, de), "{path} x");
+    assert_eq!(Msg::from(plain).shown_in(&I18N, de), "{path} x");
+}
+
+#[test]
+fn an_error_in_a_studio_notice_is_translated_and_the_name_is_kept() {
+    use studiocraft_media::message;
+    static CATALOGS: &craft_i18n::Embedded = &[(
+        "de",
+        "",
+        "@msg\tThe replay could not be saved: {error}\tDas Replay wurde nicht gespeichert: {error}\n@msg\t`{key}` must be text, not {value}\t`{key}` muss Text sein, nicht {value}\n",
+    )];
+    let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["en", "de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let de = i18n.from_code("de").unwrap();
+    let error = message!("`{key}` must be text, not {value}", key = "file", value = 7);
+    let named = studiocraft_studio::Notice::new("{name}: {problem}", vec![("name", "{problem}".into())], true).with("problem", error.clone());
+    assert_eq!(Msg::from(named).shown_in(&i18n, de), "{problem}: `file` muss Text sein, nicht 7", "the name is not read as a template");
+    let failed = studiocraft_studio::Notice::failed("The replay could not be saved: {error}", error);
+    assert_eq!(failed.text(), "The replay could not be saved: `file` must be text, not 7");
+    assert_eq!(Msg::from(failed).shown_in(&i18n, de), "Das Replay wurde nicht gespeichert: `file` muss Text sein, nicht 7");
+}
+
+#[test]
+fn a_refused_commands_error_is_translated_in_the_status_bar() {
+    let mut a = StudioApp::boot(Store::memory(), None, Vec::new());
+    set_lang(Lang::PSEUDO);
+    let ctx = egui::Context::default();
+    a.perform(&ctx, &CommandRef::with_params("source.add", json!({"kind": "color", "name": "Backdrop"}))).unwrap();
+    let refused = a.perform(&ctx, &CommandRef::with_params("filter.add", json!({"source": "Backdrop", "kind": "blur"})));
+    assert_eq!(refused, Err("no filter plug-in has the id `blur`".to_string()), "the control channel keeps the English text");
+    let texts = shown(&mut a, &ctx);
+    let wanted = "\u{27e6}no \u{27e6}filter\u{27e7} plug-in has the id `blur`\u{27e7}";
+    assert!(texts.iter().any(|t| t == wanted), "`{wanted}` is not among {texts:?}");
 }
 
 #[test]
@@ -332,7 +426,8 @@ fn english() -> BTreeSet<(String, String)> {
     read_rows(&tree_locales().join("en/studiocraft.tsv")).into_iter().map(|r| (r.context, r.source)).collect()
 }
 
-/// The Rust files whose literals are interface text: this crate's sources and the app's.
+/// The Rust files whose literals are interface text: this crate's sources, the app's, and the
+/// crates whose errors the interface shows.
 fn interface_sources() -> Vec<std::path::PathBuf> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -349,6 +444,9 @@ fn interface_sources() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(&manifest.join("src"), &mut out);
     walk(&manifest.join("../../src"), &mut out);
+    for name in ["engine", "platform", "plugin", "render", "sources", "studio"] {
+        walk(&manifest.join("..").join(name).join("src"), &mut out);
+    }
     out.sort();
     out
 }
@@ -395,8 +493,8 @@ fn literal(text: &str) -> Option<(String, &str)> {
     None
 }
 
-/// A `tl!`, `tlc!`, `tid!` or `tmsg!` call with literal text: where it is, and the English rows
-/// that serve it (any one of them).
+/// A `tl!`, `tlc!`, `tid!`, `tmsg!` or `message!` call with literal text: where it is, and the
+/// English rows that serve it (any one of them).
 #[derive(Debug)]
 struct Use {
     at: String,
@@ -425,7 +523,7 @@ fn literal_uses() -> Vec<Use> {
             let second = || first.as_ref().and_then(|(_, rest)| rest.trim_start().strip_prefix(',')).and_then(literal).map(|(s, _)| s);
             let rows = match (mac, &first) {
                 ("tl", Some((s, _))) => vec![(String::new(), s.clone())],
-                ("tmsg", Some((s, _))) => vec![("@msg".into(), s.clone()), (String::new(), s.clone())],
+                ("tmsg" | "message", Some((s, _))) => vec![("@msg".into(), s.clone()), (String::new(), s.clone())],
                 ("tlc", Some((c, _))) => match second() {
                     Some(s) => vec![(c.clone(), s.clone()), (String::new(), s)],
                     None => continue,
@@ -448,6 +546,9 @@ fn every_literal_the_macros_look_up_has_an_english_row() {
     assert!(uses.len() > 100, "found only {} literals; the scan is broken", uses.len());
     assert!(uses.iter().any(|u| u.rows.first().is_some_and(|r| r.0 == "@msg")), "no tmsg! literal found");
     assert!(uses.iter().any(|u| u.rows.first().is_some_and(|r| r.0 == "menu")), "no tlc! literal found");
+    for template in ["the camera does not offer {format}", "{file} could not be decoded"] {
+        assert!(uses.iter().any(|u| u.rows.iter().any(|(_, s)| s == template)), "no message! literal `{template}` found");
+    }
     let en = english();
     let missing: Vec<String> = uses
         .iter()

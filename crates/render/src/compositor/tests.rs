@@ -664,7 +664,7 @@ fn encoders_receive_nv12_frames_in_order() {
     let white = solid([255, 255, 255, 255], 16, 16);
     c.set_plan(Arc::new(Plan { program: SceneDesc { items: vec![item(1, &white, at(0.0, 0.0))] }, ..Plan::default() }));
     let sink = Arc::new(Fifo::new(16));
-    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)] }));
+    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)], held: 0 }));
     let lost = AtomicU64::new(0);
     for i in 0..5 {
         c.frame(Tick(i * 100), &lost);
@@ -692,7 +692,7 @@ fn finish_hands_over_every_read_back_while_another_thread_polls_the_device() {
     let white = solid([255, 255, 255, 255], 16, 16);
     c.set_plan(Arc::new(Plan { program: SceneDesc { items: vec![item(1, &white, at(0.0, 0.0))] }, ..Plan::default() }));
     let sink = Arc::new(Fifo::new(4));
-    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)] }));
+    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)], held: 0 }));
     // A second thread polls the same device, as the window does, and can run a read-back's
     // callback in place of the wait in `finish`.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -726,7 +726,7 @@ fn finish_hands_over_every_read_back_while_another_thread_polls_the_device() {
 fn an_output_larger_than_the_device_allows_is_an_error_not_a_converter() {
     let Some(mut c) = compositor(32, 16) else { return };
     let sink = Arc::new(Fifo::new(4));
-    c.set_encode(Some(EncodeTarget { width: 1 << 20, height: 8, sinks: vec![Arc::clone(&sink)] }));
+    c.set_encode(Some(EncodeTarget { width: 1 << 20, height: 8, sinks: vec![Arc::clone(&sink)], held: 0 }));
     let errors = c.take_errors();
     assert!(errors.iter().any(|e| e.to_string().contains("frames for the encoders cannot be converted")), "{errors:?}");
     let lost = AtomicU64::new(0);
@@ -734,14 +734,14 @@ fn an_output_larger_than_the_device_allows_is_an_error_not_a_converter() {
     c.finish(&lost);
     assert!(sink.pop().is_none());
     // A size the device holds starts the conversion.
-    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)] }));
+    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: vec![Arc::clone(&sink)], held: 0 }));
     assert!(c.take_errors().is_empty());
 }
 
 #[test]
 fn another_output_size_drops_the_gpu_queue_of_the_old_ring() {
     let Some(mut c) = compositor(32, 16) else { return };
-    let target = |width, height| Some(EncodeTarget { width, height, sinks: Vec::new() });
+    let target = |width, height| Some(EncodeTarget { width, height, sinks: Vec::new(), held: 0 });
     let gpu_sink = Arc::new(Fifo::new(2));
     c.set_encode(target(16, 8));
     c.set_encode_gpu(Some(Arc::clone(&gpu_sink)));
@@ -766,10 +766,10 @@ fn a_gpu_queue_taken_with_a_newer_size_waits_for_the_queue_of_that_size() {
     let mut c = noop_compositor(32, 16);
     let shared = RenderShared::default();
     let sink = |width, height| Some(GpuSink { width, height, queue: Arc::new(Fifo::new(2)) });
-    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: Vec::new() }));
+    c.set_encode(Some(EncodeTarget { width: 16, height: 8, sinks: Vec::new(), held: 0 }));
     // The queue of the 16 x 8 session is still waiting when a 32 x 16 target is published.
     shared.encode_gpu.publish(sink(16, 8));
-    shared.encode.publish(Some(EncodeTarget { width: 32, height: 16, sinks: Vec::new() }));
+    shared.encode.publish(Some(EncodeTarget { width: 32, height: 16, sinks: Vec::new(), held: 0 }));
     c.run(&shared, Tick(0));
     assert!(c.nv12.as_ref().is_some_and(|n| (n.width, n.height) == (32, 16)));
     assert!(c.export_sink.is_none(), "the 16 x 8 session cannot read a 32 x 16 ring");
@@ -799,8 +799,8 @@ fn the_scope_copy_runs_beside_the_encoders_at_its_own_size() {
     let white = solid([255, 255, 255, 255], 16, 16);
     c.set_plan(Arc::new(Plan { program: SceneDesc { items: vec![item(1, &white, at(0.0, 0.0))] }, ..Plan::default() }));
     let (enc, scope) = (Arc::new(Fifo::new(16)), Arc::new(Fifo::new(16)));
-    c.set_encode(Some(EncodeTarget { width: 32, height: 16, sinks: vec![Arc::clone(&enc)] }));
-    c.set_scope(Some(EncodeTarget { width: 8, height: 4, sinks: vec![Arc::clone(&scope)] }));
+    c.set_encode(Some(EncodeTarget { width: 32, height: 16, sinks: vec![Arc::clone(&enc)], held: 0 }));
+    c.set_scope(Some(EncodeTarget { width: 8, height: 4, sinks: vec![Arc::clone(&scope)], held: 0 }));
     let lost = AtomicU64::new(0);
     for i in 0..4 {
         c.frame(Tick(i * 100), &lost);
