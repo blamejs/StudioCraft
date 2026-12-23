@@ -69,7 +69,9 @@ impl Output for VirtualCamera {
         let v = job.video;
         let path = match settings.get("device") {
             None => "",
-            Some(d) => d.as_str().ok_or_else(|| PluginError::Failed(format!("the virtual camera's device must be text, not {d}")))?,
+            Some(d) => {
+                d.as_str().ok_or_else(|| PluginError::Message(message!("the virtual camera's device must be text, not {device}", device = d)))?
+            }
         };
         let camera = device::VirtualCamera::open(path, v.width, v.height, v.fps_num, v.fps_den).map_err(|e| match e {
             PlatformError::Unsupported => PluginError::Unavailable("the virtual camera works on Linux only for now".into()),

@@ -1,8 +1,11 @@
+use craft_i18n::Lang;
 use craft_keymap::CommandRef;
 use serde_json::json;
+use studiocraft_media::message;
 use studiocraft_plugin::AddressOutcome;
 
 use super::*;
+use crate::i18n::set_lang;
 use crate::store::Store;
 
 fn app() -> StudioApp {
@@ -1026,24 +1029,16 @@ fn diagnosis(verdict: Verdict, automatic: bool) -> Diagnosis {
         component: None,
         status: None,
         reason: None,
-        detail: String::new(),
-        handshake: None,
+        detail: "".into(),
         evidence: vec![
-            Evidence { check: Check::DefaultRoute, target: String::new(), outcome: Outcome::Ok, detail: String::new(), handshake: None },
+            Evidence { check: Check::DefaultRoute, target: String::new(), outcome: Outcome::Ok, detail: "".into() },
             Evidence {
                 check: Check::Connect,
                 target: "192.0.2.1:1935".into(),
                 outcome: Outcome::Failed(Cause::TimedOut),
                 detail: "timed out".into(),
-                handshake: None,
             },
-            Evidence {
-                check: Check::Connect443,
-                target: "192.0.2.1:443".into(),
-                outcome: Outcome::Unfinished,
-                detail: String::new(),
-                handshake: None,
-            },
+            Evidence { check: Check::Connect443, target: "192.0.2.1:443".into(), outcome: Outcome::Unfinished, detail: "".into() },
         ],
         at: UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),
         automatic,
@@ -1105,39 +1100,48 @@ fn a_certificate_verdict_names_the_reason_in_the_interface_language() {
             .map(outcome_text)
             .collect();
     assert_eq!(texts.len(), 6, "every outcome has its own text");
-    // What the port answered to the handshake is shown from its own template, which the window
-    // translates, and not from the English text the control channel gets.
-    let handshake = Evidence {
-        check: Check::Handshake,
-        target: "192.0.2.1:1935".into(),
-        outcome: Outcome::NotRtmp,
-        detail: "English text".into(),
-        handshake: Some(Handshake::NotRtmp(0x48)),
-    };
-    assert_eq!(
-        evidence_text(&handshake),
-        "Stream server handshake with 192.0.2.1:1935: answers, but not as a stream server (the server's first byte is 0x48, where an RTMP server \
-         sends its version, 0x03)"
-    );
-    let d =
-        Diagnosis { detail: "English text".into(), handshake: Some(Handshake::Closed { received: 7 }), ..diagnosis(Verdict::NotStreamServer, false) };
-    assert_eq!(
-        verdict_msg(&d).english(),
-        "ingest.example takes a connection on port 1935, but does not answer as a stream server: the server closed the connection after 7 of \
-         the 3073 bytes of its handshake. The server address or port may be wrong, the stream server behind it may not be working, or something \
-         on this network may be answering in its place"
-    );
 }
 
+/// What the port answered, a list that could not be read and a certificate's reason are sentences
+/// of their own: the window translates each and keeps its values, and the control channel lists
+/// them in English.
 #[test]
-fn every_check_message_has_an_english_row() {
-    let en = include_str!("../../i18n/locales/en/studiocraft.tsv");
-    let rows: std::collections::HashSet<(&str, &str)> =
-        en.lines().filter_map(|l| l.split('\t').collect::<Vec<_>>().get(..2).map(|c| (c[0], c[1]))).collect();
-    let templates = studiocraft_studio::diagnose::templates();
-    assert_eq!(templates.len(), 23);
-    let missing: Vec<String> = templates.iter().filter(|t| !rows.contains(&("@msg", **t))).map(|t| format!("@msg\t{t}\t{t}")).collect();
-    assert!(missing.is_empty(), "check messages with no @msg row:\n{}", missing.join("\n"));
+fn the_texts_inside_a_check_and_a_server_list_are_translated() {
+    let answered =
+        message!("the server closed the connection after {received} of the {expected} bytes of its handshake", received = 7, expected = 3073);
+    let mut d = Diagnosis { detail: answered.clone(), ..diagnosis(Verdict::NotStreamServer, false) };
+    d.evidence = vec![Evidence { check: Check::Handshake, target: "192.0.2.1:1935".into(), outcome: Outcome::NotRtmp, detail: answered }];
+    let refused = Diagnosis { reason: Some(Cause::CertificateExpired), tls: true, ..diagnosis(Verdict::CertificateNotAccepted, false) };
+    let unread = message!("the list of ingest servers could not be fetched: {error}")
+        .with("error", message!("the server answered HTTP {status}", status = 503));
+    let twitch = preset("twitch");
+    let failed = ListState::Failed(unread);
+    let dest = Destination { id: "main".into(), service: "twitch".into(), ..Destination::default() };
+    let stream = StreamSettings { destinations: vec![dest.clone()], ..StreamSettings::default() };
+    let held = |_: &str| false;
+    let lists = [("twitch", failed.clone())];
+    let view = View { stream: &stream, running: false, own: false, live: &[], held: &held, checks: &[], ingests: &lists };
+    let mut panel = StreamingPanel { editing: Some(Edit::of(&dest)), ..StreamingPanel::default() };
+
+    set_lang(Lang::PSEUDO);
+    let line = evidence_text(&d.evidence[0]);
+    let verdict = verdict_msg(&d).shown();
+    let certificate = verdict_msg(&refused).shown();
+    let texts = drawn(|ui| show(ui, &view, &mut panel, &mut Vec::new()));
+    let listed = listed_check(&CheckState::Done(Box::new(d)));
+    let listed_servers = listed_ingests(twitch, &failed);
+    set_lang(Lang::EN);
+
+    let shown = "⟦the server closed the connection after 7 of the 3073 bytes of its handshake⟧";
+    assert!(line.contains(shown), "{line}");
+    assert!(verdict.contains(shown), "{verdict}");
+    assert!(certificate.contains("(⟦the server's certificate has expired⟧)"), "{certificate}");
+    let list = "⟦The list could not be read: ⟦the list of ingest servers could not be fetched: ⟦the server answered HTTP 503⟧⟧⟧";
+    assert!(texts.iter().any(|t| t == list), "{texts:?}");
+    let english = "the server closed the connection after 7 of the 3073 bytes of its handshake";
+    assert_eq!(listed["evidence"][0]["detail"], json!(english));
+    assert_eq!(listed["args"], json!({"host": "ingest.example", "port": "1935", "detail": english}));
+    assert_eq!(listed_servers["error"], json!("the list of ingest servers could not be fetched: the server answered HTTP 503"));
 }
 
 #[test]

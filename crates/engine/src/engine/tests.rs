@@ -82,6 +82,11 @@ fn run(e: &mut Engine, id: &str, params: serde_json::Value) -> Result<Outcome, E
     e.execute(Command::from_parts(id, &params).map_err(EngineError::Invalid)?)
 }
 
+/// The message for an audio command on the source `name`, which has none.
+fn no_audio(name: &str) -> Message {
+    message!("`{name}` has no audio", name = name)
+}
+
 fn add_color(e: &mut Engine, name: &str) -> (SourceId, ItemId) {
     let o = run(e, "source.add", json!({"kind": "color", "name": name})).unwrap();
     (serde_json::from_value(o.result["source"].clone()).unwrap(), serde_json::from_value(o.result["item"].clone()).unwrap())
@@ -237,7 +242,7 @@ fn settings_are_checked_and_completed_by_the_plugin_schema() {
     assert_eq!(e.collection().source(src).unwrap().settings.i64("width"), Some(60));
     for bad in [json!(1000), json!(0), json!("wide")] {
         let r = run(&mut e, "source.settings", json!({"source": "A", "settings": {"width": bad}}));
-        assert!(matches!(&r, Err(EngineError::Invalid(m)) if m.contains("`width`")), "{bad}");
+        assert_eq!(r, Err(EngineError::Invalid(message!("`{key}` has an invalid value {value}", key = "width", value = bad))));
     }
     assert_eq!(e.collection().source(src).unwrap().settings.i64("width"), Some(60), "a refused change leaves the settings");
     assert!(run(&mut e, "source.add", json!({"kind": "color", "name": "B", "settings": {"width": 1000}})).is_err());
@@ -383,7 +388,8 @@ fn volume_boosts_up_to_the_top() {
     e.seal_history();
     for bad in [MAX_GAIN + 0.01, 1000.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01] {
         let err = e.execute(C::SourceVolume { source: SourceRef::Id(src), gain: bad }).unwrap_err();
-        assert!(matches!(&err, EngineError::Invalid(m) if m == "the volume must be a number from 0 to 10 (+20 dB)"), "{bad}: {err:?}");
+        assert!(matches!(err, EngineError::Invalid(_)), "{bad}: {err:?}");
+        assert_eq!(err.to_string(), "the volume must be a number from 0 to 10 (+20 dB)", "{bad}");
         assert_eq!(gain(&e), MAX_GAIN, "{bad} changes nothing");
     }
     // Setting the volume it already has is no change and no undo step: one undo goes back to 4.
@@ -413,7 +419,7 @@ fn sync_offset() {
     assert_eq!(e.collection().source(src).unwrap().audio.sync_offset_ms, 250);
     add_color(&mut e, "Video");
     assert!(
-        matches!(run(&mut e, "source.sync_offset", json!({"source": "Video", "ms": 10})), Err(EngineError::Invalid(m)) if m.contains("no audio"))
+        matches!(run(&mut e, "source.sync_offset", json!({"source": "Video", "ms": 10})), Err(EngineError::Invalid(m)) if m == no_audio("Video"))
     );
     assert!(matches!(run(&mut e, "source.sync_offset", json!({"source": "ghost", "ms": 10})), Err(EngineError::NoSource(_))));
 }
@@ -440,7 +446,7 @@ fn monitoring_mode() {
     assert_eq!(mode(&e), MonitorMode::MonitorOnly, "each change is its own undo step");
     add_color(&mut e, "Video");
     assert!(
-        matches!(run(&mut e, "source.monitor", json!({"source": "Video", "mode": "monitor_only"})), Err(EngineError::Invalid(m)) if m.contains("no audio"))
+        matches!(run(&mut e, "source.monitor", json!({"source": "Video", "mode": "monitor_only"})), Err(EngineError::Invalid(m)) if m == no_audio("Video"))
     );
     assert!(matches!(run(&mut e, "source.monitor", json!({"source": "ghost", "mode": "off"})), Err(EngineError::NoSource(_))));
 }
@@ -884,7 +890,7 @@ fn a_source_is_set_to_record_its_own_track_or_not() {
     }
     add_color(&mut e, "Video");
     let silent = run(&mut e, "source.set_record_track", json!({"source": "Video", "on": true}));
-    assert!(matches!(silent, Err(EngineError::Invalid(m)) if m.contains("no audio")));
+    assert!(matches!(silent, Err(EngineError::Invalid(m)) if m == no_audio("Video")));
     assert!(matches!(run(&mut e, "source.set_record_track", json!({"source": "ghost", "on": true})), Err(EngineError::NoSource(_))));
 }
 
@@ -919,7 +925,7 @@ fn a_source_is_assigned_to_mix_tracks() {
     }
     add_color(&mut e, "Video");
     let silent = run(&mut e, "source.mix_tracks", json!({"source": "Video", "tracks": [1]}));
-    assert!(matches!(silent, Err(EngineError::Invalid(m)) if m.contains("no audio")));
+    assert!(matches!(silent, Err(EngineError::Invalid(m)) if m == no_audio("Video")));
     assert!(matches!(run(&mut e, "source.mix_tracks", json!({"source": "ghost", "tracks": [1]})), Err(EngineError::NoSource(_))));
 }
 
@@ -953,7 +959,8 @@ fn a_source_has_a_balance_and_can_be_turned_to_mono() {
     let mic = SourceRef::Name("Mic".into());
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let err = e.execute(C::SourceBalance { source: mic.clone(), balance: bad }).unwrap_err();
-        assert!(matches!(&err, EngineError::Invalid(m) if m == "the balance must be a number from -1 (left) to 1 (right)"), "{bad}: {err:?}");
+        assert!(matches!(err, EngineError::Invalid(_)), "{bad}: {err:?}");
+        assert_eq!(err.to_string(), "the balance must be a number from -1 (left) to 1 (right)", "{bad}");
     }
     run(&mut e, "source.mono", json!({"source": "Mic", "on": true})).unwrap();
     assert_eq!(audio(&e), Some((-1.0, true)));
@@ -970,7 +977,7 @@ fn a_source_has_a_balance_and_can_be_turned_to_mono() {
     assert!(audio(&e).is_some_and(|(b, _)| b.is_sign_positive()), "the center is saved as 0");
     add_color(&mut e, "Video");
     for (id, params) in [("source.balance", json!({"source": "Video", "balance": 0.5})), ("source.mono", json!({"source": "Video", "on": true}))] {
-        assert!(matches!(run(&mut e, id, params), Err(EngineError::Invalid(m)) if m.contains("no audio")), "{id}");
+        assert!(matches!(run(&mut e, id, params), Err(EngineError::Invalid(m)) if m == no_audio("Video")), "{id}");
     }
     assert!(matches!(run(&mut e, "source.balance", json!({"source": "ghost", "balance": 0})), Err(EngineError::NoSource(_))));
     assert!(matches!(run(&mut e, "source.mono", json!({"source": "ghost", "on": true})), Err(EngineError::NoSource(_))));
@@ -1277,7 +1284,62 @@ fn two_applications_whose_captures_overlap_are_not_routed_together() {
     // Routed and shown in the program scene: both changes are named.
     run(&mut e, "app_audio.route", json!({"app": BROWSER, "routed": true})).unwrap();
     let err = run(&mut e, "app_audio.route", json!({"app": PLAYER, "routed": true})).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(err.contains("stop routing browser and hide its source"), "{err}");
+    assert_eq!(
+        err,
+        "the program already hears browser, and its capture or the capture of player would record the other's processes; stop routing browser and hide its source in the program scene first"
+    );
+}
+
+#[test]
+fn a_refused_command_keeps_its_values_apart_from_its_text() {
+    let mut e = engine();
+    run(&mut e, "source.add", json!({"kind": "mic", "name": "Mic"})).unwrap();
+    let long = "x".repeat(MAX_MARKER_NAME_CHARS + 1);
+    for (id, params, template, english) in [
+        ("no.such", json!({}), "unknown command `{id}`", "unknown command `no.such`"),
+        ("scene.add", json!({"nmae": "A", "nme": "B"}), "`{id}` has no parameter {names}", "`scene.add` has no parameter `nmae`, `nme`"),
+        ("transition.duration", json!({"ms": 1_000_000}), "a transition lasts at most {max} ms", "a transition lasts at most 20000 ms"),
+        (
+            "scene.thumbnails",
+            json!({"scenes": [], "fps": 9}),
+            "{name} is {value}; it must be from {min} to {max}",
+            "fps is 9; it must be from 0.1 to 4",
+        ),
+        (
+            "record.marker",
+            json!({"name": long}),
+            "a marker's name is 1 to {max} characters, not only spaces, with no control characters",
+            "a marker's name is 1 to 256 characters, not only spaces, with no control characters",
+        ),
+        (
+            "pause.start",
+            json!({"background": "{value}"}),
+            "background is `{value}`; it must be a color like #rrggbbaa",
+            "background is `{value}`; it must be a color like #rrggbbaa",
+        ),
+        (
+            "source.sync_offset",
+            json!({"source": "Mic", "ms": -1}),
+            "the sync offset must be a whole number of milliseconds from 0 to {max}",
+            "the sync offset must be a whole number of milliseconds from 0 to 5000",
+        ),
+    ] {
+        let Err(EngineError::Invalid(m)) = run(&mut e, id, params) else { panic!("{id} is refused") };
+        assert_eq!(m.template(), template, "{id}");
+        assert_eq!(m.to_string(), english, "{id}");
+    }
+}
+
+#[test]
+fn several_invalid_settings_are_one_message_with_each_inside() {
+    let field = |key: &str| Field::new(key, key, FieldKind::Int { min: 1, max: 9 }, 1);
+    let schema = SettingsSchema::new(vec![field("a"), field("b"), field("c")]);
+    let given = Settings::new().with("a", 0).with("b", "x").with("c", 99);
+    let e = check_settings(&schema, &given, None).unwrap_err();
+    assert_eq!(e.to_string(), schema.problems(&given).join("; "));
+    let one = |key: &str, value: serde_json::Value| message!("`{key}` has an invalid value {value}", key = key, value = value);
+    let two = message!("{errors}; {error}").with("errors", one("a", json!(0))).with("error", one("b", json!("x")));
+    assert_eq!(e, EngineError::Invalid(message!("{errors}; {error}").with("errors", two).with("error", one("c", json!(99)))));
 }
 
 #[test]
@@ -1785,18 +1847,17 @@ fn present_commands_refuse_empty_slots_and_other_sources() {
     assert_eq!(run(&mut e, "present.next", json!({})), Err(EngineError::Invalid("there is no Staged windows source".into())));
     run(&mut e, "source.add", json!({"kind": staged::KIND, "name": "Stage", "settings": {"window2": "a.exe\u{1f}A"}})).unwrap();
     add_color(&mut e, "Plain");
-    assert_eq!(
-        run(&mut e, "present.window", json!({"source": "Stage", "index": 4})),
-        Err(EngineError::Invalid("nothing is staged in slot 4".into()))
-    );
-    assert_eq!(run(&mut e, "present.window", json!({"index": 4})), Err(EngineError::Invalid("nothing is staged in slot 4".into())));
+    let empty = Err(EngineError::Invalid(message!("nothing is staged in slot {n}", n = 4)));
+    assert_eq!(run(&mut e, "present.window", json!({"source": "Stage", "index": 4})), empty);
+    assert_eq!(run(&mut e, "present.window", json!({"index": 4})), empty);
     for bad in [0, 7] {
         let r = run(&mut e, "present.window", json!({"source": "Stage", "index": bad}));
-        assert_eq!(r, Err(EngineError::Invalid("the slot must be a number from 1 to 6".into())), "{bad}");
+        assert_eq!(r, Err(EngineError::Invalid(message!("the slot must be a number from 1 to {max}", max = 6))), "{bad}");
     }
     assert!(run(&mut e, "present.window", json!({"source": "Stage", "index": -1})).is_err());
     assert!(run(&mut e, "present.window", json!({"source": "Stage", "index": "2"})).is_err());
-    assert_eq!(run(&mut e, "present.next", json!({"source": "Plain"})), Err(EngineError::Invalid("`Plain` is not a Staged windows source".into())));
+    let plain = message!("`{name}` is not a Staged windows source", name = "Plain");
+    assert_eq!(run(&mut e, "present.next", json!({"source": "Plain"})), Err(EngineError::Invalid(plain)));
     assert!(matches!(run(&mut e, "present.next", json!({"source": "ghost"})), Err(EngineError::NoSource(_))));
     run(&mut e, "source.settings", json!({"source": "Stage", "settings": {"window2": ""}})).unwrap();
     assert_eq!(run(&mut e, "present.previous", json!({"source": "Stage"})), Err(EngineError::Invalid("nothing is staged".into())));

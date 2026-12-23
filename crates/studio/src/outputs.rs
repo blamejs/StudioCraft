@@ -1663,7 +1663,7 @@ impl Studio {
             checked: None,
             wanted: None,
         };
-        diagnose::checks().start(subject).map_err(|e| StudioError::Output(e.to_string()))
+        diagnose::checks().start(subject).map_err(|e| StudioError::Message(e.into()))
     }
 
     /// The connection check of the profile's stream destination `id`, running or finished; `None`

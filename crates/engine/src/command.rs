@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_model::{FilterId, FitMode, ItemId, MixTracks, PauseAnchor, PauseAtZero, PauseSettings, SceneId, Settings, SourceId, Transform};
 
 /// A scene by id or by name.
@@ -709,17 +711,22 @@ fn given_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::E
 
 impl Command {
     /// A command from its id and parameters (`null` or absent parameters mean none).
-    pub fn from_parts(id: &str, params: &Value) -> Result<Command, String> {
+    pub fn from_parts(id: &str, params: &Value) -> Result<Command, Message> {
         let params = if params.is_null() { json!({}) } else { params.clone() };
-        let cmd: Command = serde_json::from_value(json!({"command": id, "params": params}))
-            .map_err(|e| if specs().iter().any(|s| s.id == id) { format!("`{id}`: {e}") } else { format!("unknown command `{id}`") })?;
+        let cmd: Command = serde_json::from_value(json!({"command": id, "params": params})).map_err(|e| {
+            if specs().iter().any(|s| s.id == id) {
+                message!("`{id}`: {error}", id = id, error = e)
+            } else {
+                message!("unknown command `{id}`", id = id)
+            }
+        })?;
         // Every parameter the command reads is written back out, so a given key missing there
         // was not read: usually a misspelling.
         let known = serde_json::to_value(&cmd).ok().and_then(|v| v.get("params").and_then(Value::as_object).cloned()).unwrap_or_default();
         if let Some(given) = params.as_object() {
-            let unknown: Vec<&str> = given.iter().filter(|(k, v)| !v.is_null() && !known.contains_key(*k)).map(|(k, _)| k.as_str()).collect();
+            let unknown: Vec<String> = given.iter().filter(|(k, v)| !v.is_null() && !known.contains_key(*k)).map(|(k, _)| format!("`{k}`")).collect();
             if !unknown.is_empty() {
-                return Err(format!("`{id}` has no parameter {}", unknown.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")));
+                return Err(message!("`{id}` has no parameter {names}", id = id, names = unknown.join(", ")));
             }
         }
         Ok(cmd)
@@ -1091,7 +1098,7 @@ mod tests {
     #[test]
     fn a_misspelled_parameter_is_an_error() {
         let e = Command::from_parts("scene.add", &json!({"nmae": "Intro"})).unwrap_err();
-        assert!(e.contains("`nmae`"), "{e}");
+        assert_eq!(e.to_string(), "`scene.add` has no parameter `nmae`");
         assert!(Command::from_parts("edit.undo", &json!({"extra": 1})).is_err());
         // A null value for a key the command does not read is the same as leaving it out.
         assert_eq!(Command::from_parts("edit.undo", &json!({"extra": null})).unwrap(), Command::Undo {});
@@ -1099,8 +1106,8 @@ mod tests {
 
     #[test]
     fn bad_input_is_an_error_not_a_crash() {
-        assert!(Command::from_parts("no.such", &json!({})).unwrap_err().contains("unknown command"));
-        assert!(Command::from_parts("scene.rename", &json!({"scene": 1})).unwrap_err().contains("scene.rename"));
+        assert_eq!(Command::from_parts("no.such", &json!({})), Err(message!("unknown command `{id}`", id = "no.such")));
+        assert!(Command::from_parts("scene.rename", &json!({"scene": 1})).unwrap_err().to_string().starts_with("`scene.rename`: "));
         assert!(Command::from_parts("scene.add", &json!([1, 2])).is_err());
     }
 
@@ -1110,7 +1117,7 @@ mod tests {
         let c = Command::from_parts("scene.thumbnails", &json!({"scenes": sixteen})).unwrap();
         assert!(matches!(c, Command::SceneThumbnails { ref scenes, .. } if scenes.len() == 16));
         let huge: Vec<u64> = (1..=100_000).collect();
-        let e = Command::from_parts("scene.thumbnails", &json!({"scenes": huge})).unwrap_err();
+        let e = Command::from_parts("scene.thumbnails", &json!({"scenes": huge})).unwrap_err().to_string();
         assert!(e.contains("more than 16 scenes are given"), "{e}");
         assert!(Command::from_parts("scene.thumbnails", &json!({"scenes": "Main"})).is_err());
     }

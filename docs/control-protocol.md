@@ -713,9 +713,11 @@ return `{"applied"}` or `{"removed"}`; a name no layout has is an error.
 `golive.check` takes no params and lists what would stop the stream from starting or spoil it. It
 returns `{"ready", "problems", "unknown", "more_sources", "items"}`. `ready` is `true` only when
 every item is `pass`; `problems` and `unknown` count the items in those states. Each item is
-`{"id", "state", "text", "template", "args", "fix"}`. `state` is `pass`, `problem` or `unknown`.
-`text` is an English sentence; `template` is the same sentence with `{name}` placeholders and
-`args` holds their values, so the window can show it in the interface language. `fix` is the id
+`{"id", "state", "text", "template", "args", "messages", "fix"}`. `state` is `pass`, `problem` or
+`unknown`. `text` is an English sentence; `template` is the same sentence with `{name}`
+placeholders and `args` holds their values in English, so the sentence can be shown in another
+language. `messages` holds, by name, each value that is a sentence of its own, such as an error, as
+`{"template", "args", "messages"}`; a name or a number is only in `args`. `fix` is the id
 of the command that fixes a problem, and `null` for an item that passes or is unknown and for a
 problem no command fixes.
 

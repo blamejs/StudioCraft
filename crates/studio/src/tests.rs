@@ -2489,6 +2489,7 @@ fn an_errors_message_reads_as_its_own_text() {
     same(EngineError::LastScene);
     same(EngineError::Locked("Mic".into()));
     same(EngineError::FilterMismatch("audio", "video"));
+    same(EngineError::Invalid(message!("`{name}` has no audio", name = "{name}")));
     same(StudioError::Engine(EngineError::Plugin(PluginError::Unknown { kind: "filter", id: "blur".into() })));
     same(StudioError::Plugin(PluginError::Duplicate { kind: "source", id: "color".into() }));
     same(StudioError::Gpu("lost".into()));

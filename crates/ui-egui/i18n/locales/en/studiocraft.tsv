@@ -1337,3 +1337,86 @@ menu	Transform	Transform
 	the take of audio tracks is still being written; its session opens once it ends	the take of audio tracks is still being written; its session opens once it ends
 	no take of audio tracks has ended since StudioCraft started	no take of audio tracks has ended since StudioCraft started
 	no take of audio tracks is running	no take of audio tracks is running
+@msg	`{id}`: {error}	`{id}`: {error}
+@msg	unknown command `{id}`	unknown command `{id}`
+@msg	`{id}` has no parameter {names}	`{id}` has no parameter {names}
+@msg	`{key}` has an invalid value {value}	`{key}` has an invalid value {value}
+@msg	{name} is {value}; it must be from {min} to {max}	{name} is {value}; it must be from {min} to {max}
+@msg	a marker's name is 1 to {max} characters, not only spaces, with no control characters	a marker's name is 1 to {max} characters, not only spaces, with no control characters
+@msg	a transition lasts at most {max} ms	a transition lasts at most {max} ms
+@msg	{count} scenes are given; at most {max} are drawn at once	{count} scenes are given; at most {max} are drawn at once
+@msg	scene {scene} is given more than once	scene {scene} is given more than once
+@msg	the text at zero is longer than {max} characters	the text at zero is longer than {max} characters
+@msg	background is `{value}`; it must be a color like #rrggbbaa	background is `{value}`; it must be a color like #rrggbbaa
+@msg	at_zero is `{value}`; it must be `keep` or `resume`	at_zero is `{value}`; it must be `keep` or `resume`
+@msg	anchor is `{value}`; it must be one of {names}	anchor is `{value}`; it must be one of {names}
+@msg	fit is `{value}`; it must be `fit`, `fill` or `stretch`	fit is `{value}`; it must be `fit`, `fill` or `stretch`
+@msg	there is no link `{link}`; use one of {links}	there is no link `{link}`; use one of {links}
+@msg	`{name}` is not a Staged windows source	`{name}` is not a Staged windows source
+@msg	nothing is staged in slot {n}	nothing is staged in slot {n}
+@msg	the slot must be a number from 1 to {max}	the slot must be a number from 1 to {max}
+@msg	the volume must be a number from 0 to {max} (+{max_db} dB)	the volume must be a number from 0 to {max} (+{max_db} dB)
+@msg	`{name}` has no audio	`{name}` has no audio
+@msg	the sync offset must be a whole number of milliseconds from 0 to {max}	the sync offset must be a whole number of milliseconds from 0 to {max}
+@msg	the balance must be a number from -{max} (left) to {max} (right)	the balance must be a number from -{max} (left) to {max} (right)
+@msg	`from` and `to` are canvas sizes with sides of {min} to {max} pixels	`from` and `to` are canvas sizes with sides of {min} to {max} pixels
+@msg	a source's size has sides of 1 to {max} pixels	a source's size has sides of 1 to {max} pixels
+@msg	`sizes` lists source {source} twice	`sizes` lists source {source} twice
+@msg	`items` lists item {item} twice	`items` lists item {item} twice
+@msg	`{id}` is not a scene collection change	`{id}` is not a scene collection change
+@msg	`{app}` is not an application; app_audio.lanes lists them	`{app}` is not an application; app_audio.lanes lists them
+@msg	`{app}` is not running with audio and has no source; app_audio.lanes lists the applications	`{app}` is not running with audio and has no source; app_audio.lanes lists the applications
+@msg	`{app}` is not running with audio; app_audio.lanes lists the applications	`{app}` is not running with audio; app_audio.lanes lists the applications
+@msg	the program already hears {other}, and its capture or the capture of {app} would record the other's processes; {remedy}	the program already hears {other}, and its capture or the capture of {app} would record the other's processes; {remedy}
+@msg	stop routing {name} and hide its source in the program scene first	stop routing {name} and hide its source in the program scene first
+@msg	stop routing {name} first	stop routing {name} first
+@msg	hide {name}'s source in the program scene first	hide {name}'s source in the program scene first
+@msg	destination {n} has a {key} that is not text	destination {n} has a {key} that is not text
+@msg	destination {n} has an enabled flag that is not true or false	destination {n} has an enabled flag that is not true or false
+@msg	destination {n} is not an object	destination {n} is not an object
+@msg	destination {n} has an own_encoder that is not an object	destination {n} has an own_encoder that is not an object
+@msg	destination {n} has an own_encoder without an encoder id	destination {n} has an own_encoder without an encoder id
+@msg	destination {n} has an own_encoder without a bitrate	destination {n} has an own_encoder without a bitrate
+@msg	destination {n} has an own_encoder whose settings cannot be read	destination {n} has an own_encoder whose settings cannot be read
+@msg	destination {n} has an own_encoder whose settings are not an object	destination {n} has an own_encoder whose settings are not an object
+@msg	destination {n} has a service that is not text	destination {n} has a service that is not text
+@msg	the reconnect setting {key} is not a whole number from 0 to {max}	the reconnect setting {key} is not a whole number from 0 to {max}
+@msg	the replay buffer's `{key}` must be a whole number from {min} to {max}	the replay buffer's `{key}` must be a whole number from {min} to {max}
+@msg	the virtual camera's device must be text, not {device}	the virtual camera's device must be text, not {device}
+@msg	{count} connection checks are running; try again when one has finished	{count} connection checks are running; try again when one has finished
+@msg	the server address is not valid: {error}	the server address is not valid: {error}
+@msg	no thread for the connection check: {error}	no thread for the connection check: {error}
+@msg	the server answered with a redirect (HTTP {status}), which is not followed	the server answered with a redirect (HTTP {status}), which is not followed
+@msg	the server answered HTTP {status}	the server answered HTTP {status}
+@msg	the list of ingest servers is not valid JSON: {error}	the list of ingest servers is not valid JSON: {error}
+@msg	the status summary is not valid JSON: {error}	the status summary is not valid JSON: {error}
+@msg	{addresses} and {more} more	{addresses} and {more} more
+@msg	{service} publishes no list of its ingest servers	{service} publishes no list of its ingest servers
+@msg	the list of ingest servers could not be fetched: {error}	the list of ingest servers could not be fetched: {error}
+@msg	no thread to read the free space: {error}	no thread to read the free space: {error}
+@msg	no part of {path} exists	no part of {path} exists
+	transitions to the program need studio mode	transitions to the program need studio mode
+	the folder to repair is empty	the folder to repair is empty
+	the speech model or language is empty	the speech model or language is empty
+	the speech model is empty	the speech model is empty
+	the face tracking model is empty	the face tracking model is empty
+	the model file's path is empty	the model file's path is empty
+	a marker's index counts from 1	a marker's index counts from 1
+	there is no Staged windows source	there is no Staged windows source
+	nothing is staged	nothing is staged
+	the monitoring mode must be off, monitor_only or monitor_and_output	the monitoring mode must be off, monitor_only or monitor_and_output
+	the pause screen can't start in Safe Mode; leave Safe Mode first	the pause screen can't start in Safe Mode; leave Safe Mode first
+	the stream's destinations are not a list	the stream's destinations are not a list
+	the stream's reconnect settings are not an object	the stream's reconnect settings are not an object
+	the reconnect setting enabled is not true or false	the reconnect setting enabled is not true or false
+	the stream's check_service setting is not true or false	the stream's check_service setting is not true or false
+	the stream's profile setting is not text	the stream's profile setting is not text
+	the stream's copy setting is not a file name	the stream's copy setting is not a file name
+	a connection check of this destination is running	a connection check of this destination is running
+	the name has no address	the name has no address
+	no thread for the check	no thread for the check
+	no thread for the lookup	no thread for the lookup
+	the list of ingest servers has no `ingests` list	the list of ingest servers has no `ingests` list
+	the status summary names no status	the status summary names no status
+	the free space could not be read	the free space could not be read
+	it did not start	it did not start

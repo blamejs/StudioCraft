@@ -21,7 +21,7 @@ fn timed_out(addr: SocketAddr) -> craft_rtmp::Error {
 
 type LookupFn = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync;
 type ReachFn = dyn Fn(&str, SocketAddr, bool) -> Result<(), craft_rtmp::Error> + Send + Sync;
-type FetchFn = dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync;
+type FetchFn = dyn Fn(&str) -> Result<Vec<u8>, Message> + Send + Sync;
 type AnswerFn = dyn Fn(&str, SocketAddr) -> craft_rtmp::Answer + Send + Sync;
 type RouteFn = dyn Fn(&[SocketAddr]) + Send + Sync;
 
@@ -52,7 +52,7 @@ impl Fake {
             lookup: Box::new(|_, port| Ok(vec![at(1, port)])),
             reach: Box::new(|_, _, _| Ok(())),
             answer: Box::new(|_, _| craft_rtmp::Answer::Rtmp),
-            fetch: Box::new(|url| Err(format!("{url} is not set up"))),
+            fetch: Box::new(|url| Err(format!("{url} is not set up").into())),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -105,7 +105,7 @@ impl Probes for Fake {
         Ok((self.answer)(host, addr))
     }
 
-    fn fetch(&self, url: &str, _limit: u64) -> Result<Vec<u8>, String> {
+    fn fetch(&self, url: &str, _limit: u64) -> Result<Vec<u8>, Message> {
         self.note(format!("fetch {url}"));
         (self.fetch)(url)
     }
@@ -240,7 +240,8 @@ fn a_check_contacts_only_the_server_and_never_sends_the_key() {
             (Check::Connect443, "192.0.2.1:443", Outcome::Ok),
         ]
     );
-    assert!(d.evidence.iter().all(|e| !e.detail.contains("secret")), "{:?}", d.evidence);
+    assert!(d.evidence.iter().all(|e| !e.detail.to_string().contains("secret")), "{:?}", d.evidence);
+    assert!(!format!("{:?}", d.message()).contains("secret"), "neither the text nor a value holds the key");
     until_checks(&checks, |c| (c.running() == 0).then_some(()));
 }
 
@@ -264,7 +265,7 @@ fn a_port_that_connects_but_does_not_answer_as_a_stream_server_is_reported() {
     checks.start(Subject { last: Some(Failure::new(Cause::ClosedDuringSetup, "closed")), ..subject("rtmps://ingest.example/app/key") }).unwrap();
     let d = done(&checks, "a");
     assert_eq!(d.verdict, Verdict::NotStreamServer, "{d:?}");
-    assert_eq!(d.detail, "the server's first byte is 0x48, where an RTMP server sends its version, 0x03");
+    assert_eq!(d.detail.to_string(), "the server's first byte is 0x48, where an RTMP server sends its version, 0x03");
     let calls = fake.calls();
     // The handshake runs on the destination's own port only; port 443 gets the secure connection.
     assert!(calls.iter().any(|c| c == "handshake ingest.example 192.0.2.1:443 true"), "{calls:?}");
@@ -331,8 +332,8 @@ fn a_problem_on_the_status_page_comes_before_the_connections() {
     assert_eq!(d.verdict, Verdict::ServiceReportsProblem, "{d:?}");
     let shown = format!("{} reports a problem with Video (Broadcasting): partial outage. This server may also be affected", twitch().name);
     assert_eq!(d.english(), shown);
-    let list = d.evidence.iter().find(|e| e.check == Check::IngestList).map(|e| (e.outcome, e.detail.as_str()));
-    assert_eq!(list, Some((Outcome::Failed(Cause::Other), "HTTP 503")));
+    let list = d.evidence.iter().find(|e| e.check == Check::IngestList).map(|e| (e.outcome, e.detail.to_string()));
+    assert_eq!(list, Some((Outcome::Failed(Cause::Other), "HTTP 503".to_string())));
     until_checks(&checks, |c| (c.running() == 0).then_some(()));
 }
 
@@ -806,13 +807,14 @@ fn the_lookups_evidence_lists_a_bounded_number_of_addresses() {
     let mut r = results(Some(Ok(())));
     r.lookup = Step::Done(Ok((1..=200).map(|n| at(n, 1935)).collect()));
     let lines = evidence("h.example", 1935, true, &r);
-    let lookup = lines.iter().find(|e| e.check == Check::Lookup).map(|e| e.detail.as_str());
+    let lookup = lines.iter().find(|e| e.check == Check::Lookup).map(|e| e.detail.clone());
     let listed: Vec<String> = (1..=LISTED_ADDRESSES).map(|n| format!("192.0.2.{n}")).collect();
-    assert_eq!(lookup, Some(format!("{} and 192 more", listed.join(", ")).as_str()));
+    assert_eq!(lookup.as_ref().map(Message::to_string), Some(format!("{} and 192 more", listed.join(", "))));
+    assert_eq!(lookup, Some(message!("{addresses} and {more} more", addresses = listed.join(", "), more = 192)));
     r.lookup = Step::Done(Ok(vec![at(1, 1935), at(2, 1935)]));
     let lines = evidence("h.example", 1935, true, &r);
-    let lookup = lines.iter().find(|e| e.check == Check::Lookup).map(|e| e.detail.as_str());
-    assert_eq!(lookup, Some("192.0.2.1, 192.0.2.2"));
+    let lookup = lines.iter().find(|e| e.check == Check::Lookup).map(|e| e.detail.to_string());
+    assert_eq!(lookup.as_deref(), Some("192.0.2.1, 192.0.2.2"));
 }
 
 #[test]
@@ -909,7 +911,7 @@ fn each_verdict_follows_from_its_evidence() {
     r.answers = vec![(at(1, 1935), Step::Done(Spoke::Other(Handshake::Closed { received: 0 })))];
     let d = decide("h.example", 1935, false, None, Some(&rejected), &r);
     assert_eq!(d.verdict, Verdict::NotStreamServer, "{d:?}");
-    assert_eq!(d.handshake, Some(Handshake::Closed { received: 0 }), "the window translates what the port answered");
+    assert_eq!(d.detail, Handshake::Closed { received: 0 }.message(), "the window translates what the port answered");
     assert_eq!(
         d.english(),
         "h.example takes a connection on port 1935, but does not answer as a stream server: the server closed the connection after 0 of the \
@@ -919,15 +921,15 @@ fn each_verdict_follows_from_its_evidence() {
     let handshake: Vec<(Check, &str, Outcome)> =
         d.evidence.iter().filter(|e| e.check == Check::Handshake).map(|e| (e.check, e.target.as_str(), e.outcome)).collect();
     assert_eq!(handshake, [(Check::Handshake, "192.0.2.1:1935", Outcome::Failed(Cause::ClosedDuringSetup))]);
-    let lines: Vec<Option<Handshake>> = d.evidence.iter().filter(|e| e.check == Check::Handshake).map(|e| e.handshake.clone()).collect();
-    assert_eq!(lines, [Some(Handshake::Closed { received: 0 })]);
+    let lines: Vec<Message> = d.evidence.iter().filter(|e| e.check == Check::Handshake).map(|e| e.detail.clone()).collect();
+    assert_eq!(lines, [Handshake::Closed { received: 0 }.message()]);
     // A handshake still running at the deadline on another address that connected may yet
     // complete, so the port is not one that does not answer as a stream server.
     let mut running = results(Some(Ok(())));
     running.port.push((at(2, 1935), Step::Done(Ok(()))));
     running.answers = vec![(at(1, 1935), Step::Done(Spoke::Other(Handshake::NotRtmp(b'H')))), (at(2, 1935), Step::Unfinished)];
     let d = decide("h.example", 1935, false, None, None, &running);
-    assert_eq!((d.verdict, d.handshake), (Verdict::Reachable, None));
+    assert_eq!((d.verdict, d.detail), (Verdict::Reachable, nothing()));
     running.answers.reverse();
     assert_eq!(decide("h.example", 1935, false, None, None, &running).verdict, Verdict::Reachable);
     // One address that completes the handshake is enough.
@@ -973,7 +975,20 @@ fn each_verdict_follows_from_its_evidence() {
         "h.example takes a secure connection on port 1935, but does not answer as a stream server: the server's first byte is 0x48, where an \
          RTMP server sends its version, 0x03. "
     ));
-    assert_eq!(templates().len(), 23, "three verdicts have a second message without TLS, and four handshake answers have one each");
+}
+
+#[test]
+fn an_error_that_starts_no_check_reads_in_english_with_its_value_apart() {
+    for (e, english) in [
+        (CheckError::Running, "a connection check of this destination is running"),
+        (CheckError::Busy, "4 connection checks are running; try again when one has finished"),
+        (CheckError::BadAddress("no {host}".into()), "the server address is not valid: no {host}"),
+        (CheckError::NoThread("denied".into()), "no thread for the connection check: denied"),
+    ] {
+        assert_eq!(e.to_string(), english);
+    }
+    let m = Message::from(CheckError::BadAddress("no host".into()));
+    assert_eq!(m, message!("the server address is not valid: {error}", error = "no host"));
 }
 
 #[test]
@@ -1036,12 +1051,12 @@ fn a_fetch_follows_no_redirect_and_reads_at_most_its_limit() {
     let small = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_string();
     let missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
     let (url, server) = http_server([redirect, big, small, missing].map(String::into_bytes).to_vec());
-    let e = fetch(&url, 64, GUARD).err().unwrap_or_default();
-    assert!(e.contains("redirect (HTTP 302)"), "{e}");
+    let redirect = message!("the server answered with a redirect (HTTP {status}), which is not followed", status = 302);
+    assert_eq!(fetch(&url, 64, GUARD), Err(redirect));
     assert!(matches!(elsewhere.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock), "the redirect is not followed");
     assert!(fetch(&url, 64, GUARD).is_err(), "a body over the limit is not read");
     assert_eq!(fetch(&url, 64, GUARD), Ok(b"hello".to_vec()));
-    assert_eq!(fetch(&url, 64, GUARD), Err("the server answered HTTP 404".to_string()));
+    assert_eq!(fetch(&url, 64, GUARD), Err(message!("the server answered HTTP {status}", status = 404)));
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 4);
     assert!(requests.iter().all(|r| r.starts_with("GET / HTTP/1.1\r\n") && !r.to_ascii_lowercase().contains("cookie")), "{requests:?}");
