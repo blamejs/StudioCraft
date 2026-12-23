@@ -4205,7 +4205,8 @@ mod virtual_camera {
         assert_eq!(s.state_json()["virtual_camera"], json!({"active": false}));
         let notices = s.take_notices();
         let n = notices.iter().find(|n| n.template == "The virtual camera stopped: {error}").expect("a notice");
-        assert_eq!(*n, Notice::new(n.template, vec![("error", "unplugged".to_string())], true));
+        assert_eq!(*n, Notice::failed(n.template, Message::plain("unplugged")), "the reason is a message of its own");
+        assert_eq!(n.text(), "The virtual camera stopped: unplugged");
     }
 
     #[test]
