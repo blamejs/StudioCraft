@@ -511,7 +511,8 @@ is required. The outputs are renamed this way:
   name. Once the take has ended, its session file is written again with the new name through a
   temporary file and a rename. While the take is finishing its files, while 1,024 markers and
   renames are waiting to be written, and while another marker is being added to or renamed in the
-  take at the same moment, the rename is an error for the take.
+  take at the same moment, the rename is an error for the take. So is the rename of a marker after
+  the take's first 10,000, which the session file does not list, also when `name` is the name it has.
 
 It returns `{"index", "name", "seconds", "recording", "stream_copy", "audio_tracks"}` as
 `marker.list` lists the marker, with `recording`, `stream_copy` and `audio_tracks` each

@@ -14,6 +14,7 @@ use crossbeam_queue::ArrayQueue;
 use studiocraft_media::Tick;
 
 use crate::collect::FRAME_TICKS;
+use crate::session::MAX_LOCATIONS;
 use crate::{State, Status};
 
 /// Markers and renames waiting for the disk thread at most. A marker added while the queue is
@@ -108,6 +109,8 @@ impl std::fmt::Display for AddError {
 pub enum RenameError {
     /// The take gave no marker that number.
     Unknown,
+    /// The take runs and its session will not list the marker ([`TakeMarkers::lists`]).
+    NotListed,
     /// The take runs and the queue is full.
     Full,
     /// Another add or rename was going into the queue at the same moment.
@@ -124,6 +127,7 @@ impl std::fmt::Display for RenameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RenameError::Unknown => write!(f, "the take has no marker with that number"),
+            RenameError::NotListed => write!(f, "the take's session lists its first {MAX_LOCATIONS} markers, and this marker comes after them"),
             RenameError::Full => write!(f, "{QUEUED} markers and renames are waiting to be written"),
             RenameError::Busy => write!(f, "{}", AddError::Busy),
             RenameError::Finishing => write!(f, "the take is finishing its files; rename the marker once it has ended"),
@@ -181,6 +185,12 @@ impl TakeMarkers {
         matches!(self.status.state(), Some(State::Finishing | State::Done | State::Stopped))
     }
 
+    /// Whether the session a running take writes at its end has room for the marker `number`: it
+    /// lists the take's first [`MAX_LOCATIONS`] markers. A later one is only in the take's journal.
+    pub fn lists(&self, number: u64) -> bool {
+        usize::try_from(number).is_ok_and(|n| n <= MAX_LOCATIONS)
+    }
+
     /// The take frame of `at` on the studio's clock: frames since the take's start, or for a take
     /// without a start time the frames its collect thread has reached.
     pub fn frame(&self, at: Tick) -> u64 {
@@ -226,10 +236,11 @@ impl TakeMarkers {
     /// [`MAX_NAME_CHARS`] characters). While the take runs, the rename goes to the journal with
     /// the next sync, and the take's session gets the new name; `old` is not checked, and the
     /// last rename of the marker wins. A number the take has not given to a marker it kept is
-    /// an error. Once the take has ended with a session file, the marker is renamed in that
-    /// file, which is written again in one step ([`crate::session::rename_take_marker`]). A file
-    /// that no longer has the marker named `old` is an error, even when `name` is `old`. `old` is
-    /// cut to [`MAX_NAME_CHARS`] characters as the take cut the name it kept.
+    /// an error, and so is a marker the session does not list ([`TakeMarkers::lists`]). Once the
+    /// take has ended with a session file, the marker is renamed in that file, which is written
+    /// again in one step ([`crate::session::rename_take_marker`]). A file that no longer has the
+    /// marker named `old` is an error, even when `name` is `old`. `old` is cut to
+    /// [`MAX_NAME_CHARS`] characters as the take cut the name it kept.
     pub fn rename(&self, number: u64, old: &str, name: &str) -> Result<(), RenameError> {
         self.rename_with(number, old, name, crate::session::rename_take_marker)
     }
@@ -249,6 +260,10 @@ impl TakeMarkers {
         let _busy = self.busy().ok_or(RenameError::Busy)?;
         if number == 0 || number > self.numbered.load(Ordering::Relaxed) {
             return Err(RenameError::Unknown);
+        }
+        // An ended take's journal names the markers its session lists.
+        if !self.ended() && !self.lists(number) {
+            return Err(RenameError::NotListed);
         }
         if !self.ended() {
             if self.queue.push(Entry::Rename { number, name: name.clone() }) {
@@ -351,6 +366,35 @@ mod tests {
         queue.close();
         assert_eq!(m.rename(number, "Goal", "Late"), Err(RenameError::Finishing));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn a_marker_past_the_ones_the_session_lists_is_not_renamed() {
+        let status = Arc::new(Status::default());
+        status.state.store(State::Recording as u8, Ordering::Release);
+        let queue: MarkerQueue = Arc::new(MarkerLog::new(1));
+        let m = TakeMarkers::new(Arc::clone(&queue), Some(Tick(0)), Arc::clone(&status));
+        let (last, past) = (MAX_LOCATIONS as u64, MAX_LOCATIONS as u64 + 1);
+        for number in 1..=past {
+            assert_eq!(m.add_numbered(number, "Goal"), Ok(number), "the take keeps a marker past the limit too");
+            assert!(queue.pop().is_some());
+        }
+        assert!(m.lists(last) && !m.lists(past));
+        assert_eq!(m.rename(past, "Goal", "Late"), Err(RenameError::NotListed));
+        assert_eq!(m.rename(past, "Goal", "Goal"), Err(RenameError::NotListed), "also to the name it has");
+        assert_eq!(m.rename(past + 1, "Goal", "Late"), Err(RenameError::Unknown), "a number the take has not given");
+        assert_eq!(queue.pop(), None, "nothing goes to the journal");
+        assert_eq!(m.rename(last, "Goal", "Last"), Ok(()));
+        assert_eq!(queue.pop(), Some(Entry::Rename { number: last, name: "Last".into() }));
+        // Once the take has ended, its journal and session file decide.
+        status.state.store(State::Done as u8, Ordering::Release);
+        assert!(status.session.set(std::path::PathBuf::from("take").join("take.scraft")).is_ok());
+        let mut asked = None;
+        let renamed = m.rename_with(past, "Goal", "Late", |_, _, number, _, _| {
+            asked = Some(number);
+            Ok(())
+        });
+        assert_eq!((renamed, asked), (Ok(()), Some(past)));
     }
 
     #[test]
