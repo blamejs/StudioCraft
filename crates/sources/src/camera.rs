@@ -196,7 +196,7 @@ impl<C: Camera> Instance<C> {
             if self.cap.is_some() {
                 return self.lost(io, now, PluginError::Unavailable(NOT_CONNECTED.into()));
             }
-            if !matches!(&self.error, Some(PluginError::Unavailable(why)) if why == NOT_CONNECTED) {
+            if !matches!(&self.error, Some(PluginError::Unavailable(why)) if why.template() == NOT_CONNECTED) {
                 self.error = Some(PluginError::Unavailable(NOT_CONNECTED.into()));
             }
             return Err(self.error.clone().unwrap_or_else(|| PluginError::Unavailable(NOT_CONNECTED.into())));

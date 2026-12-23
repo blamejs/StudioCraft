@@ -28,8 +28,8 @@ use studiocraft_outputs::replay::MAX_SAVES;
 use studiocraft_outputs::stream::{MAX_DESTINATIONS, diagnose};
 use studiocraft_platform::ffmpeg;
 use studiocraft_plugin::{
-    Availability, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, OutputInstance,
-    OutputJob, OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState, VideoFormat, VideoParams,
+    Availability, Cause, DestinationCounts, DestinationSetup, DestinationState, DestinationStatus, Encoder, EncoderEnv, EncoderKind, Message,
+    OutputInstance, OutputJob, OutputStatus, OwnEncoder, PluginError, RateControl, StreamCopyState, VideoFormat, VideoParams,
 };
 
 use crate::{Notice, Studio, StudioError};
@@ -333,7 +333,7 @@ pub(crate) struct Outputs {
 /// The id and error of each destination whose own encoder failed as its stream stopped, from the
 /// thread that stopped the stream to the next [`Outputs::poll`].
 #[derive(Clone)]
-struct CutEnds(Arc<ArrayQueue<(String, String)>>);
+struct CutEnds(Arc<ArrayQueue<(String, Message)>>);
 
 impl Default for CutEnds {
     fn default() -> Self {
@@ -342,7 +342,7 @@ impl Default for CutEnds {
 }
 
 /// The id and error of each destination of `instance` whose own encoder failed.
-fn encoder_failures(instance: &dyn OutputInstance) -> Vec<(String, String)> {
+fn encoder_failures(instance: &dyn OutputInstance) -> Vec<(String, Message)> {
     let failed = |d: DestinationState| match d.status {
         DestinationStatus::Failed(f) if f.cause == Cause::Encoder => Some((d.id, f.detail)),
         _ => None,
@@ -379,7 +379,7 @@ fn copy_notice(c: &StreamCopyState, noticed: bool) -> Option<Notice> {
     let path = ("path", c.path.display().to_string());
     match &c.failure {
         Some(_) if noticed => None,
-        Some(e) => Some(Notice::new("The stream's copy could not be finished: {error}", vec![("error", e.clone())], true)),
+        Some(e) => Some(Notice::failed("The stream's copy could not be finished: {error}", e.clone())),
         None if c.lost_packets > 0 => Some(Notice::new(
             "Stream copy saved to {path}; {packets} packets were left out while the disk fell behind",
             vec![path, ("packets", c.lost_packets.to_string())],
@@ -688,7 +688,7 @@ impl Outputs {
         // the last ones are kept.
         let forgotten = self.ended_copies.len().saturating_sub(MAX_UNFINISHED);
         self.ended_copies.drain(..forgotten);
-        let failed: Vec<(OutputKind, String, Option<HardwareRun>)> = self
+        let failed: Vec<(OutputKind, Message, Option<HardwareRun>)> = self
             .active
             .iter()
             .filter_map(|(k, a)| match a.instance.status() {
@@ -702,9 +702,11 @@ impl Outputs {
                 OutputKind::Streaming => "The stream stopped: {error}",
                 OutputKind::Replay => "The replay buffer stopped: {error}",
             };
-            ev.notices.push(Notice::new(template, vec![("error", e.to_string())], true));
-            if let Some(hw) = hardware.filter(|hw| encoder_failed(hw.candidate, &e)) {
-                self.probes.mark_failed(&hw.program, hw.candidate, e.clone());
+            // The test cache and the check of the encoder's name read the English text.
+            let why = e.to_string();
+            ev.notices.push(Notice::failed(template, e));
+            if let Some(hw) = hardware.filter(|hw| encoder_failed(hw.candidate, &why)) {
+                self.probes.mark_failed(&hw.program, hw.candidate, why);
                 self.saved.save_again(&self.probes);
                 if hw.auto {
                     let args = vec![("encoder", hw.candidate.name.to_string())];
@@ -740,8 +742,8 @@ impl Outputs {
         // Shown after the stream's own notice.
         if !self.stopping.iter().any(|s| s.kind == OutputKind::Streaming) {
             while let Some((id, error)) = self.cut_ends.0.pop() {
-                let args = vec![("destination", self.stream_destination_name(&id)), ("error", error)];
-                ev.notices.push(Notice::new("The end of the stream may not have reached {destination}: {error}", args, true));
+                let name = self.stream_destination_name(&id);
+                ev.notices.push(Notice::failed("The end of the stream may not have reached {destination}: {error}", error).with("destination", name));
             }
         }
         // A copy that stops while its stream goes on is shown once.
@@ -749,8 +751,8 @@ impl Outputs {
             && let Some(e) = self.active.get(&OutputKind::Streaming).and_then(|a| a.instance.stream_copy()).and_then(|c| c.failure)
         {
             self.copy_noticed = true;
-            self.copy_failure = Some(e.clone());
-            ev.notices.push(Notice::new("The stream's copy stopped; the stream goes on: {error}", vec![("error", e)], true));
+            self.copy_failure = Some(e.to_string());
+            ev.notices.push(Notice::failed("The stream's copy stopped; the stream goes on: {error}", e));
         }
         let (saved, writing): (Vec<_>, Vec<_>) = self.saving.drain(..).partition(|s| wait_for_save(&s.path) || s.handle.is_finished());
         self.saving = writing;
@@ -901,7 +903,7 @@ impl Outputs {
     /// memory until its file is written.
     fn check_save_room(&self) -> Result<(), StudioError> {
         if self.saving.len() >= MAX_SAVES {
-            return Err(StudioError::Output(format!("{MAX_SAVES} replays are already being saved; try again when one is done")));
+            return Err(StudioError::Message(message!("{count} replays are already being saved; try again when one is done", count = MAX_SAVES)));
         }
         Ok(())
     }
@@ -936,7 +938,11 @@ impl Outputs {
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(StudioError::Output(format!("the saved hardware encoder tests at {} could not be removed: {e}", path.display()))),
+            Err(e) => Err(StudioError::Message(message!(
+                "the saved hardware encoder tests at {path} could not be removed: {error}",
+                path = path.display(),
+                error = e
+            ))),
         }
     }
 
@@ -1124,9 +1130,9 @@ fn own_encoder(p: &Profile, d: &Destination, stream: (&str, u32), stream_id: &st
     // The stream's own choice is the encoder it resolved to.
     let encoder = if named == stream.0 { stream_id } else { named };
     if encoder == HARDWARE {
-        return Err(StudioError::Output(format!(
-            "destination `{}` can run the hardware encoder only when the stream does; choose an encoder by name for it in Settings › Stream",
-            d.id
+        return Err(StudioError::Message(message!(
+            "destination `{id}` can run the hardware encoder only when the stream does; choose an encoder by name for it in Settings › Stream",
+            id = d.id
         )));
     }
     let settings = encoder_settings(p, OutputKind::Streaming, encoder);
@@ -1142,6 +1148,11 @@ fn destination_encoders(registry: &studiocraft_plugin::Registry) -> Vec<Arc<dyn 
         .filter(|e| e.kind() == EncoderKind::Video && e.streams() && e.ffmpeg().is_none() && e.id() != HARDWARE)
         .cloned()
         .collect()
+}
+
+/// The error of the destination `id` when the stream key `name` is not held for this session.
+fn key_not_set(name: &str, id: &str) -> StudioError {
+    StudioError::Message(message!("the stream key `{name}` for destination `{id}` is not set for this session", name = name, id = id))
 }
 
 /// The stream output's settings for profile `p`: each destination with its server and its key,
@@ -1163,7 +1174,7 @@ fn stream_settings(p: &Profile, held: &HashMap<String, String>, stream_id: Optio
             KeyRef::Held(name) => match held.get(name) {
                 Some(key) => key.as_str(),
                 None if !d.enabled => "",
-                None => return Err(StudioError::Output(format!("the stream key `{name}` for destination `{}` is not set for this session", d.id))),
+                None => return Err(key_not_set(name, &d.id)),
             },
         };
         let mut entry = serde_json::json!({ "id": d.id, "server": d.server.trim(), "key": key, "enabled": d.enabled, "service": d.service });
@@ -1228,27 +1239,38 @@ fn encoder_env(offered: &[String]) -> EncoderEnv<'_> {
 /// Whether the output `kind` can start with `encoder`, when the ffmpeg program listed `offered`
 /// (empty when that list could not be read). A stream runs the built-in encoders only.
 fn check_encoder(encoder: &dyn Encoder, offered: &[String], kind: OutputKind) -> Result<(), StudioError> {
-    let tab = match kind {
+    // The encoder's name and the tab's are translated on their own.
+    let name = Message::plain(encoder.name());
+    let tab = Message::plain(match kind {
         OutputKind::Recording | OutputKind::Replay => "Output",
         OutputKind::Streaming => "Stream",
-    };
+    });
     if encoder.kind() != EncoderKind::Video {
-        return Err(StudioError::Output(format!("{} is not a video encoder; choose another encoder in Settings › {tab}", encoder.name())));
+        return Err(StudioError::Message(
+            message!("{encoder} is not a video encoder; choose another encoder in Settings › {tab}").with("encoder", name).with("tab", tab),
+        ));
     }
     if kind == OutputKind::Streaming && encoder.ffmpeg().is_some() {
-        return Err(StudioError::Output(format!(
-            "{} runs inside ffmpeg, and streams run the built-in encoders; choose another encoder in Settings › Stream",
-            encoder.name()
-        )));
+        return Err(StudioError::Message(
+            message!("{encoder} runs inside ffmpeg, and streams run the built-in encoders; choose another encoder in Settings › Stream")
+                .with("encoder", name),
+        ));
     }
     match encoder.availability(&encoder_env(offered)) {
         a if a.can_start() => Ok(()),
         Availability::NotRunHere => {
-            Err(StudioError::Output(format!("{} cannot run in a {}; choose another encoder in Settings › {tab}", encoder.name(), kind.noun())))
+            let why = match kind {
+                OutputKind::Recording => message!("{encoder} cannot run in a recording; choose another encoder in Settings › {tab}"),
+                OutputKind::Streaming => message!("{encoder} cannot run in a stream; choose another encoder in Settings › {tab}"),
+                OutputKind::Replay => message!("{encoder} cannot run in a replay buffer; choose another encoder in Settings › {tab}"),
+            };
+            Err(StudioError::Message(why.with("encoder", name).with("tab", tab)))
         }
         _ => {
             let codec = encoder.ffmpeg().map_or(encoder.codec().id(), |f| f.ffmpeg_codec());
-            Err(StudioError::Output(format!("this ffmpeg has no {codec} encoder; choose another encoder in Settings › {tab}")))
+            Err(StudioError::Message(
+                message!("this ffmpeg has no {codec} encoder; choose another encoder in Settings › {tab}", codec = codec).with("tab", tab),
+            ))
         }
     }
 }
@@ -1259,10 +1281,10 @@ pub(crate) fn stream_encoder(registry: &studiocraft_plugin::Registry, p: &Profil
     let encoder = registry.encoder(&p.stream.video_encoder)?;
     // The stream output's own check (`studiocraft_outputs::stream`): RTMP carries H.264 only.
     if encoder.kind() == EncoderKind::Video && !encoder.streams() {
-        return Err(StudioError::Output(format!(
-            "streams need an H.264 encoder, and {} is not one; choose another encoder in Settings › Stream",
-            encoder.name()
-        )));
+        return Err(StudioError::Message(
+            message!("streams need an H.264 encoder, and {encoder} is not one; choose another encoder in Settings › Stream")
+                .with("encoder", Message::plain(encoder.name())),
+        ));
     }
     check_encoder(encoder.as_ref(), &[], OutputKind::Streaming)?;
     Ok((encoder.name().to_string(), encoder.availability(&encoder_env(&[]))))
@@ -1386,8 +1408,8 @@ fn test_encoder(encoder: &dyn Hardware, size: (u32, u32), fps: (u32, u32), rate:
     let mut session = match encoder.try_open(&params) {
         Ok(s) => s,
         // Not kept in the test cache: the next start tests again.
-        Err(SessionError::Busy(why)) => return Outcome::Busy(why),
-        Err(SessionError::Other(PluginError::Unavailable(why))) => return Outcome::NoDevice(why),
+        Err(SessionError::Busy(why)) => return Outcome::Busy(why.to_string()),
+        Err(SessionError::Other(PluginError::Unavailable(why))) => return Outcome::NoDevice(why.to_string()),
         Err(SessionError::Other(e)) => return Outcome::Failed(e.to_string()),
     };
     // A gray NV12 frame, allocated fallibly: an 8192 × 8192 output needs 96 MiB.
@@ -1516,7 +1538,7 @@ fn resolve_hardware(
             Ok((software.to_string(), None, notice))
         }
         Err(HwError::Canceled) => Err(StudioError::Output("the hardware encoder tests were canceled".into())),
-        Err(e) => Err(StudioError::Output(format!("{e}; choose another hardware encoder in Settings › Video"))),
+        Err(e) => Err(StudioError::Message(message!("{error}; choose another hardware encoder in Settings › Video", error = e))),
     }
 }
 
@@ -1617,10 +1639,10 @@ impl Studio {
     /// sends to the same server.
     pub fn check_stream_destination(&mut self, id: &str) -> Result<(), StudioError> {
         let Some(d) = self.profile.stream.destinations.iter().find(|d| d.id == id) else {
-            return Err(StudioError::Output(format!("there is no stream destination `{id}`")));
+            return Err(StudioError::Message(message!("there is no stream destination `{id}`", id = id)));
         };
         if d.server.trim().is_empty() {
-            return Err(StudioError::Output(format!("destination `{id}` has no server; set one in Settings › Stream")));
+            return Err(StudioError::Message(message!("destination `{id}` has no server; set one in Settings › Stream", id = id)));
         }
         let own = self.stream_profile() == Some(self.profile.name.as_str());
         let live = if own { self.stream_destinations() } else { Vec::new() };
@@ -1691,7 +1713,7 @@ impl Studio {
                     KeyRef::Held(name) => name.as_str(),
                     _ => "",
                 };
-                return Err(StudioError::Output(format!("the stream key `{name}` for destination `{id}` is not set for this session")));
+                return Err(key_not_set(name, id));
             };
             let stream_id = self.outputs.stream_encoder_id.as_deref().unwrap_or(self.profile.stream.video_encoder.as_str());
             // Compared with the encoder the stream runs, not with the profile's, which may have
@@ -1749,7 +1771,7 @@ impl Studio {
         let key = match self.outputs.stream_keys.get(id) {
             Some(KeyRef::Held(name)) => match self.outputs.held_keys.get(name) {
                 Some(key) => Some(key.as_str()),
-                None => return Err(StudioError::Output(format!("the stream key `{name}` for destination `{id}` is not set for this session"))),
+                None => return Err(key_not_set(name, id)),
             },
             _ => None,
         };
@@ -1972,7 +1994,11 @@ impl Studio {
             return Ok(());
         }
         if self.outputs.stopping.iter().any(|s| s.kind == kind) {
-            return Err(StudioError::Output(format!("the last {} is still being finished", kind.noun())));
+            return Err(StudioError::Message(match kind {
+                OutputKind::Recording => message!("the last recording is still being finished"),
+                OutputKind::Streaming => message!("the last stream is still being finished"),
+                OutputKind::Replay => message!("the last replay buffer is still being finished"),
+            }));
         }
         if self.video.is_none() {
             return Err(StudioError::Output("nothing can be recorded or streamed without the graphics device".into()));
@@ -2012,7 +2038,7 @@ impl Studio {
                 // A stream runs no ffmpeg, so none is looked for or run.
                 (PathBuf::new(), Some(StudioError::Output("a stream runs the built-in encoders only".into())))
             } else {
-                match ffmpeg::locate(&self.profile.output.ffmpeg_path).map_err(|e| StudioError::Output(e.to_string())) {
+                match ffmpeg::locate(&self.profile.output.ffmpeg_path).map_err(|e| StudioError::Message(e.into())) {
                     Ok(program) => (program, None),
                     Err(e) if tested && runs_built_in(&self.profile, kind, planned.rate) => (PathBuf::new(), Some(e)),
                     Err(e) => return Err(e),
@@ -2076,8 +2102,9 @@ impl Studio {
         let reserved = match kind {
             OutputKind::Recording => {
                 let folder = recording_folder(&self.profile.output.folder);
-                let path = recording_path(&folder, self.profile.output.format.extension())
-                    .map_err(|e| StudioError::Output(format!("no file for the recording could be made in {}: {e}", folder.display())))?;
+                let path = recording_path(&folder, self.profile.output.format.extension()).map_err(|e| {
+                    StudioError::Message(message!("no file for the recording could be made in {path}: {error}", path = folder.display(), error = e))
+                })?;
                 settings = settings.with("path", path.to_string_lossy().as_ref());
                 Some(path)
             }
@@ -2167,8 +2194,9 @@ impl Studio {
         };
         self.outputs.check_save_room()?;
         let folder = recording_folder(&self.profile.output.folder);
-        let path =
-            replay_path(&folder).map_err(|e| StudioError::Output(format!("no file for the replay could be made in {}: {e}", folder.display())))?;
+        let path = replay_path(&folder).map_err(|e| {
+            StudioError::Message(message!("no file for the replay could be made in {path}: {error}", path = folder.display(), error = e))
+        })?;
         let clip = match active.instance.replay() {
             Ok(clip) => clip,
             Err(e) => {
@@ -2192,7 +2220,7 @@ impl Studio {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
-                Err(StudioError::Output(format!("no thread to save the replay: {e}")))
+                Err(StudioError::Message(message!("no thread to save the replay: {error}", error = e)))
             }
         }
     }
@@ -2295,8 +2323,8 @@ pub(crate) mod tests {
             d("d", "rtmp://d/live", KeyRef::Held("d".into()), false),
         ];
         p.stream.destinations[0].service = "twitch".into();
-        let Err(StudioError::Output(e)) = stream_settings(&p, &HashMap::new(), None) else { panic!("a held key that is not set") };
-        assert_eq!(e, "the stream key `b` for destination `b` is not set for this session");
+        let Err(StudioError::Message(e)) = stream_settings(&p, &HashMap::new(), None) else { panic!("a held key that is not set") };
+        assert_eq!(e.to_string(), "the stream key `b` for destination `b` is not set for this session");
         let held = HashMap::from([("b".to_string(), "held-key".to_string())]);
         let settings = stream_settings(&p, &held, None).unwrap();
         let want = serde_json::json!([
@@ -2412,9 +2440,10 @@ pub(crate) mod tests {
     fn a_named_hardware_encoder_that_fails_or_a_canceled_test_stops_the_start_with_a_clear_error() {
         let Some(c) = craft_hwenc::auto_order(Vendor::Nvidia, Os::current(), craft_hwenc::Codec::H264).first().copied() else { return };
         let busy = fake(craft_hwenc::Outcome::Busy("incompatible client key".into()));
-        let Err(StudioError::Output(e)) = resolve_hardware(c.id, 0x10de, false, false, &busy, &ProbeCache::new(), &Cancel::new()) else {
+        let Err(StudioError::Message(e)) = resolve_hardware(c.id, 0x10de, false, false, &busy, &ProbeCache::new(), &Cancel::new()) else {
             panic!("an error expected")
         };
+        let e = e.to_string();
         assert!(
             e.starts_with(&format!("{} did not pass its test encode", c.name)) && e.ends_with("choose another hardware encoder in Settings › Video"),
             "{e}"
@@ -2439,16 +2468,16 @@ pub(crate) mod tests {
         let Some(hevc) = craft_hwenc::candidate("nvenc_hevc").filter(|c| c.runs_on(Os::current())) else { return };
         let (id, _, _) = resolve_hardware(hevc.id, 0x10de, false, false, &works, &ProbeCache::new(), &Cancel::new()).unwrap();
         assert_eq!(id, "nvenc_hevc", "a recording takes HEVC");
-        let Err(StudioError::Output(e)) = resolve_hardware(hevc.id, 0x10de, true, false, &works, &ProbeCache::new(), &Cancel::new()) else {
+        let Err(StudioError::Message(e)) = resolve_hardware(hevc.id, 0x10de, true, false, &works, &ProbeCache::new(), &Cancel::new()) else {
             panic!("a stream takes H.264 only")
         };
-        assert!(e.starts_with("NVIDIA NVENC HEVC writes another codec"), "{e}");
+        assert!(e.to_string().starts_with("NVIDIA NVENC HEVC writes another codec"), "{e}");
         let amf = craft_hwenc::candidate("amf_h264").filter(|c| c.runs_on(Os::current()));
         if let Some(amf) = amf {
-            let Err(StudioError::Output(e)) = resolve_hardware(amf.id, 0x1002, false, true, &works, &ProbeCache::new(), &Cancel::new()) else {
+            let Err(StudioError::Message(e)) = resolve_hardware(amf.id, 0x1002, false, true, &works, &ProbeCache::new(), &Cancel::new()) else {
                 panic!("AMF has no lossless mode")
             };
-            assert!(e.starts_with("AMD AMF H.264 cannot record losslessly"), "{e}");
+            assert!(e.to_string().starts_with("AMD AMF H.264 cannot record losslessly"), "{e}");
         }
     }
 
@@ -3008,7 +3037,7 @@ pub(crate) mod tests {
     /// A stream with a copy whose state the test sets: `failure` while it runs, `ended` once it
     /// has stopped.
     struct CopyingStream {
-        failure: Arc<Mutex<Option<String>>>,
+        failure: Arc<Mutex<Option<Message>>>,
         ended: StreamCopyState,
         stopped: bool,
         /// When set, the stop waits until this gate's sender is dropped.
@@ -3152,18 +3181,18 @@ pub(crate) mod tests {
         notices.iter().map(|n| (n.text(), n.error)).collect()
     }
 
-    fn copying(o: &mut Outputs, ended: StreamCopyState) -> Arc<Mutex<Option<String>>> {
+    fn copying(o: &mut Outputs, ended: StreamCopyState) -> Arc<Mutex<Option<Message>>> {
         copying_gated(o, ended, None)
     }
 
     /// [`copying`], with a stop that waits on `gate` when one is given.
-    fn copying_gated(o: &mut Outputs, ended: StreamCopyState, gate: Option<std::sync::mpsc::Receiver<()>>) -> Arc<Mutex<Option<String>>> {
+    fn copying_gated(o: &mut Outputs, ended: StreamCopyState, gate: Option<std::sync::mpsc::Receiver<()>>) -> Arc<Mutex<Option<Message>>> {
         stream_with_copy_gated(o, Tick(0), Arc::new(EncoderStats::default()), ended, gate)
     }
 
     /// Run a stream that started at `start` with the encoder counters `stats` and a copy, whose
     /// state is `ended` once it has stopped; the copy's failure while it runs, for the test to set.
-    pub(crate) fn stream_with_copy(o: &mut Outputs, start: Tick, stats: Arc<EncoderStats>, ended: StreamCopyState) -> Arc<Mutex<Option<String>>> {
+    pub(crate) fn stream_with_copy(o: &mut Outputs, start: Tick, stats: Arc<EncoderStats>, ended: StreamCopyState) -> Arc<Mutex<Option<Message>>> {
         stream_with_copy_gated(o, start, stats, ended, None)
     }
 
@@ -3179,7 +3208,7 @@ pub(crate) mod tests {
         stats: Arc<EncoderStats>,
         ended: StreamCopyState,
         gate: Option<std::sync::mpsc::Receiver<()>>,
-    ) -> Arc<Mutex<Option<String>>> {
+    ) -> Arc<Mutex<Option<Message>>> {
         let failure = Arc::new(Mutex::new(None));
         let instance = Box::new(CopyingStream { failure: Arc::clone(&failure), ended, stopped: false, gate });
         let active = Active { id: 1, instance, stats, started: Instant::now(), start, target: String::new(), hardware: None };
@@ -3187,6 +3216,46 @@ pub(crate) mod tests {
         o.copy_path = active.instance.stream_copy().map(|c| c.path);
         o.active.insert(OutputKind::Streaming, active);
         failure
+    }
+
+    /// An output that fails with the message it holds.
+    struct Fails(Message);
+
+    impl OutputInstance for Fails {
+        fn video(&self) -> Arc<Fifo<Arc<PooledFrame>>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn audio(&self) -> Arc<Fifo<PooledBlock>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn status(&self) -> OutputStatus {
+            OutputStatus::Failed(self.0.clone())
+        }
+        fn target(&self) -> String {
+            String::new()
+        }
+        fn stop(&mut self) -> Result<(), PluginError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_notice_of_a_failed_output_keeps_the_error_as_a_message() {
+        let why = message!("{encoder} stopped: {error}", error = "the device was removed").with("encoder", Message::plain("x264 (software)"));
+        for (kind, english) in [
+            (OutputKind::Recording, "The recording stopped: x264 (software) stopped: the device was removed"),
+            (OutputKind::Streaming, "The stream stopped: x264 (software) stopped: the device was removed"),
+            (OutputKind::Replay, "The replay buffer stopped: x264 (software) stopped: the device was removed"),
+        ] {
+            let mut o = Outputs::default();
+            let instance = Box::new(Fails(why.clone()));
+            let stats = Arc::new(EncoderStats::default());
+            let active = Active { id: 1, instance, stats, started: Instant::now(), start: Tick(0), target: String::new(), hardware: None };
+            o.active.insert(kind, active);
+            let notices = o.poll().notices;
+            assert_eq!(notices[0].text(), english);
+            assert_eq!(notices[0].args, [("error", studiocraft_media::message::Value::Message(why.clone()))], "{kind:?}");
+        }
     }
 
     #[test]
@@ -3208,8 +3277,9 @@ pub(crate) mod tests {
         assert_eq!(texts[1], (format!("Stream copy saved to {shown}; 12 packets were left out while the disk fell behind"), true));
         // A copy that fails while the stream runs is shown once, and not again when the stream ends.
         let failed = "the copy of the stream could not be written: the disk is full".to_string();
-        let failure = copying(&mut o, StreamCopyState { path: path.clone(), failure: Some(failed.clone()), ..StreamCopyState::default() });
-        *failure.lock().unwrap() = Some(failed.clone());
+        let why = message!("the copy of the stream could not be written: {error}", error = "the disk is full");
+        let failure = copying(&mut o, StreamCopyState { path: path.clone(), failure: Some(why.clone()), ..StreamCopyState::default() });
+        *failure.lock().unwrap() = Some(why.clone());
         let first = o.poll().notices;
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].text(), format!("The stream's copy stopped; the stream goes on: {failed}"));
@@ -3407,11 +3477,13 @@ pub(crate) mod tests {
         let listed = ["libx264".to_string()];
         assert!(check_encoder(&x264, &listed, OutputKind::Recording).is_ok());
         assert!(check_encoder(&x264, &[], OutputKind::Recording).is_ok(), "an unknown list does not rule it out");
-        let Err(StudioError::Output(m)) = check_encoder(&x264, &other, OutputKind::Recording) else { panic!("x264 started without libx264") };
+        let Err(StudioError::Message(m)) = check_encoder(&x264, &other, OutputKind::Recording) else { panic!("x264 started without libx264") };
+        let m = m.to_string();
         assert!(m.contains("no libx264 encoder") && m.ends_with("Settings › Output"), "{m}");
         // A stream runs the built-in encoders only, whatever ffmpeg offers.
         for offered in [&listed[..], &other[..], &[]] {
-            let Err(StudioError::Output(m)) = check_encoder(&x264, offered, OutputKind::Streaming) else { panic!("a stream started with x264") };
+            let Err(StudioError::Message(m)) = check_encoder(&x264, offered, OutputKind::Streaming) else { panic!("a stream started with x264") };
+            let m = m.to_string();
             assert!(m.contains("runs inside ffmpeg") && m.ends_with("Settings › Stream"), "{m}");
         }
     }
@@ -3447,8 +3519,8 @@ pub(crate) mod tests {
         assert!(check_encoder(h264.as_ref(), &[], OutputKind::Recording).is_ok());
         assert!(check_encoder(h264.as_ref(), &[], OutputKind::Streaming).is_ok());
         let audio = Builtin(studiocraft_plugin::Codec::Aac);
-        let Err(StudioError::Output(m)) = check_encoder(&audio, &listed, OutputKind::Recording) else { panic!("an audio encoder started as video") };
-        assert_eq!(m, "Built-in is not a video encoder; choose another encoder in Settings › Output");
+        let Err(StudioError::Message(m)) = check_encoder(&audio, &listed, OutputKind::Recording) else { panic!("an audio encoder started as video") };
+        assert_eq!(m.to_string(), "Built-in is not a video encoder; choose another encoder in Settings › Output");
     }
 
     #[test]
@@ -3521,8 +3593,8 @@ pub(crate) mod tests {
             });
             o.saving.push(Saving { path: PathBuf::from(format!("{n}.mkv")), handle });
         }
-        let Err(StudioError::Output(m)) = o.check_save_room() else { panic!("a ninth replay was written at once") };
-        assert_eq!(m, "8 replays are already being saved; try again when one is done");
+        let Err(StudioError::Message(m)) = o.check_save_room() else { panic!("a ninth replay was written at once") };
+        assert_eq!(m.to_string(), "8 replays are already being saved; try again when one is done");
         // One write finishes, and its place is free again once the studio has reported it.
         gates[0].send(()).unwrap();
         let notices = o.poll_saved(Path::new("0.mkv")).notices;

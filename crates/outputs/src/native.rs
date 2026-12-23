@@ -45,12 +45,15 @@ use studiocraft_encode::AacSession;
 use studiocraft_encode::h264::RECORDING_KEYFRAME_S;
 use studiocraft_media::Tick;
 use studiocraft_media::audio::{BLOCK_FRAMES, CHANNELS, PooledBlock, SAMPLE_RATE};
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame};
-use studiocraft_plugin::{Codec, OutputJob, OutputStatus, Packet, PluginError, RateControl, VideoParams, VideoSession};
+use studiocraft_plugin::{Codec, Message, OutputJob, OutputStatus, Packet, PluginError, RateControl, VideoParams, VideoSession};
 
-use crate::writer::{FINISH_TIMEOUT, Gather, IDLE, Timeline, audio_queues, audio_step, audio_stream_count, first_queue, seconds_since, video_step};
+use crate::writer::{
+    FINISH_TIMEOUT, Gather, IDLE, Timeline, audio_queues, audio_step, audio_stream_count, first_queue, seconds_since, video_step, wrong_frame_size,
+};
 
 /// Most bytes of packets waiting for the file thread.
 pub const QUEUE_BYTES: usize = 64 << 20;
@@ -101,25 +104,25 @@ impl Item {
 /// buffer's memory.
 pub(crate) trait Sink: Send {
     /// Take the next packet.
-    fn write(&mut self, item: Item) -> Result<(), String>;
+    fn write(&mut self, item: Item) -> Result<(), Message>;
     /// Called on every turn of the thread's loop, also when no packet came.
     fn poll(&mut self) {}
     /// Both encoders have ended and every packet was written.
-    fn finish(self: Box<Self>) -> Result<(), String>;
+    fn finish(self: Box<Self>) -> Result<(), Message>;
 }
 
 /// A recording's file.
 struct FileSink(Mux);
 
 impl Sink for FileSink {
-    fn write(&mut self, item: Item) -> Result<(), String> {
+    fn write(&mut self, item: Item) -> Result<(), Message> {
         self.0
             .write_frame(item.file_track(), item.pts_ns, item.keyframe, &item.data, None)
-            .map_err(|e| format!("the recording could not be written: {e}"))
+            .map_err(|e| message!("the recording could not be written: {error}", error = e))
     }
-    fn finish(self: Box<Self>) -> Result<(), String> {
-        let mut w = self.0.finish().map_err(|e| format!("the recording could not be finished: {e}"))?;
-        w.flush().map_err(|e| format!("the recording could not be finished: {e}"))
+    fn finish(self: Box<Self>) -> Result<(), Message> {
+        let mut w = self.0.finish().map_err(|e| message!("the recording could not be finished: {error}", error = e))?;
+        w.flush().map_err(|e| message!("the recording could not be finished: {error}", error = e))
     }
 }
 
@@ -191,7 +194,7 @@ struct Shared {
     /// A failure is recorded in [`Shared::failure`]; the encoder threads test this for each
     /// frame and block instead of taking the lock.
     failed: AtomicBool,
-    failure: Mutex<Option<String>>,
+    failure: Mutex<Option<Message>>,
     /// Where the two encoder threads are; see [`crate::writer`].
     timeline: Timeline,
     packets: PacketQueue,
@@ -215,7 +218,7 @@ impl Shared {
     }
 
     /// Record `message` unless an earlier failure is recorded.
-    fn fail(&self, message: String) {
+    fn fail(&self, message: Message) {
         let mut f = self.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if f.is_none() {
             *f = Some(message);
@@ -228,7 +231,7 @@ impl Shared {
         self.abandon.load(Ordering::SeqCst) || self.failed.load(Ordering::SeqCst)
     }
 
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<Message> {
         self.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
@@ -364,7 +367,7 @@ pub(crate) struct FailureWatch(Arc<Shared>);
 
 impl FailureWatch {
     /// The first failure; `None` while they run, or when they ended without one.
-    pub(crate) fn get(&self) -> Option<String> {
+    pub(crate) fn get(&self) -> Option<Message> {
         self.0.failure()
     }
 }
@@ -418,15 +421,19 @@ impl Native {
         if let RateControl::Bitrate { keyframe_s, .. } = job.rate
             && keyframe_s > RECORDING_KEYFRAME_S
         {
-            return Err(PluginError::Failed(format!(
-                "an MKV recording through the built-in encoders needs a keyframe at least every {RECORDING_KEYFRAME_S} seconds, not every {keyframe_s}"
+            return Err(PluginError::Message(message!(
+                "an MKV recording through the built-in encoders needs a keyframe at least every {most} seconds, not every {seconds}",
+                most = RECORDING_KEYFRAME_S,
+                seconds = keyframe_s
             )));
         }
+        let failed =
+            |e: &dyn std::fmt::Display| PluginError::Message(message!("{file} could not be written: {error}", file = path.display(), error = e));
         let open = |tracks: Vec<TrackSpec>| -> Result<Box<dyn Sink>, PluginError> {
-            let file = File::create(path).map_err(|e| PluginError::Failed(format!("{} could not be written: {e}", path.display())))?;
+            let file = File::create(path).map_err(|e| failed(&e))?;
             let out = Counted { inner: BufWriter::with_capacity(1 << 20, file), pos: 0, stats: Arc::clone(&job.stats) };
             let opts = MuxOptions { writing_app: writing_app(), ..MuxOptions::default() };
-            let mux = MkvWriter::new(out, tracks, opts).map_err(|e| PluginError::Failed(format!("{} could not be written: {e}", path.display())))?;
+            let mux = MkvWriter::new(out, tracks, opts).map_err(|e| failed(&e))?;
             Ok(Box::new(FileSink(mux)))
         };
         Self::start_with(job, open, packets, disk_wait)
@@ -455,7 +462,11 @@ impl Native {
     ) -> Result<Native, PluginError> {
         let v = job.video;
         if job.sample_rate != SAMPLE_RATE {
-            return Err(PluginError::Failed(format!("the built-in encoders take audio at {SAMPLE_RATE} Hz, not {} Hz", job.sample_rate)));
+            return Err(PluginError::Message(message!(
+                "the built-in encoders take audio at {rate} Hz, not {job_rate} Hz",
+                rate = SAMPLE_RATE,
+                job_rate = job.sample_rate
+            )));
         }
         if v.pixel != PixelFormat::Nv12 {
             return Err(PluginError::Failed("the built-in encoders take NV12 frames".into()));
@@ -604,7 +615,7 @@ impl Native {
     fn settle(&mut self, in_time: bool, grace: Instant, clock: &dyn EndClock) -> Result<(), PluginError> {
         if let Some(s) = &self.finished {
             return match s {
-                OutputStatus::Failed(e) => Err(PluginError::Failed(e.clone())),
+                OutputStatus::Failed(e) => Err(PluginError::Message(e.clone())),
                 _ => Ok(()),
             };
         }
@@ -620,7 +631,7 @@ impl Native {
             }
         }
         let result = match self.shared.failure() {
-            Some(f) => Err(PluginError::Failed(f)),
+            Some(f) => Err(PluginError::Message(f)),
             None if !in_time => {
                 Err(PluginError::Failed("the recording was not finished in time; the file plays up to the last part written before the stop".into()))
             }
@@ -628,7 +639,7 @@ impl Native {
         };
         self.finished = Some(match &result {
             Ok(()) => OutputStatus::Stopped,
-            Err(e) => OutputStatus::Failed(e.to_string()),
+            Err(e) => OutputStatus::Failed(e.clone().into()),
         });
         result
     }
@@ -731,7 +742,7 @@ fn encode_video(
             continue;
         };
         if frame.data.len() != frame_bytes {
-            shared.fail(format!("a video frame of {} bytes does not have the output's size ({frame_bytes} bytes)", frame.data.len()));
+            shared.fail(wrong_frame_size(frame.data.len(), frame_bytes));
             break;
         }
         let Some(secs) = seconds_since(start, frame.pts) else { continue };
@@ -742,7 +753,7 @@ fn encode_video(
         let fill = last.clone().unwrap_or_else(|| Arc::clone(&frame));
         for f in std::iter::repeat_n(&fill, n as usize).chain(std::iter::once(&frame)) {
             if let Err(e) = session.encode(&f.data, coded, &mut out) {
-                shared.fail(e.to_string());
+                shared.fail(e.into());
                 break 'frames;
             }
             coded += 1;
@@ -756,7 +767,7 @@ fn encode_video(
     }
     // The packets that came out before a failure are still written.
     if let Err(e) = session.flush(&mut out) {
-        shared.fail(e.to_string());
+        shared.fail(e.into());
     }
     send_video(&mut out, shared, rate, &mut order);
 }
@@ -872,7 +883,7 @@ fn next_item(pending: &mut [VecDeque<Item>; 2], ended: [bool; 2]) -> Result<Opti
 fn write_file(mut sink: Box<dyn Sink>, shared: &Shared) {
     let _writing = Writing(shared);
     let mut pending: [VecDeque<Item>; 2] = [VecDeque::new(), VecDeque::new()];
-    let write = |sink: &mut Box<dyn Sink>, item: Item| -> Result<(), String> {
+    let write = |sink: &mut Box<dyn Sink>, item: Item| -> Result<(), Message> {
         let audio = item.track == Track::Audio;
         sink.write(item)?;
         if audio {
@@ -901,11 +912,17 @@ fn write_file(mut sink: Box<dyn Sink>, shared: &Shared) {
                 Err(behind) => {
                     // The encoders end at the failure, and then the packets held here are written
                     // and the file is finished.
-                    let name = if behind == Track::Video { "video" } else { "audio" };
-                    shared.fail(format!(
-                        "the {name} encoder fell more than {} seconds behind; choose a faster preset or a smaller output size in Settings",
-                        MAX_LAG_NS / 1_000_000_000
-                    ));
+                    let seconds = MAX_LAG_NS / 1_000_000_000;
+                    shared.fail(match behind {
+                        Track::Video => message!(
+                            "the video encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings",
+                            seconds = seconds
+                        ),
+                        Track::Audio => message!(
+                            "the audio encoder fell more than {seconds} seconds behind; choose a faster preset or a smaller output size in Settings",
+                            seconds = seconds
+                        ),
+                    });
                     break;
                 }
             };

@@ -444,7 +444,7 @@ fn interface_sources() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(&manifest.join("src"), &mut out);
     walk(&manifest.join("../../src"), &mut out);
-    for name in ["engine", "platform", "plugin", "render", "sources", "studio"] {
+    for name in ["encode", "engine", "outputs", "platform", "plugin", "render", "sources", "studio"] {
         walk(&manifest.join("..").join(name).join("src"), &mut out);
     }
     out.sort();
@@ -502,17 +502,23 @@ struct Use {
 }
 
 /// Every literal looked up by the translation macros in [`interface_sources`]. Comment lines and
-/// the `#[cfg(test)]` part of a file are left out, and so is a call whose text is not a literal.
+/// the test module at the end of a file are left out, and so is a call whose text is not a literal.
 fn literal_uses() -> Vec<Use> {
     let mut uses = Vec::new();
     for path in interface_sources() {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let code: String = text
-            .lines()
-            .take_while(|l| *l != "#[cfg(test)]")
-            .map(|l| if l.trim_start().starts_with("//") { "" } else { l })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut lines = text.lines().peekable();
+        let mut code = String::new();
+        while let Some(l) = lines.next() {
+            // A test-only item in the middle of a file does not end the scan.
+            if l == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.contains("mod ")) {
+                break;
+            }
+            if !l.trim_start().starts_with("//") {
+                code.push_str(l);
+            }
+            code.push('\n');
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for (at, _) in code.match_indices("!(") {
             let head = code.get(..at).unwrap_or("");

@@ -11,8 +11,10 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use craft_hwenc_native::{Codec as NativeCodec, Color, Config, Input, Rate};
-use studiocraft_plugin::{Encoder, Packet, PluginError, RateControl, VideoParams, VideoSession};
+use craft_hwenc_native::{Codec as NativeCodec, Color, Config, Error, Input, Rate};
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
+use studiocraft_plugin::{Encoder, Message, Packet, PluginError, RateControl, VideoParams, VideoSession};
 
 use crate::amf::Amf;
 use crate::h264::{KBPS, KEYFRAME_S, RECORDING_KEYFRAME_S};
@@ -28,7 +30,7 @@ pub const QUALITY: std::ops::RangeInclusive<u32> = 1..=51;
 #[derive(Debug)]
 pub enum SessionError {
     /// Every encoding session of the GPU is taken by other programs; a later try can work.
-    Busy(String),
+    Busy(Message),
     /// Any other reason.
     Other(PluginError),
 }
@@ -149,7 +151,7 @@ impl Tests {
 /// lossless recording.
 pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &str) -> Result<Config, PluginError> {
     if params.fps_num == 0 || params.fps_den == 0 {
-        return Err(PluginError::Failed(format!("the frame rate {}/{} is not valid", params.fps_num, params.fps_den)));
+        return Err(bad_frame_rate(params));
     }
     let fps = f64::from(params.fps_num) / f64::from(params.fps_den);
     // A float-to-integer `as` saturates.
@@ -157,25 +159,24 @@ pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &str) ->
     let (rate, keyint) = match params.rate {
         RateControl::Quality(q) => {
             if !QUALITY.contains(&q) {
-                return Err(PluginError::Failed(format!("the quality level {q} is outside {} to {}", QUALITY.start(), QUALITY.end())));
+                return Err(PluginError::Message(message!(
+                    "the quality level {level} is outside {least} to {most}",
+                    level = q,
+                    least = QUALITY.start(),
+                    most = QUALITY.end()
+                )));
             }
             (Rate::Quality(q), gop(RECORDING_KEYFRAME_S))
         }
         RateControl::Bitrate { kbps, keyframe_s } => {
-            if !KBPS.contains(&kbps) {
-                return Err(PluginError::Failed(format!("the video bitrate {kbps} kbps is outside {} to {} kbps", KBPS.start(), KBPS.end())));
-            }
-            if !KEYFRAME_S.contains(&keyframe_s) {
-                return Err(PluginError::Failed(format!(
-                    "the keyframe interval of {keyframe_s} seconds is outside {} to {} seconds",
-                    KEYFRAME_S.start(),
-                    KEYFRAME_S.end()
-                )));
-            }
+            check_bitrate(kbps, keyframe_s)?;
             (Rate::Cbr(kbps), gop(keyframe_s))
         }
         RateControl::Lossless => {
-            return Err(PluginError::Unavailable(format!("{encoder} cannot record losslessly; choose another encoder in Settings › Output")));
+            return Err(PluginError::Unavailable(message!(
+                "{encoder} cannot record losslessly; choose another encoder in Settings › Output",
+                encoder = encoder
+            )));
         }
     };
     Ok(Config {
@@ -188,6 +189,62 @@ pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &str) ->
         keyint,
         color: Color::Bt709,
     })
+}
+
+/// The error for a frame rate with a zero in it.
+pub(crate) fn bad_frame_rate(params: &VideoParams) -> PluginError {
+    PluginError::Message(message!("the frame rate {num}/{den} is not valid", num = params.fps_num, den = params.fps_den))
+}
+
+/// Whether bitrate mode takes `kbps` with a keyframe every `keyframe_s` seconds ([`KBPS`],
+/// [`KEYFRAME_S`]).
+pub(crate) fn check_bitrate(kbps: u32, keyframe_s: u32) -> Result<(), PluginError> {
+    if !KBPS.contains(&kbps) {
+        return Err(PluginError::Message(message!(
+            "the video bitrate {kbps} kbps is outside {least} to {most} kbps",
+            kbps = kbps,
+            least = KBPS.start(),
+            most = KBPS.end()
+        )));
+    }
+    if !KEYFRAME_S.contains(&keyframe_s) {
+        return Err(PluginError::Message(message!(
+            "the keyframe interval of {seconds} seconds is outside {least} to {most} seconds",
+            seconds = keyframe_s,
+            least = KEYFRAME_S.start(),
+            most = KEYFRAME_S.end()
+        )));
+    }
+    Ok(())
+}
+
+/// The error of the plug-in named `encoder` when no encoding session is free: `why` is the
+/// encoder's own text. The plug-in's name in this and the errors below is translated on its own.
+pub(crate) fn no_free_session(encoder: &'static str, why: String) -> Message {
+    message!("{encoder} has no free encoding session: {error}", error = why).with("encoder", Message::plain(encoder))
+}
+
+/// The error of the plug-in named `encoder` when its session did not open.
+pub(crate) fn not_opened(encoder: &'static str, e: Error) -> PluginError {
+    let name = Message::plain(encoder);
+    match e {
+        Error::NoDevice(why) => PluginError::Unavailable(message!("{encoder} cannot run on this system: {error}", error = why).with("encoder", name)),
+        Error::Busy(why) => PluginError::Unavailable(no_free_session(encoder, why)),
+        Error::Unsupported(why) => {
+            PluginError::Unavailable(message!("{encoder} cannot encode this video: {error}", error = why).with("encoder", name))
+        }
+        Error::Failed(why) => PluginError::Message(message!("{encoder} could not start: {error}", error = why).with("encoder", name)),
+    }
+}
+
+/// The text for an encoder that failed on a frame with `error`.
+pub(crate) fn stopped(encoder: &'static str, error: impl Into<Value>) -> Message {
+    message!("{encoder} stopped: {error}").with("encoder", Message::plain(encoder)).with("error", error)
+}
+
+/// The error of the plug-in named `encoder` when its last frames did not come out.
+pub(crate) fn lost_last_frames(encoder: &'static str, e: &Error) -> PluginError {
+    PluginError::Message(message!("{encoder} lost its last frames: {error}", error = e).with("encoder", Message::plain(encoder)))
 }
 
 /// The packets of a built-in hardware encoder as the plugin's packets.
@@ -218,6 +275,28 @@ mod tests {
         assert_eq!(ids("amf_av1"), Some(("amf_native_av1", studiocraft_plugin::Codec::Av1)));
         for none in ["qsv_h264", "qsv_hevc", "qsv_av1", "x264"] {
             assert!(for_candidate(none).is_none(), "{none}");
+        }
+    }
+
+    /// Only a system that cannot run the encoder makes it unavailable, and the encoder's name is a
+    /// message of its own in each error, so the interface shows its translated name.
+    #[test]
+    fn an_encoder_that_did_not_open_keeps_its_category_and_its_name_apart() {
+        let name = "AMD AMF H.264 (built in)";
+        let why = || "no driver {x}".to_string();
+        let cases = [
+            (Error::NoDevice(why()), true, "AMD AMF H.264 (built in) cannot run on this system: no driver {x}"),
+            (Error::Busy(why()), true, "AMD AMF H.264 (built in) has no free encoding session: no driver {x}"),
+            (Error::Unsupported(why()), true, "AMD AMF H.264 (built in) cannot encode this video: no driver {x}"),
+            (Error::Failed(why()), false, "AMD AMF H.264 (built in) could not start: no driver {x}"),
+        ];
+        for (e, unavailable, english) in cases {
+            let e = not_opened(name, e);
+            assert_eq!(matches!(e, PluginError::Unavailable(_)), unavailable, "{e:?}");
+            let m = Message::from(e);
+            assert_eq!(m.to_string(), english);
+            assert!(m.args().contains(&("encoder", Value::Message(Message::plain(name)))), "{m:?}");
+            assert!(m.args().contains(&("error", Value::Text(why()))), "{m:?}");
         }
     }
 
