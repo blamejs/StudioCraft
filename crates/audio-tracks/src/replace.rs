@@ -21,6 +21,9 @@
 //! - Saves are told apart by their bytes, since a file's number changes with its name on some
 //!   volumes. While a save is put back, a further save that holds the bytes of the new file or of
 //!   the save before it is taken for that file.
+//! - Two files of the same length cannot be told apart when one of them cannot be read or when they
+//!   are larger than 256 MiB. The save that was put back last then keeps the name, though the other
+//!   file can be a later save, and the error names the other file.
 //! - While another app's save is found and put back, the name holds the new bytes for a moment.
 //! - On Windows, the name does not exist for a moment between the two moves.
 //! - After a crash or power loss in the middle, the replaced file can remain beside the new one
@@ -28,7 +31,7 @@
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Error, ErrorKind, Result};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result};
 use std::path::{Path, PathBuf};
 
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, retry_rename};
@@ -107,12 +110,26 @@ fn has(file: &File, mut was: &[u8]) -> Result<bool> {
     }
 }
 
-/// The file at `path`, open as [`hold`] opens it, when it holds exactly `was`. A link in its last
-/// name, or anything that is not a file, does not, and neither does a file that cannot be read or
-/// that an app on Windows has open for writing.
-fn holding(path: &Path, was: &[u8]) -> Option<File> {
-    let file = hold(path).ok()?;
-    has(&file, was).unwrap_or(false).then_some(file)
+/// Whether `path` names a file of `len` bytes, and not a link. This does not open the file, so it
+/// also tells a file apart that is large or may not be read.
+fn has_size(path: &Path, len: u64) -> Result<bool> {
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok(meta.is_file() && meta.len() == len)
+}
+
+/// The file at `path`, open as [`hold`] opens it, when it holds exactly `was`, and `None` when it
+/// does not. A file that an app on Windows has open for writing does not, since that app is saving
+/// it. A file that cannot be read is an error: what it holds is not known.
+fn holding(path: &Path, was: &[u8]) -> Result<Option<File>> {
+    if !has_size(path, u64::try_from(was.len()).unwrap_or(u64::MAX))? {
+        return Ok(None);
+    }
+    let file = match hold(path) {
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Ok(None),
+        file => file?,
+    };
+    Ok(has(&file, was)?.then_some(file))
 }
 
 /// Give the file `put` the name `path`, and return the name the file at `path` has now.
@@ -208,6 +225,15 @@ impl Unchanged<'_> {
         Error::other(text)
     }
 
+    /// Note that a save was put back and replaced `out`, and that because of `error` it is not known
+    /// whether `out` is a later save.
+    fn not_compared(&self, out: &Path, error: &Error) -> Error {
+        self.keep(&format!(
+            "changed after it was read, and whether it was saved more than once could not be checked ({error}): the other file is now named {}",
+            out.display()
+        ))
+    }
+
     /// [`Unchanged::place`], tried again while another process holds a file for a moment.
     fn place_again(&self, put: &Path, path: &Path) -> Placed {
         let mut out = PathBuf::new();
@@ -228,13 +254,13 @@ impl Unchanged<'_> {
 
     /// Put `saved`, which another app saved at `path` before the new bytes got that name, back.
     /// Each exchange shows whether yet another save came in between: that one is then the file to
-    /// put back.
+    /// put back. When that cannot be told, the file that was put back keeps the name.
     fn put_back(&self, saved: &Path, path: &Path) -> Error {
         let mut put = saved.to_path_buf();
         // What `path` holds when no app has saved it since; the first time, the new bytes.
-        let mut there: Option<[u8; 32]> = None;
+        let mut there: Option<Save> = None;
         for _ in 0..MAX_PUT_BACK {
-            let putting = digest(&put).ok();
+            let putting = Save::at(&put);
             let out = match self.place_again(&put, path) {
                 Ok(out) => out,
                 Err(NotPlaced { error, left }) => {
@@ -245,19 +271,31 @@ impl Unchanged<'_> {
                     ));
                 }
             };
-            if let Some(earlier) = there {
-                if digest(&out).is_ok_and(|out| out == earlier) {
-                    return self.keep(&format!("was saved more than once after it was read: an earlier save is now named {}", out.display()));
+            if let Some(earlier) = &there {
+                match earlier.is_in(&out) {
+                    Ok(true) => {
+                        return self.keep(&format!("was saved more than once after it was read: an earlier save is now named {}", out.display()));
+                    }
+                    Ok(false) => {}
+                    Err(e) => return self.not_compared(&out, &e),
                 }
-            } else if let Some(ours) = holding(&out, self.bytes) {
-                let _ = remove(&out);
-                drop(ours);
-                return self.changed();
+            } else {
+                match holding(&out, self.bytes) {
+                    Ok(Some(ours)) => {
+                        let _ = remove(&out);
+                        drop(ours);
+                        return self.changed();
+                    }
+                    Ok(None) => {}
+                    Err(e) => return self.not_compared(&out, &e),
+                }
             }
             // `out` is a later save than the one that has just got its name back.
+            there = match putting {
+                Ok(putting) => Some(putting),
+                Err(e) => return self.not_compared(&out, &e),
+            };
             put = out;
-            let Some(putting) = putting else { break };
-            there = Some(putting);
         }
         self.keep(&format!("was saved more than once after it was read: another save is now named {}", put.display()))
     }
@@ -266,21 +304,82 @@ impl Unchanged<'_> {
 /// How often a save is put back while an app goes on saving the file.
 const MAX_PUT_BACK: usize = 8;
 
-/// The SHA-256 of the file at `path`, read a part at a time. An open file would keep Windows from
-/// giving it another name in one step, so the saves are told apart by it.
-fn digest(path: &Path) -> Result<[u8; 32]> {
-    use sha2::Digest;
-    let mut file = BufReader::new(open(path)?);
+/// The most bytes of a file that are read to tell it from another save: the largest session file. A
+/// timeline that can be renamed is smaller.
+const MAX_COMPARED_BYTES: u64 = craft_scraft_format::MAX_SESSION_BYTES;
+
+/// What tells a save apart from others. An open file would keep Windows from giving it another name
+/// in one step, so the file is not held.
+struct Save {
+    len: u64,
+    /// An error when the file could not be read or is too large.
+    digest: Result<Digest>,
+}
+
+impl Save {
+    /// The save that the file at `path` holds.
+    fn at(path: &Path) -> Result<Self> {
+        let digest = digest(path);
+        let len = match &digest {
+            Ok(digest) => digest.len,
+            Err(_) => std::fs::symlink_metadata(path)?.len(),
+        };
+        Ok(Save { len, digest })
+    }
+
+    /// Whether the file at `path` holds this save. A file of another length does not, and is not
+    /// read.
+    fn is_in(&self, path: &Path) -> Result<bool> {
+        if !has_size(path, self.len)? {
+            return Ok(false);
+        }
+        match &self.digest {
+            Ok(own) => Ok(digest(path)? == *own),
+            Err(e) => Err(Error::new(e.kind(), e.to_string())),
+        }
+    }
+}
+
+/// The length and SHA-256 of a file.
+#[derive(Debug, PartialEq, Eq)]
+struct Digest {
+    len: u64,
+    sha256: [u8; 32],
+}
+
+/// The [`Digest`] of the file at `path`. A file larger than [`MAX_COMPARED_BYTES`] is an error.
+fn digest(path: &Path) -> Result<Digest> {
+    let file = open(path)?;
+    if file.metadata()?.len() > MAX_COMPARED_BYTES {
+        return Err(too_large(MAX_COMPARED_BYTES));
+    }
+    digest_of(file, MAX_COMPARED_BYTES)
+}
+
+/// The [`Digest`] of what `file` holds, read a part at a time. More than `limit` bytes are an
+/// error, also when the file grows while it is read.
+fn digest_of(file: impl Read, limit: u64) -> Result<Digest> {
+    use sha2::Digest as _;
+    let mut file = BufReader::new(file.take(limit.saturating_add(1)));
     let mut hasher = sha2::Sha256::new();
+    let mut len = 0u64;
     loop {
         let part = file.fill_buf()?;
         let n = part.len();
         if n == 0 {
-            return Ok(hasher.finalize().into());
+            return Ok(Digest { len, sha256: hasher.finalize().into() });
+        }
+        len = len.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        if len > limit {
+            return Err(too_large(limit));
         }
         hasher.update(part);
         file.consume(n);
     }
+}
+
+fn too_large(limit: u64) -> Error {
+    Error::new(ErrorKind::InvalidData, format!("larger than {limit} bytes"))
 }
 
 /// Remove the file at `path`, trying again while another process holds it for a moment.
@@ -316,7 +415,8 @@ impl AtomicFs for Unchanged<'_> {
         // Another file than `held` when an app saved one with the same bytes in the meantime.
         let replaced = holding(&out, self.was);
         drop(held);
-        let Some(replaced) = replaced else {
+        // A file that cannot be read may be another app's save, so it is put back too.
+        let Ok(Some(replaced)) = replaced else {
             return Err(self.put_back(&out, to));
         };
         // The new bytes are in place; a replaced file that cannot be removed stays beside them.
@@ -533,6 +633,131 @@ mod tests {
             assert!(e.to_string().contains(&other.0), "the error names the file that holds it: {e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Allow or refuse reading and writing the file at `path`. A user who may read every file still
+    /// can, and then the tests of files that cannot be read do not apply.
+    #[cfg(unix)]
+    fn readable(path: &Path, yes: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
+        if !yes && File::open(path).is_ok() {
+            eprintln!("skipped: this user can read {}", path.display());
+        }
+    }
+
+    /// The other file in the folder of `path`, made readable, and what the two files hold.
+    #[cfg(unix)]
+    fn other(dir: &Path, path: &Path) -> (String, String, String) {
+        let other = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).find(|p| p != path).expect("a second file is kept");
+        readable(&other, true);
+        readable(path, true);
+        let text = |p: &Path| std::fs::read_to_string(p).unwrap();
+        (text(path), text(&other), other.file_name().unwrap().to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_name_when_the_file_it_replaces_cannot_be_read() {
+        let (dir, path) = scratch("unreadable");
+        readable(&path, false);
+        let applies = keeps_the_replaced(&dir) && File::open(&path).is_err();
+        readable(&path, true);
+        if applies {
+            // The new bytes cannot be read when the save gets its name back.
+            let calls = Cell::new(0);
+            let e = replace_with(&path, b"old", b"mine", &|put, path| {
+                let first = calls.replace(calls.get() + 1) == 0;
+                if first {
+                    save(path, "edited");
+                }
+                let out = put_in_place(put, path);
+                if first {
+                    readable(path, false);
+                }
+                out
+            })
+            .unwrap_err();
+            let (kept, new, name) = other(&dir, &path);
+            assert_eq!((&*kept, &*new), ("edited", "mine"), "the new bytes do not take the name from the save");
+            assert!(e.to_string().contains("could not be checked") && e.to_string().contains(&name), "{e}");
+
+            // The first of two saves cannot be read when the second one gets the name.
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            std::fs::write(&path, b"old").unwrap();
+            let calls = Cell::new(0);
+            let e = replace_with(&path, b"old", b"mine", &|put, path| {
+                match calls.replace(calls.get() + 1) {
+                    0 => save(path, "first"),
+                    1 => save(path, "second"),
+                    2 => readable(path, false),
+                    _ => {}
+                }
+                put_in_place(put, path)
+            })
+            .unwrap_err();
+            let (kept, earlier, name) = other(&dir, &path);
+            assert_eq!((&*kept, &*earlier), ("second", "first"), "the earlier save does not take the name back");
+            assert!(e.to_string().contains("could not be checked") && e.to_string().contains(&name), "{e}");
+
+            // A save that cannot be read is a later one when its length is another.
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            std::fs::write(&path, b"old").unwrap();
+            let calls = Cell::new(0);
+            replace_with(&path, b"old", b"mine", &|put, path| {
+                match calls.replace(calls.get() + 1) {
+                    0 => save(path, "first"),
+                    1 => {
+                        save(path, "a second one");
+                        readable(path, false);
+                    }
+                    _ => {}
+                }
+                put_in_place(put, path)
+            })
+            .unwrap_err();
+            let (kept, earlier, _) = other(&dir, &path);
+            assert_eq!((&*kept, &*earlier), ("a second one", "first"), "the later save has the name");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_larger_than_the_limit_is_told_apart_without_being_read() {
+        let (dir, path) = scratch("large");
+        if keeps_the_replaced(&dir) {
+            let calls = Cell::new(0);
+            let e = replace_with(&path, b"old", b"mine", &|put, path| {
+                match calls.replace(calls.get() + 1) {
+                    0 => {
+                        save(path, "");
+                        OpenOptions::new().write(true).open(path).unwrap().set_len(MAX_COMPARED_BYTES + 1).unwrap();
+                    }
+                    1 => save(path, "second"),
+                    _ => {}
+                }
+                put_in_place(put, path)
+            })
+            .unwrap_err();
+            let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+            assert_eq!(len(&path), 6, "the later save is told apart by its length and has the name");
+            let large = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| *p != path).expect("a second file is kept");
+            assert_eq!(len(&large), MAX_COMPARED_BYTES + 1, "the large save is not removed");
+            let text = e.to_string();
+            assert!(text.contains(&format!("(larger than {MAX_COMPARED_BYTES} bytes)")), "its bytes are not read: {text}");
+            assert!(text.contains(&*large.file_name().unwrap().to_string_lossy()), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_digest_reads_no_more_than_its_limit() {
+        assert_eq!(digest_of(&b"0123456789"[..], 10).unwrap().len, 10);
+        // As a file that grew after its length was read.
+        let mut file = std::io::repeat(b'0').take(100_000);
+        let e = digest_of(&mut file, 10).unwrap_err();
+        assert_eq!(e.to_string(), "larger than 10 bytes");
+        assert_eq!(file.limit(), 100_000 - 11, "the rest of the file is not read");
     }
 
     #[test]

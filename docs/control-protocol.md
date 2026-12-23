@@ -535,6 +535,10 @@ file has taken the old one's name, with these limits:
   in the moment between the last check of the file and its replacement is lost.
 - When the other app's save cannot get its name back, or the app saves twice in that time, the
   error names the file that holds the other save.
+- Two files of the same length cannot be compared when StudioCraft may not read one of them or when
+  they are larger than 256 MiB. The save that was put back last then keeps the name, even if the
+  other file is a later save. The error says that this could not be checked and names the other
+  file, which can also be the one with the marker's new name.
 
 The files are read and written on a thread, one rename at a time, and the window does not wait for
 them. `engine.execute` answers once the files are written. When that takes longer than 25 seconds,
