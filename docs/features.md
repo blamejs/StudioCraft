@@ -628,13 +628,14 @@ connection to {name}; reconnecting" when a destination that is still trying lose
 and "Reconnected to {name}" when it is live again. Each destination gets at most one loss notice a
 minute (StudioCraft's own value), and a reconnect notice only after a loss notice; `session.events`
 keeps every lost connection.
-Each try looks the server's name up again, so a changed DNS record is used on the next try. A try
-waits at most 10 s for the lookup and then counts as a failed try, and stopping a destination or
-the stream does not wait for a lookup. The system may keep working on a lookup it never answers;
-each destination has at most two lookups outstanding and StudioCraft at most 32, and a try that
-finds either limit reached starts no lookup and counts as failed. An answer that arrives after its
-try gave up is not used. A server given as an IP address is not looked up, so these limits do not
-apply to it.
+Each try asks the system to look the server's name up again. The system and the DNS server can
+answer from a cache, so a changed DNS record is used on the first try after the cached answer
+expires. A try waits at most 10 s for the lookup and then counts as a failed try, and stopping a
+destination or the stream does not wait for a lookup. The system may keep working on a lookup it
+never answers; each destination has at most two lookups outstanding and StudioCraft at most 32, and
+a try that finds either limit reached starts no lookup and counts as failed. An answer that arrives
+after its try gave up is not used. A server given as an IP address is not looked up, so these limits
+do not apply to it.
 Before trying again, a destination asks the system whether it has a network route to the server.
 The check sends nothing. For a server given as an IP address with no route, the destination shows
 "Waiting for the network" and does not try; each longest wait spent without a route counts as a
