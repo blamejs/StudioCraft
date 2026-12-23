@@ -15,6 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use studiocraft_media::message;
 use studiocraft_media::video::VideoFrame;
 
 use crate::PlatformError;
@@ -65,6 +66,10 @@ pub fn best_match(list: &[CameraInfo], want: &CameraInfo) -> Option<usize> {
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn same_camera(listed: &CameraInfo, want: &CameraInfo) -> bool {
     listed == want || (!want.id.is_empty() && listed.id == want.id)
+}
+
+fn not_found(camera: &CameraInfo) -> PlatformError {
+    PlatformError::Message(message!("the camera \u{201c}{name}\u{201d} was not found", name = camera.name))
 }
 
 /// How a camera encodes its pixels.
@@ -521,9 +526,9 @@ impl Drop for CameraCapture {
 /// capture, or when stopped; a failure of the stream fails every reader.
 fn run(backend: &dyn CameraBackend, want: &CameraInfo, reader: &Arc<Reader>) -> Result<(), PlatformError> {
     let list = backend.cameras()?;
-    let camera = best_match(&list, want).and_then(|i| list.get(i)).ok_or_else(|| {
-        PlatformError::NotFound(if want.name.is_empty() { "a camera".into() } else { format!("the camera \u{201c}{}\u{201d}", want.name) })
-    })?;
+    let camera = best_match(&list, want)
+        .and_then(|i| list.get(i))
+        .ok_or_else(|| if want.name.is_empty() { PlatformError::NotFound("a camera".into()) } else { not_found(want) })?;
     let _ = reader.camera.set(camera.clone());
     let capturing = match Capturing::reserve(camera.key(), reader)? {
         Reserved::Joined | Reserved::Dropped => return Ok(()),
@@ -546,7 +551,7 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
     let offered = read_formats(backend, camera);
     let format = match format {
         Some(f) if offered.is_empty() || offered.contains(&f) => f,
-        Some(f) => return Err(PlatformError::Failed(format!("the camera does not offer {}", f.label()))),
+        Some(f) => return Err(PlatformError::Message(message!("the camera does not offer {format}", format = f.label()))),
         None => default_format(&offered).ok_or_else(|| PlatformError::Failed("the camera offers no format StudioCraft reads".into()))?,
     };
     // A capture stopped before its camera opened does not open it: a reader waiting for it
@@ -636,8 +641,9 @@ mod imp {
     use arc_swap::ArcSwapOption;
     use nokhwa::Camera;
     use nokhwa::utils::{ApiBackend, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+    use studiocraft_media::message;
 
-    use super::{CameraBackend, CameraFormat, CameraInfo, CameraPixel, CameraStream, best_match, guarded};
+    use super::{CameraBackend, CameraFormat, CameraInfo, CameraPixel, CameraStream, best_match, guarded, not_found};
     use crate::PlatformError;
 
     const ENCODINGS: [FrameFormat; 6] =
@@ -669,16 +675,13 @@ mod imp {
         CameraFormat { width: f.width(), height: f.height(), fps: f.frame_rate(), pixel: pixel(f.format()) }
     }
 
-    fn failed(what: &str, e: impl std::fmt::Display) -> PlatformError {
-        PlatformError::Failed(format!("{what} ({e})"))
-    }
-
     /// COM for the calling thread, in a single-threaded apartment as the camera library sets up
     /// its own first thread. Media Foundation needs COM on every thread that uses it, and the
     /// library sets it up on one thread only.
     #[cfg(windows)]
     fn com() -> Result<comedy::com::ComApartmentScope, PlatformError> {
-        comedy::com::ComApartmentScope::init_sta().map_err(|e| failed("the camera library could not start", e))
+        comedy::com::ComApartmentScope::init_sta()
+            .map_err(|e| PlatformError::Message(message!("the camera library could not start ({error})", error = e)))
     }
 
     /// Run `f` on a thread of its own with COM set up (Windows), or on this thread.
@@ -742,7 +745,8 @@ mod imp {
     /// The system's cameras with the library's index for each.
     fn listed() -> Result<Vec<(CameraInfo, CameraIndex)>, PlatformError> {
         allowed()?;
-        let list = nokhwa::query(ApiBackend::Auto).map_err(|e| failed("the cameras could not be listed", e))?;
+        let list =
+            nokhwa::query(ApiBackend::Auto).map_err(|e| PlatformError::Message(message!("the cameras could not be listed ({error})", error = e)))?;
         Ok(list
             .into_iter()
             .map(|c| {
@@ -948,29 +952,34 @@ mod imp {
     fn found(camera: &CameraInfo) -> Result<(CameraInfo, CameraIndex), PlatformError> {
         let list = listed()?;
         let infos: Vec<CameraInfo> = list.iter().map(|(c, _)| c.clone()).collect();
-        best_match(&infos, camera)
-            .and_then(|i| list.into_iter().nth(i))
-            .ok_or_else(|| PlatformError::NotFound(format!("the camera \u{201c}{}\u{201d}", camera.name)))
+        best_match(&infos, camera).and_then(|i| list.into_iter().nth(i)).ok_or_else(|| not_found(camera))
+    }
+
+    fn not_opened(e: nokhwa::NokhwaError) -> PlatformError {
+        PlatformError::Message(message!("the camera could not be opened ({error})", error = e))
+    }
+
+    fn formats_not_read(e: nokhwa::NokhwaError) -> PlatformError {
+        PlatformError::Message(message!("the camera's formats could not be read ({error})", error = e))
     }
 
     fn opened(index: CameraIndex, format: RequestedFormatType) -> Result<Camera, PlatformError> {
-        Camera::new(index, RequestedFormat::with_formats(format, &ENCODINGS)).map_err(|e| failed("the camera could not be opened", e))
+        Camera::new(index, RequestedFormat::with_formats(format, &ENCODINGS)).map_err(not_opened)
     }
 
     /// The formats the camera at `index` offers. On macOS they are read from the device itself,
     /// which does not change its active format.
     #[cfg(target_os = "macos")]
     fn read_formats(index: CameraIndex) -> Result<Vec<CameraFormat>, PlatformError> {
-        let device = nokhwa_bindings_macos::AVCaptureDevice::new(&index).map_err(|e| failed("the camera could not be opened", e))?;
-        let formats = device.supported_formats().map_err(|e| failed("the camera's formats could not be read", e))?;
+        let device = nokhwa_bindings_macos::AVCaptureDevice::new(&index).map_err(not_opened)?;
+        let formats = device.supported_formats().map_err(formats_not_read)?;
         Ok(offered(formats.iter().map(ours).collect()))
     }
 
     #[cfg(not(target_os = "macos"))]
     fn read_formats(index: CameraIndex) -> Result<Vec<CameraFormat>, PlatformError> {
         let gray = gray_formats(&index);
-        let listed = opened(index, RequestedFormatType::None)
-            .and_then(|mut camera| camera.compatible_camera_formats().map_err(|e| failed("the camera's formats could not be read", e)));
+        let listed = opened(index, RequestedFormatType::None).and_then(|mut camera| camera.compatible_camera_formats().map_err(formats_not_read));
         with_gray(listed.map(|formats| formats.iter().map(ours).collect()), gray)
     }
 
@@ -1042,7 +1051,7 @@ mod imp {
                 // The capture names the listed camera it opens, so another camera that a name
                 // matches is not opened in its place.
                 if !super::same_camera(&chosen, camera) {
-                    return Err(PlatformError::NotFound(format!("the camera \u{201c}{}\u{201d}", camera.name)));
+                    return Err(not_found(camera));
                 }
                 #[cfg(target_os = "linux")]
                 let starting = Starting::new(chosen);
@@ -1056,7 +1065,7 @@ mod imp {
                     }
                     let exact = nokhwa::utils::CameraFormat::new_from(format.width, format.height, encoding(format.pixel), format.fps);
                     let mut cam = opened(index.clone(), RequestedFormatType::Exact(exact))?;
-                    cam.open_stream().map_err(|e| failed("the camera could not start", e))?;
+                    cam.open_stream().map_err(|e| PlatformError::Message(message!("the camera could not start ({error})", error = e)))?;
                     Ok(Box::new(Stream {
                         format: ours(&cam.camera_format()),
                         layout: layout(&index),
@@ -1094,12 +1103,13 @@ mod imp {
 
     impl CameraStream for Stream {
         fn next(&mut self, frame: &mut dyn FnMut(&[u8], CameraFormat)) -> Result<(), PlatformError> {
+            let stopped = |e: nokhwa::NokhwaError| PlatformError::Message(message!("the camera stopped ({error})", error = e));
             let Stream { cam, format, layout, rows, .. } = self;
             // On macOS the library queues every frame without a bound; `frame` takes one and drops
             // the rest, so a slow conversion does not let the queue grow. The frame carries the
             // size and encoding it was taken at.
             #[cfg(target_os = "macos")]
-            let taken = cam.frame().map_err(|e| failed("the camera stopped", e))?;
+            let taken = cam.frame().map_err(stopped)?;
             #[cfg(target_os = "macos")]
             {
                 let r = taken.resolution();
@@ -1108,7 +1118,7 @@ mod imp {
             #[cfg(target_os = "macos")]
             let bytes: Cow<'_, [u8]> = Cow::Borrowed(taken.buffer());
             #[cfg(not(target_os = "macos"))]
-            let bytes: Cow<'_, [u8]> = cam.frame_raw().map_err(|e| failed("the camera stopped", e))?;
+            let bytes: Cow<'_, [u8]> = cam.frame_raw().map_err(stopped)?;
             let format = *format;
             let (stride, size) = layout.map_or((None, bytes.len()), |(stride, size)| (Some(stride), size));
             let bytes = bytes.get(..size).filter(|_| size > 0).unwrap_or(&bytes);
@@ -1424,13 +1434,17 @@ mod tests {
     #[test]
     fn a_missing_busy_or_unfitting_camera_is_an_error() {
         let (_tx, rx) = mpsc::channel();
-        assert_eq!(failure(Fake::new(rx), &cam("Gone", "9").key(), None), PlatformError::NotFound("the camera \u{201c}Gone\u{201d}".into()));
+        let gone = failure(Fake::new(rx), &cam("Gone", "9").key(), None);
+        assert_eq!(gone, PlatformError::Message(message!("the camera \u{201c}{name}\u{201d} was not found", name = "Gone")));
+        assert_eq!(gone.to_string(), "the camera \u{201c}Gone\u{201d} was not found");
         let (_tx, rx) = mpsc::channel();
         let busy = Fake { open: Err(PlatformError::Failed("the camera could not be opened (in use)".into())), ..Fake::new(rx) };
         assert_eq!(failure(busy, "", None), PlatformError::Failed("the camera could not be opened (in use)".into()));
         let (_tx, rx) = mpsc::channel();
         let odd = CameraFormat { width: 999, height: 9, fps: 7, pixel: CameraPixel::Rgb };
-        assert_eq!(failure(Fake::new(rx), "", Some(odd)), PlatformError::Failed("the camera does not offer 999 x 9, 7 fps, RGB".into()));
+        let refused = failure(Fake::new(rx), "", Some(odd));
+        assert_eq!(refused, PlatformError::Message(message!("the camera does not offer {format}", format = "999 x 9, 7 fps, RGB")));
+        assert_eq!(refused.to_string(), "the camera does not offer 999 x 9, 7 fps, RGB");
         let (_tx, rx) = mpsc::channel();
         let none = Fake { formats: Ok(Vec::new()), ..Fake::new(rx) };
         assert_eq!(failure(none, "", None), PlatformError::Failed("the camera offers no format StudioCraft reads".into()));
@@ -1693,7 +1707,8 @@ mod tests {
         }
         release.send(()).unwrap();
         let mut f = VideoFrame::default();
-        assert_eq!(grab_next(&mut a, &mut f), Err(PlatformError::Failed("the camera does not offer 999 x 9, 7 fps, RGB".into())));
+        let refused = grab_next(&mut a, &mut f).map_err(|e| e.to_string());
+        assert_eq!(refused, Err("the camera does not offer 999 x 9, 7 fps, RGB".into()));
         grab_after(&mut b, &tx2, Step::Frame(vec![1, 2], GRAY), &mut f).unwrap();
         assert_eq!(second.opened.lock().unwrap().as_slice(), &[(camera, HD)], "the second capture opened it at the default format");
     }

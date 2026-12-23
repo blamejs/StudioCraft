@@ -102,6 +102,7 @@ impl WindowCapture {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
+    use studiocraft_media::message;
     use studiocraft_media::video::VideoFrame;
     use xcap::Window;
 
@@ -130,7 +131,8 @@ mod imp {
             let all: Vec<(Window, WindowInfo)> =
                 Window::all().map_err(PlatformError::failed)?.into_iter().filter_map(|w| info(&w).map(|i| (w, i))).collect();
             let infos: Vec<WindowInfo> = all.iter().map(|(_, i)| i.clone()).collect();
-            let index = best_match(&infos, want).ok_or_else(|| PlatformError::NotFound(format!("the window \u{201c}{}\u{201d}", want.title)))?;
+            let index = best_match(&infos, want)
+                .ok_or_else(|| PlatformError::Message(message!("the window \u{201c}{title}\u{201d} was not found", title = want.title)))?;
             let window = all.into_iter().nth(index).map(|(w, _)| w).ok_or_else(|| PlatformError::NotFound("the window".into()))?;
             Ok(Capture { window })
         }

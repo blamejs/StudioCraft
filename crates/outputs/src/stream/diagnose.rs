@@ -31,9 +31,9 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use craft_rtmp::Endpoint;
 use serde_json::Value;
@@ -41,6 +41,7 @@ use studiocraft_model::services::Service;
 use studiocraft_platform::net::Route;
 use studiocraft_plugin::{Cause, Failure};
 
+use super::timed::{self, Polled, TimedSender};
 use super::{ALL_LOOKUPS, Clock, LOOKUP_WAIT, MAX_ALL_LOOKUPS, SystemClock, lock, reserve};
 
 /// The longest a check takes before it reports, StudioCraft's own value.
@@ -54,6 +55,10 @@ pub const MAX_CHECKS: u32 = 4;
 /// lookup, a route, a connection, an RTMP handshake and a connection on port 443 for each address
 /// tried, the list of ingest servers, the other ingest servers and the status summary.
 pub const MAX_EVIDENCE: usize = 1 + PROXY_VARIABLES.len() + 1 + 4 * craft_rtmp::MAX_ADDRESSES + 1 + OTHER_INGESTS + 1;
+/// The most replies the steps of one check send: the lookup, an opened connection, its outcome and
+/// a connection on port 443 for each address tried, the list of ingest servers, the other ingest
+/// servers and the status summary.
+const MAX_REPLIES: usize = 1 + 3 * craft_rtmp::MAX_ADDRESSES + 1 + OTHER_INGESTS + 1;
 /// The largest list of ingest servers read, in bytes.
 pub const INGEST_LIST_LIMIT: u64 = 256 * 1024;
 /// The largest status summary read, in bytes.
@@ -847,7 +852,7 @@ impl Checks {
     fn run(&self, s: &Subject, endpoint: &Endpoint, cancel: &AtomicBool, slot: &Arc<Slot>) -> Option<Diagnosis> {
         let start = self.clock.now();
         let (host, port, tls) = (endpoint.host().to_string(), endpoint.port(), endpoint.tls());
-        let (tx, rx) = mpsc::channel::<(Msg, Instant)>();
+        let (tx, rx) = timed::channel(&self.clock, MAX_REPLIES);
         let job = Job { probes: Arc::clone(&self.probes), clock: Arc::clone(&self.clock), slot: Arc::clone(slot), tx };
         let mut r = Results { default_route: Some(self.probes.route(&[])), proxies: self.probes.proxies(), ..Results::default() };
         match super::ip_literal(&host, port) {
@@ -865,34 +870,25 @@ impl Checks {
         if let Some(url) = service.and_then(|svc| svc.status) {
             r.status = job.fetch(url, STATUS_LIMIT, Msg::Status);
         }
-        // Set when the lookup was given up at its limit, so an answer timed within the limit that
-        // is read later still counts.
-        let mut lookup_given_up = false;
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return None;
             }
-            // The replies already queued are read before the lookup is given up at its limit and
-            // before the check ends at its deadline; each carries the time it was sent.
-            let msg = match rx.try_recv() {
-                Ok(msg) => Ok(msg),
-                Err(_) => {
-                    let waited = self.clock.now().saturating_duration_since(start);
-                    let lookup_late = r.lookup.unfinished() && waited >= self.limits.lookup;
-                    if waited >= self.limits.total {
-                        if lookup_late {
-                            r.lookup = Step::Done(Err(no_answer(self.limits.lookup)));
-                        }
-                        break;
-                    }
-                    if lookup_late {
+            // The lookup is given up at its limit, and the check ends at its deadline, only when no
+            // reply is queued or being sent, so none sent in time is left out.
+            let msg = match rx.poll() {
+                Polled::Message(msg, at) => Ok((msg, at)),
+                // Not reached: `job` keeps a sender.
+                Polled::Ended => break,
+                Polled::Nothing { now, sending } => {
+                    let waited = now.saturating_duration_since(start);
+                    if !sending && r.lookup.unfinished() && waited >= self.limits.lookup {
                         r.lookup = Step::Done(Err(no_answer(self.limits.lookup)));
-                        lookup_given_up = true;
                     }
-                    if !r.pending() {
+                    if !r.pending() || (!sending && waited >= self.limits.total) {
                         break;
                     }
-                    rx.recv_timeout(self.limits.poll)
+                    rx.wait(self.limits.poll)
                 }
             };
             // A reply sent at or after the deadline is left out, as if it had not come.
@@ -901,8 +897,7 @@ impl Checks {
                 other => other,
             };
             match msg {
-                Ok((Msg::Lookup(answer), at)) if r.lookup.unfinished() || lookup_given_up => {
-                    lookup_given_up = false;
+                Ok((Msg::Lookup(answer), at)) if r.lookup.unfinished() => {
                     if at.saturating_duration_since(start) >= self.limits.lookup {
                         r.lookup = Step::Done(Err(no_answer(self.limits.lookup)));
                         continue;
@@ -1028,7 +1023,7 @@ struct Job {
     probes: Arc<dyn Probes>,
     clock: Arc<dyn Clock>,
     slot: Arc<Slot>,
-    tx: Sender<(Msg, Instant)>,
+    tx: TimedSender<Msg>,
 }
 
 impl Job {
@@ -1039,9 +1034,7 @@ impl Job {
         std::thread::Builder::new()
             .name("stream check step".into())
             .spawn(move || {
-                let msg = f(probes.as_ref(), clock.as_ref());
-                // Fails when the check stopped waiting, which drops the answer.
-                let _ = tx.send((msg, clock.now()));
+                tx.send(f(probes.as_ref(), clock.as_ref()));
                 drop(slot);
             })
             .is_ok()
@@ -1076,11 +1069,8 @@ impl Job {
     fn port(&self, host: &str, addr: SocketAddr, tls: bool, i: usize) -> bool {
         let name = host.to_string();
         let tx = self.tx.clone();
-        self.spawn(move |p, clock| {
-            // The send fails when the check stopped waiting.
-            let opened = || {
-                let _ = tx.send((Msg::Opened(i), clock.now()));
-            };
+        self.spawn(move |p, _| {
+            let opened = || tx.send(Msg::Opened(i));
             match p.handshake(&name, addr, tls, PROBE_TIMEOUT, &opened) {
                 Ok(answer) => Msg::Port(i, Ok(()), Some(Spoke::of(answer))),
                 Err(e) => Msg::Port(i, Err(super::failure(&e, false)), None),
@@ -1097,7 +1087,7 @@ impl Job {
     fn other(&self, i: usize, host: &str) -> bool {
         if !reserve(&ALL_LOOKUPS, MAX_ALL_LOOKUPS) {
             let failure = Failure::new(Cause::LookupsPending, "too many lookups of server names have not finished");
-            let _ = self.tx.send((Msg::Other(i, Err(failure)), self.clock.now()));
+            self.tx.send(Msg::Other(i, Err(failure)));
             return true;
         }
         let name = host.to_string();

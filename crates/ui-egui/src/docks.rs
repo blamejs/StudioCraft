@@ -15,6 +15,7 @@ use studiocraft_studio::Studio;
 use crate::icons::{self, Icon};
 use crate::kit::double_click::double_clicked;
 use crate::kit::panel_header::{PanelHeaderStyle, panel_header};
+use crate::kit::scroll_focus::scroll_to_focused;
 use crate::theme;
 use crate::{Act, Rename};
 
@@ -214,6 +215,7 @@ pub fn scenes(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<A
                 }
             });
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -304,13 +306,14 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                     return;
                 }
                 let mut label = RichText::new(&src.name);
-                if studio.source_error(src.id).is_some() {
+                let error = studio.source_error_message(src.id);
+                if error.is_some() {
                     label = label.color(ui.visuals().warn_fg_color);
                 }
                 let id = ui.scope_id().with(("source-row", it.id));
                 let r = list_row(ui, id, egui::Button::selectable(st.selected == Some(it.id), label));
-                let r = match studio.source_error(src.id) {
-                    Some(e) => r.on_hover_text(crate::i18n::Msg::plain(e).shown()),
+                let r = match error {
+                    Some(e) => r.on_hover_text(crate::i18n::Msg::from(e).shown()),
                     None => match studio.source_notice(src.id) {
                         Some(n) => r.on_hover_text(crate::i18n::Msg::plain(n).shown()),
                         None => r,
@@ -328,6 +331,7 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                 });
             });
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -524,8 +528,8 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
                     ui.monospace(gain_text(s.audio.gain));
                 });
             });
-            if let Some(e) = studio.source_error(s.id) {
-                ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::Msg::plain(e).shown());
+            if let Some(e) = studio.source_error_message(s.id) {
+                ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::Msg::from(e).shown());
             }
             meter(ui, m, s.audio.muted);
             let (r, gain) = volume_slider(ui, s.audio.gain, true);
@@ -537,6 +541,7 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
             }
             ui.add_space(6.0);
         }
+        scroll_to_focused(ui);
     });
     drawn
 }
@@ -743,8 +748,8 @@ pub fn app_audio(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Ve
                     }
                 });
             });
-            if let Some(e) = lane.source.and_then(|s| studio.source_error(s)) {
-                ui.colored_label(warn, crate::i18n::Msg::plain(e).shown());
+            if let Some(e) = lane.source.and_then(|s| studio.source_error_message(s)) {
+                ui.colored_label(warn, crate::i18n::Msg::from(e).shown());
             }
             meter(ui, m, gray || lane.muted);
             let (r, gain) = volume_slider(ui, lane.gain, lane.source.is_some());
@@ -758,6 +763,7 @@ pub fn app_audio(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Ve
             }
             ui.add_space(6.0);
         }
+        scroll_to_focused(ui);
     });
     drawn
 }

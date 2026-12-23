@@ -440,12 +440,21 @@
 	Takes effect the next time StudioCraft starts.	Takes effect the next time StudioCraft starts.
 	Temperature (K)	Temperature (K)
 	Text	Text
+	a display was not found	a display was not found
+	internal error in source	internal error in source
+	internal error in source settings	internal error in source settings
+	internal error in source start	internal error in source start
+	it is not a file	it is not a file
+	no fonts are installed	no fonts are installed
 	the audio capture could not start	the audio capture could not start
 	the audio capture thread stopped	the audio capture thread stopped
 	the audio format could not be described	the audio format could not be described
+	the audio device is busy	the audio device is busy
+	the audio device thread stopped	the audio device thread stopped
 	the audio stream ended	the audio stream ended
 	the audio stream failed	the audio stream failed
 	the camera capture could not start	the camera capture could not start
+	the camera could not be opened	the camera could not be opened
 	the camera is already open in another format	the camera is already open in another format
 	the camera is not connected	the camera is not connected
 	the camera is still closing	the camera is still closing
@@ -455,6 +464,7 @@
 	the camera stopped	the camera stopped
 	the camera stopped sending pictures	the camera stopped sending pictures
 	the camera stopped unexpectedly	the camera stopped unexpectedly
+	the capture stopped	the capture stopped
 	the choice in the system picker was canceled	the choice in the system picker was canceled
 	the connection failed	the connection failed
 	the connection was lost	the connection was lost
@@ -468,6 +478,11 @@
 	The licenses of the third-party crates StudioCraft uses are checked by `cargo xtask licenses`.	The licenses of the third-party crates StudioCraft uses are checked by `cargo xtask licenses`.
 	The profile's stream key	The profile's stream key
 	The scope could not be computed: {error}	The scope could not be computed: {error}
+	the Vorbis stream ends before its setup header	the Vorbis stream ends before its setup header
+	the window closed	the window closed
+	the window is minimized	the window is minimized
+	the window was not found	the window was not found
+	waiting for the capture target	waiting for the capture target
 	The scopes need a graphics device to read the program.	The scopes need a graphics device to read the program.
 	the screen capture could not start	the screen capture could not start
 	the screen capture failed	the screen capture failed
@@ -635,6 +650,7 @@
 	VA-API AV1	VA-API AV1
 @msg	No hardware encoder passed its test; using {encoder}	No hardware encoder passed its test; using {encoder}
 @msg	The hardware encoder tests could not run: {error}	The hardware encoder tests could not run: {error}
+@msg	The stream was not started: its destinations changed while the hardware encoders were being tested; start it again	The stream was not started: its destinations changed while the hardware encoders were being tested; start it again
 @msg	{encoder} stopped working; the next start tries another encoder	{encoder} stopped working; the next start tries another encoder
 	{count} reconnecting	{count} reconnecting
 	Destinations waiting to connect again; the Streaming window shows each one and why	Destinations waiting to connect again; the Streaming window shows each one and why
@@ -1010,3 +1026,99 @@ menu	Transform	Transform
 @msg	The collection could not be saved: {error}	The collection could not be saved: {error}
 @msg	the file is {bytes} bytes; a scene collection file can be at most {max} bytes	the file is {bytes} bytes; a scene collection file can be at most {max} bytes
 @msg	the file is not UTF-8 text	the file is not UTF-8 text
+@msg	the camera “{name}” was not found	the camera “{name}” was not found
+@msg	the camera does not offer {format}	the camera does not offer {format}
+@msg	the camera library could not start ({error})	the camera library could not start ({error})
+@msg	the cameras could not be listed ({error})	the cameras could not be listed ({error})
+@msg	the camera could not be opened ({error})	the camera could not be opened ({error})
+@msg	the camera's formats could not be read ({error})	the camera's formats could not be read ({error})
+@msg	the camera could not start ({error})	the camera could not start ({error})
+@msg	the camera stopped ({error})	the camera stopped ({error})
+@msg	the window “{title}” was not found	the window “{title}” was not found
+@msg	a {width} x {height} picture could not be used	a {width} x {height} picture could not be used
+@msg	the audio device “{name}” was not found	the audio device “{name}” was not found
+@msg	the device's sample format {format} is not supported	the device's sample format {format} is not supported
+@msg	the audio device stopped ({error}); it was reopened	the audio device stopped ({error}); it was reopened
+@msg	{file}: {error}	{file}: {error}
+@msg	{file} is too large	{file} is too large
+@msg	{file} is {width} x {height} pixels, which is not supported	{file} is {width} x {height} pixels, which is not supported
+@msg	{file} could not be decoded	{file} could not be decoded
+@msg	{file} was not found	{file} was not found
+@msg	{file} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {error}	{file} has a sample rate of {rate} Hz; Ogg Vorbis files outside {low} to {high} Hz play only through ffmpeg, and {error}
+@msg	{file} could not be played: {error}	{file} could not be played: {error}
+@msg	ffmpeg could not be started: {error}	ffmpeg could not be started: {error}
+@msg	ffmpeg could not read {file} ({status})	ffmpeg could not read {file} ({status})
+@msg	the font could not be read: {error}	the font could not be read: {error}
+@msg	the font could not be loaded: {error}	the font could not be loaded: {error}
+@msg	{name}: {problem}	{name}: {problem}
+@msg	there is no scene {scene}	there is no scene {scene}
+@msg	there is no source {source}	there is no source {source}
+@msg	the scene has no item {item}	the scene has no item {item}
+@msg	the source has no filter {filter}	the source has no filter {filter}
+@msg	the name `{name}` is already in use	the name `{name}` is already in use
+@msg	a name can't be empty or longer than {max} characters	a name can't be empty or longer than {max} characters
+@msg	the last scene can't be removed	the last scene can't be removed
+@msg	`{name}` is locked; unlock it first	`{name}` is locked; unlock it first
+@msg	audio sources can't be filtered with video filters	audio sources can't be filtered with video filters
+@msg	video sources can't be filtered with audio filters	video sources can't be filtered with audio filters
+@msg	no {kind} plug-in has the id `{id}`	no {kind} plug-in has the id `{id}`
+@msg	a {kind} plug-in with the id `{id}` is already registered	a {kind} plug-in with the id `{id}` is already registered
+@msg	source	source
+@msg	filter	filter
+@msg	transition	transition
+@msg	encoder	encoder
+@msg	output	output
+@msg	no thread for the source: {error}	no thread for the source: {error}
+@msg	the file manager could not be opened: {error}	the file manager could not be opened: {error}
+@msg	`{url}` is not a web address	`{url}` is not a web address
+@msg	no graphics adapter is available: {error}	no graphics adapter is available: {error}
+@msg	the graphics device could not be opened: {error}	the graphics device could not be opened: {error}
+@msg	a shader failed to compile ({key}): {error}	a shader failed to compile ({key}): {error}
+@msg	the graphics device reported an error: {error}	the graphics device reported an error: {error}
+@msg	the graphics device is not available: {error}	the graphics device is not available: {error}
+@msg	nothing is drawn: the studio runs without a graphics device	nothing is drawn: the studio runs without a graphics device
+@msg	the preview is shown only in studio mode	the preview is shown only in studio mode
+@msg	a capture is already waiting	a capture is already waiting
+@msg	no picture arrived within {ms} ms	no picture arrived within {ms} ms
+@msg	the picture could not be encoded: {error}	the picture could not be encoded: {error}
+@msg	the opening stopped on a fault	the opening stopped on a fault
+@msg	the test thread stopped unexpectedly	the test thread stopped unexpectedly
+@msg	the pause screen could not start: {error}	the pause screen could not start: {error}
+@msg	no thread for the pause screen: {error}	no thread for the pause screen: {error}
+@msg	`{path}` is not a picture or video file the pause screen can show	`{path}` is not a picture or video file the pause screen can show
+@msg	`{key}` must be a number, not {value}	`{key}` must be a number, not {value}
+@msg	`{key}` must be a whole number, not {value}	`{key}` must be a whole number, not {value}
+@msg	`{key}` is {value}; it must be from {min} to {max}	`{key}` is {value}; it must be from {min} to {max}
+@msg	`{key}` must be one of {options}, not {value}	`{key}` must be one of {options}, not {value}
+@msg	`{key}` must be a color such as #00ff00, not {value}	`{key}` must be a color such as #00ff00, not {value}
+@msg	`{key}` must be true or false, not {value}	`{key}` must be true or false, not {value}
+@msg	`{key}` must be text, not {value}	`{key}` must be text, not {value}
+@msg	no audio effect `{effect}`	no audio effect `{effect}`
+@msg	{file} is {width} x {height} pixels; a mask picture can be at most {max} pixels a side	{file} is {width} x {height} pixels; a mask picture can be at most {max} pixels a side
+@msg	{file} cannot be read: no thread could be started ({error})	{file} cannot be read: no thread could be started ({error})
+@msg	{file} could not be read: the reader stopped on an internal error	{file} could not be read: the reader stopped on an internal error
+@msg	line {line}: {error}	line {line}: {error}
+@msg	expected one size	expected one size
+@msg	expected two numbers	expected two numbers
+@msg	expected three numbers	expected three numbers
+@msg	`{value}` is not a number	`{value}` is not a number
+@msg	`{value}` is not a whole number	`{value}` is not a whole number
+@msg	a size of {size} is not supported; it must be from 2 to {max}	a size of {size} is not supported; it must be from 2 to {max}
+@msg	a color comes before LUT_3D_SIZE or LUT_1D_SIZE	a color comes before LUT_3D_SIZE or LUT_1D_SIZE
+@msg	the table has more than its {count} entries	the table has more than its {count} entries
+@msg	the table has {found} of its {count} entries	the table has {found} of its {count} entries
+@msg	`{keyword}` comes after the table's colors	`{keyword}` comes after the table's colors
+@msg	`{keyword}` appears more than once	`{keyword}` appears more than once
+@msg	`{keyword}` gives the input range again after line {line}	`{keyword}` gives the input range again after line {line}
+@msg	the file holds both a 1D and a 3D table; only one is supported	the file holds both a 1D and a 3D table; only one is supported
+@msg	the input range's {channel} maximum ({max}) must be above its minimum ({min})	the input range's {channel} maximum ({max}) must be above its minimum ({min})
+@msg	the {channel} input range from {min} to {max} is too narrow or too wide	the {channel} input range from {min} to {max} is too narrow or too wide
+@msg	red	red
+@msg	green	green
+@msg	blue	blue
+@msg	the file has no LUT_3D_SIZE or LUT_1D_SIZE line	the file has no LUT_3D_SIZE or LUT_1D_SIZE line
+@msg	a {width} x {height} picture is not a color table; use a row of n tiles of n x n pixels, or a square grid of tiles, with at most {max} colors a side	a {width} x {height} picture is not a color table; use a row of n tiles of n x n pixels, or a square grid of tiles, with at most {max} colors a side
+@msg	the file is larger than {size} MB	the file is larger than {size} MB
+@msg	the file is not text	the file is not text
+@msg	the table is too large	the table is too large
+@msg	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines	the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines
