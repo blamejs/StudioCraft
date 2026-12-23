@@ -526,7 +526,8 @@ file starts, and each part follows the one before it. Each dropout (audio lost b
 a selection on its track's marker lane. File › Add Audio Tracks Marker (`audio_tracks.marker`, which
 can be given a shortcut in Settings › Hotkeys) marks the running take at that moment, and the
 session lists each such marker at its sample. A session lists at most 10,000 markers and dropouts,
-markers first.
+markers first. A marker past that limit is only in the take's journal, and `marker.rename` does not
+rename it in the take.
 Its comments say when the take stopped early and how many markers and dropouts it left out. When the
 full session cannot be written, for example on a full disk, the take stops with that error and is
 left unfinished, and a repair of the take writes the session.

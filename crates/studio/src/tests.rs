@@ -3121,6 +3121,32 @@ mod audio_tracks {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_marker_past_the_ones_the_take_s_session_lists_reports_no_rename() {
+        use crate::recording_markers::{InTake, Placed, Results};
+        let (mut s, dir) = studio("session-marker-past-limit", true);
+        s.test_streaming = true;
+        s.tick();
+        armed(&mut s);
+        // A take writes its markers to the disk every few seconds, so the marker is kept in the
+        // session by hand rather than after 10,000 others.
+        let markers = s.audio_tracks_take().unwrap().markers().clone();
+        let number = studiocraft_audio_tracks::session::MAX_LOCATIONS as u64 + 1;
+        let held = InTake { markers, number, at: 0, name: "Goal".into() };
+        let results = Results { recording: Placed::Off, stream_copy: Placed::Off, audio_tracks: Placed::Kept(0.0) };
+        let now = s.clock.now();
+        s.recording_markers.session_mut().push((1, "Goal".into()), now, results, (None, None, Some(held))).unwrap();
+        for name in ["Late", "Goal"] {
+            let e = s.run("marker.rename", &json!({"index": 1, "name": name})).unwrap_err().to_string();
+            assert!(e.starts_with("the marker was not renamed (the audio tracks: "), "{name}: {e}");
+        }
+        s.test_streaming = false;
+        s.tick();
+        s.finish_audio_tracks_blocking();
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A studio whose takes show their folder when they end, through `fake`.
     fn showing_folders(name: &str, fake: &Arc<crate::audio_editor::tests::Fake>) -> (Studio, std::path::PathBuf) {
         let (mut s, dir) = studio(name, true);
