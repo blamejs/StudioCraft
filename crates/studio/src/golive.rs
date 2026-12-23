@@ -540,7 +540,7 @@ fn captions(i: &Input, out: &mut Vec<Item>) {
         _ if !i.speech => {
             Item::new("captions", Check::Problem, "A Live Captions source is in the scenes, and this build has no speech recognition", vec![], None)
         }
-        CaptionState::Failed(e) => item(Check::Problem, "Live captions stopped: {error}", vec![("error", clip(e))]),
+        CaptionState::Failed(e) => item(Check::Problem, "Live captions stopped: {error}", vec![("error", clip(&e.to_string()))]),
         CaptionState::Stopping | CaptionState::Stopped => {
             item(Check::Problem, "Live captions are off, and a Live Captions source is in the scenes", vec![])
         }

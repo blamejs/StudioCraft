@@ -30,6 +30,7 @@ use studiocraft_audio_tracks::{DiskConfig, Faults, MAX_TRACKS, State, StopAfter,
 use studiocraft_engine::mixer::{MixerCmd, TapSet};
 use studiocraft_media::Tick;
 use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_media::tap::TapSlot;
 use studiocraft_model::{AfterStop, AudioTracksWhen, SourceId};
 
@@ -107,7 +108,7 @@ pub(crate) struct AudioTracks {
     /// ended with one.
     last_session: Option<PathBuf>,
     /// Openings of a session or a folder running on their own threads.
-    opening: Vec<JoinHandle<Result<Opened, String>>>,
+    opening: Vec<JoinHandle<Result<Opened, Message>>>,
     /// What starts the editor and the file manager; the system's when unset.
     pub(crate) launcher: Option<Arc<dyn Launcher>>,
     /// The takes still finishing that ended because the next one started.
@@ -540,7 +541,7 @@ impl Studio {
                 && self.audio_tracks.take.is_none()
                 && let Err(e) = self.start_opening(session, after == AfterStop::OpenEditor)
             {
-                self.notices.push(Notice::new("The audio tracks could not be opened: {error}", vec![("error", e)], true));
+                self.notices.push(Notice::failed("The audio tracks could not be opened: {error}", e));
             }
         }
         while let Some(i) = self.audio_tracks.repairs.iter().position(|(h, _)| h.is_finished()) {
@@ -563,7 +564,7 @@ impl Studio {
         while let Some(i) = self.audio_tracks.opening.iter().position(JoinHandle::is_finished) {
             let notice = match self.audio_tracks.opening.swap_remove(i).join() {
                 Ok(Ok(opened)) => opened_notice(&opened),
-                Ok(Err(e)) => Some(Notice::new("The audio tracks could not be opened: {error}", vec![("error", e)], true)),
+                Ok(Err(e)) => Some(Notice::failed("The audio tracks could not be opened: {error}", e)),
                 Err(_) => Some(Notice::failed("The audio tracks could not be opened: {error}", message!("the opening stopped on a fault"))),
             };
             self.notices.extend(notice);
@@ -573,10 +574,10 @@ impl Studio {
     /// Open `session` in the audio editor (`editor`) or show its folder, on a thread of its own.
     /// An error naming the cause when [`MAX_OPENING`] openings are running or the thread could
     /// not start.
-    fn start_opening(&mut self, session: PathBuf, editor: bool) -> Result<(), String> {
+    fn start_opening(&mut self, session: PathBuf, editor: bool) -> Result<(), Message> {
         if self.audio_tracks.opening.len() >= MAX_OPENING {
             log::warn!("audio tracks: {MAX_OPENING} openings are running; {} is not opened", session.display());
-            return Err(format!("{MAX_OPENING} openings of audio tracks are already running"));
+            return Err(message!("{count} openings of audio tracks are already running", count = MAX_OPENING));
         }
         let launcher: Arc<dyn Launcher> = self.audio_tracks.launcher.clone().unwrap_or_else(|| Arc::new(SystemLauncher));
         let editor_path = self.profile.audio_tracks.editor_path.clone();
@@ -590,7 +591,7 @@ impl Studio {
             }
             Err(e) => {
                 log::warn!("audio tracks: the opening thread could not start: {e}");
-                Err(format!("the opening thread could not start: {e}"))
+                Err(message!("the opening thread could not start: {error}", error = e))
             }
         }
     }
@@ -608,7 +609,7 @@ impl Studio {
                 "no take of audio tracks has ended since StudioCraft started".into()
             }));
         };
-        self.start_opening(session.clone(), true).map_err(err)?;
+        self.start_opening(session.clone(), true).map_err(crate::StudioError::Message)?;
         Ok(json!({"started": true, "session": session.display().to_string()}))
     }
 
@@ -690,7 +691,7 @@ impl Studio {
     /// both followed; the repair runs on that resolved path.
     pub(crate) fn repair_audio_tracks(&mut self, folder: &str) -> Result<Value, crate::StudioError> {
         if self.audio_tracks.repairs.len() >= MAX_REPAIRS {
-            return Err(crate::StudioError::Output(format!("{MAX_REPAIRS} repairs of audio tracks are already running")));
+            return Err(crate::StudioError::Message(message!("{count} repairs of audio tracks are already running", count = MAX_REPAIRS)));
         }
         let path = repair_folder(folder, &recording_folder(&self.profile.output.folder))?;
         let for_thread = path.clone();
@@ -710,7 +711,7 @@ impl Studio {
         });
         match spawned {
             Ok(h) => self.push_repair(h),
-            Err(e) => return Err(crate::StudioError::Output(format!("the repair could not start: {e}"))),
+            Err(e) => return Err(crate::StudioError::Message(message!("the repair could not start: {error}", error = e))),
         }
         Ok(json!({"started": true, "folder": folder}))
     }
@@ -891,16 +892,23 @@ fn take_place(recording: Option<&Path>, folder: &Path) -> (PathBuf, String) {
 /// `folder` with its links followed, when it is a folder and lies inside `recording` (the
 /// recording folder, its links followed too) or is that folder. Takes are written only there.
 fn repair_folder(folder: &str, recording: &Path) -> Result<PathBuf, crate::StudioError> {
-    let err = crate::StudioError::Output;
+    let err = crate::StudioError::Message;
+    let not_a_folder = || err(message!("{path} is not a folder", path = folder));
     // One metadata read, so a folder that is not there is an error and not a started repair.
-    let path = std::fs::canonicalize(folder).map_err(|_| err(format!("{folder} is not a folder")))?;
+    let path = std::fs::canonicalize(folder).map_err(|_| not_a_folder())?;
     if !path.is_dir() {
-        return Err(err(format!("{folder} is not a folder")));
+        return Err(not_a_folder());
     }
-    let root = std::fs::canonicalize(recording)
-        .map_err(|e| err(format!("the recording folder {} could not be read, so nothing is repaired: {e}", recording.display())))?;
+    let root = std::fs::canonicalize(recording).map_err(|e| {
+        let path = recording.display();
+        err(message!("the recording folder {path} could not be read, so nothing is repaired: {error}", path = path, error = e))
+    })?;
     if !path.starts_with(&root) {
-        return Err(err(format!("{folder} is not inside the recording folder {}; only takes there are repaired", recording.display())));
+        return Err(err(message!(
+            "{file} is not inside the recording folder {path}; only takes there are repaired",
+            file = folder,
+            path = recording.display()
+        )));
     }
     Ok(path)
 }
@@ -954,11 +962,10 @@ fn opened_notice(opened: &Opened) -> Option<Notice> {
         Opened::Editor { session, .. } => {
             Some(Notice::new("Audio tracks opened in the audio editor: {session}", vec![("session", session.display().to_string())], false))
         }
-        Opened::Folder { folder, editor_error: Some(why) } => Some(Notice::new(
-            "The audio editor did not start ({error}); the folder {folder} is shown instead",
-            vec![("error", why.clone()), ("folder", folder.display().to_string())],
-            true,
-        )),
+        Opened::Folder { folder, editor_error: Some(why) } => Some(
+            Notice::failed("The audio editor did not start ({error}); the folder {folder} is shown instead", why.clone())
+                .with("folder", folder.display().to_string()),
+        ),
         Opened::Folder { folder, editor_error: None } => {
             Some(Notice::new("Audio tracks saved in {folder}", vec![("folder", folder.display().to_string())], false))
         }
@@ -1063,5 +1070,31 @@ mod tests {
         assert_eq!(notices[1].template, "Audio tracks could not be repaired: {takes}. Takes repaired: {count}");
         assert_eq!(notices[1].args, args(&[("takes", "T2 (bad)"), ("count", "1")]));
         assert!(repair_notices(&Outcome::default()).is_empty());
+    }
+
+    #[test]
+    fn the_notice_of_an_editor_that_did_not_start_keeps_the_reason_as_a_message() {
+        let why = message!("{path} could not be started: {error}", path = "/bin/editor", error = "no such program");
+        let n = opened_notice(&Opened::Folder { folder: "Show Audio".into(), editor_error: Some(why.clone()) }).unwrap();
+        let text = "The audio editor did not start (/bin/editor could not be started: no such program); the folder Show Audio is shown instead";
+        assert_eq!((n.text().as_str(), n.error), (text, true));
+        assert_eq!(n.args, [("error", message::Value::Message(why)), ("folder", "Show Audio".to_string().into())]);
+    }
+
+    #[test]
+    fn a_refused_repair_keeps_the_folder_apart_from_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let (recordings, other) = (dir.path().join("recordings"), dir.path().join("other"));
+        std::fs::create_dir_all(&recordings).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let missing = dir.path().join("missing").display().to_string();
+        let e = repair_folder(&missing, &recordings).unwrap_err();
+        assert_eq!(e, crate::StudioError::Message(message!("{path} is not a folder", path = missing)));
+        assert_eq!(e.to_string(), format!("{missing} is not a folder"));
+        let (other, folder) = (other.display().to_string(), recordings.display());
+        let e = repair_folder(&other, &recordings).unwrap_err();
+        assert_eq!(e.to_string(), format!("{other} is not inside the recording folder {folder}; only takes there are repaired"));
+        let template = "{file} is not inside the recording folder {path}; only takes there are repaired";
+        assert_eq!(e, crate::StudioError::Message(message!(template, file = other, path = folder)));
     }
 }

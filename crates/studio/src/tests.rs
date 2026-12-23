@@ -1866,7 +1866,11 @@ fn png_scales_down_keeping_the_aspect() {
 #[test]
 fn png_refuses_a_buffer_that_does_not_match_its_size() {
     let short = Capture { width: 4, height: 4, rgba: vec![0; 4 * 4 * 4 - 1] };
-    assert!(matches!(capture::png(&short, 0), Err(StudioError::Image(_))));
+    let why = message!("a {width} x {height} picture cannot hold {count} bytes", width = 4, height = 4, count = 63);
+    let e = capture::png(&short, 0).unwrap_err();
+    assert_eq!(e, StudioError::Image(why.clone()));
+    assert_eq!(e.to_string(), "the picture could not be encoded: a 4 x 4 picture cannot hold 63 bytes");
+    assert_eq!(Message::from(e).args(), [("error", message::Value::Message(why))], "the interface translates the reason too");
     let long = Capture { width: 4, height: 4, rgba: vec![0; 4 * 4 * 4 + 4] };
     assert!(matches!(capture::png(&long, 0), Err(StudioError::Image(_))));
     let empty = Capture { width: 0, height: 4, rgba: vec![] };
@@ -3480,15 +3484,16 @@ mod captions {
         s.finish_captions_blocking();
         let notices = s.take_notices();
         let failed = notices.iter().find(|n| n.template == "Live captions stopped: {error}");
-        assert!(failed.is_some_and(|n| n.error && n.text().contains("broken weights")), "{notices:?}");
+        let why = message!("model: {error}").with("error", Message::plain("broken weights"));
+        assert_eq!(failed, Some(&Notice::failed("Live captions stopped: {error}", why.clone())), "{notices:?}");
         assert!(!notices.iter().any(|n| n.template == "Live captions stopped"), "{notices:?}");
         // The failure stays readable after the run ends, until the next start.
-        assert!(matches!(s.captions_state(), CaptionState::Failed(why) if why.contains("broken weights")));
+        assert_eq!(s.captions_state(), CaptionState::Failed(why));
         let (status, _) = s.run("captions.status", &json!({})).unwrap();
         assert!(status["state"].as_str().is_some_and(|t| t.starts_with("failed") && t.contains("broken weights")), "{status}");
         s.set_caption_loader(Arc::new(|_: &Path, _: &str| Err(SpeechError::Model("still broken".into()))));
         s.run("captions.start", &json!({})).unwrap();
-        assert!(!matches!(s.captions_state(), CaptionState::Failed(why) if why.contains("broken weights")));
+        assert!(!matches!(s.captions_state(), CaptionState::Failed(why) if why.to_string().contains("broken weights")));
         s.finish_captions_blocking();
     }
 }

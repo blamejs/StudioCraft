@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgba};
+use studiocraft_media::message;
 use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
 
 use crate::{Capture, StudioError};
@@ -195,11 +196,15 @@ pub fn scaled_size(width: u32, height: u32, max_side: u32) -> (u32, u32) {
 pub fn png(capture: &Capture, max_side: u32) -> Result<Vec<u8>, StudioError> {
     let (w, h) = (capture.width, capture.height);
     let expected = u64::from(w).checked_mul(u64::from(h)).and_then(|n| n.checked_mul(4));
+    let wrong_length = || {
+        let count = capture.rgba.len();
+        StudioError::Image(message!("a {width} x {height} picture cannot hold {count} bytes", width = w, height = h, count = count))
+    };
     if w == 0 || h == 0 || expected != Some(capture.rgba.len() as u64) {
-        return Err(StudioError::Image(format!("a {w} x {h} picture cannot hold {} bytes", capture.rgba.len())));
+        return Err(wrong_length());
     }
     let Some(full) = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(w, h, capture.rgba.as_slice()) else {
-        return Err(StudioError::Image(format!("a {w} x {h} picture cannot hold {} bytes", capture.rgba.len())));
+        return Err(wrong_length());
     };
     let (tw, th) = scaled_size(w, h, max_side);
     let mut out = Vec::new();
@@ -210,6 +215,6 @@ pub fn png(capture: &Capture, max_side: u32) -> Result<Vec<u8>, StudioError> {
         let small = image::imageops::resize(&full, tw, th, FilterType::Triangle);
         encoder.write_image(small.as_raw(), tw, th, ExtendedColorType::Rgba8)
     };
-    written.map_err(|e| StudioError::Image(e.to_string()))?;
+    written.map_err(|e| StudioError::Image(e.to_string().into()))?;
     Ok(out)
 }

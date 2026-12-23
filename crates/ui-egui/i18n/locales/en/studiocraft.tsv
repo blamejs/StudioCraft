@@ -1289,3 +1289,51 @@ menu	Transform	Transform
 	the virtual camera stopped unexpectedly	the virtual camera stopped unexpectedly
 	the virtual camera shows nothing without the graphics device	the virtual camera shows nothing without the graphics device
 	a virtual camera device (load the v4l2loopback kernel module) was not found	a virtual camera device (load the v4l2loopback kernel module) was not found
+@msg	the speech model `{id}` is not downloaded	the speech model `{id}` is not downloaded
+@msg	unknown speech model `{id}`	unknown speech model `{id}`
+@msg	speech-to-text is not available in this build ({reason})	speech-to-text is not available in this build ({reason})
+@msg	model: {error}	model: {error}
+@msg	download: {error}	download: {error}
+@msg	there is no speech model `{id}`	there is no speech model `{id}`
+@msg	the captions thread could not start: {error}	the captions thread could not start: {error}
+@msg	`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`	`{language}` is not a language the speech models recognize; use a code such as `en`, or `auto`
+@msg	the speech model `{id}` is not downloaded; use Tools › Download Speech Model or captions.download first	the speech model `{id}` is not downloaded; use Tools › Download Speech Model or captions.download first
+@msg	the speech model `{id}` is already being downloaded	the speech model `{id}` is already being downloaded
+@msg	an earlier download of the speech model `{id}` has not ended yet; try again shortly	an earlier download of the speech model `{id}` has not ended yet; try again shortly
+@msg	the download could not start: {error}	the download could not start: {error}
+@msg	the install could not start: {error}	the install could not start: {error}
+@msg	the download stopped unexpectedly	the download stopped unexpectedly
+@msg	the install stopped unexpectedly	the install stopped unexpectedly
+@msg	the face tracking model could not be read: {error}	the face tracking model could not be read: {error}
+@msg	the face tracking model could not run: {error}	the face tracking model could not run: {error}
+@msg	the camera picture is not usable: {error}	the camera picture is not usable: {error}
+@msg	the face tracking model could not be installed: {error}	the face tracking model could not be installed: {error}
+@msg	there is no face tracking model `{id}`	there is no face tracking model `{id}`
+@msg	the face tracking model `{id}` is already being downloaded	the face tracking model `{id}` is already being downloaded
+@msg	the face tracking model `{id}` is already being installed	the face tracking model `{id}` is already being installed
+@msg	an earlier download or install of the face tracking model `{id}` has not ended yet; try again shortly	an earlier download or install of the face tracking model `{id}` has not ended yet; try again shortly
+@msg	the model file {path} could not be read: {error}	the model file {path} could not be read: {error}
+@msg	{path} is not a file	{path} is not a file
+@msg	{path} is {count} bytes; the face tracking model {model} is {size} bytes	{path} is {count} bytes; the face tracking model {model} is {size} bytes
+@msg	the recording folder could not be scanned: {error}	the recording folder could not be scanned: {error}
+@msg	a {width} x {height} picture cannot hold {count} bytes	a {width} x {height} picture cannot hold {count} bytes
+@msg	the audio editor is not on the PATH and no editor path is set	the audio editor is not on the PATH and no editor path is set
+@msg	the editor path {path} is not a file	the editor path {path} is not a file
+@msg	{path} could not be started: {error}	{path} could not be started: {error}
+@msg	the folder {path} could not be shown: {error}	the folder {path} could not be shown: {error}
+@msg	{reason}, and {error}	{reason}, and {error}
+@msg	{count} openings of audio tracks are already running	{count} openings of audio tracks are already running
+@msg	the opening thread could not start: {error}	the opening thread could not start: {error}
+@msg	{count} repairs of audio tracks are already running	{count} repairs of audio tracks are already running
+@msg	the repair could not start: {error}	the repair could not start: {error}
+@msg	{path} is not a folder	{path} is not a folder
+@msg	the recording folder {path} could not be read, so nothing is repaired: {error}	the recording folder {path} could not be read, so nothing is repaired: {error}
+@msg	{file} is not inside the recording folder {path}; only takes there are repaired	{file} is not inside the recording folder {path}; only takes there are repaired
+	built without the `whisper` feature	built without the `whisper` feature
+	built without the `download` feature	built without the `download` feature
+	live captions are already running	live captions are already running
+	live captions are still stopping	live captions are still stopping
+	the caption files could not be written	the caption files could not be written
+	the take of audio tracks is still being written; its session opens once it ends	the take of audio tracks is still being written; its session opens once it ends
+	no take of audio tracks has ended since StudioCraft started	no take of audio tracks has ended since StudioCraft started
+	no take of audio tracks is running	no take of audio tracks is running
