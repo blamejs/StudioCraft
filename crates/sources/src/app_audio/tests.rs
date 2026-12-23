@@ -9,9 +9,10 @@ use craft_app_audio::fake::{Behavior, FakeBackend, app};
 use craft_app_audio::{AppAudioError, AppKey, CaptureState, Discovery, Target};
 use studiocraft_media::clock::MasterClock;
 use studiocraft_model::{FieldKind, Settings};
-use studiocraft_plugin::{Plugin, Source, SourceIo};
+use studiocraft_plugin::{Plugin, Source, SourceInstance, SourceIo};
 
 use super::{AppAudioSource, Env, Handle, Machine, State};
+use crate::drift::{NOTICE_AFTER_SECONDS, RUNS_FAST};
 
 struct Stub {
     target: Target,
@@ -425,6 +426,56 @@ fn a_new_process_is_not_captured_while_the_old_callback_is_inside() {
         std::thread::yield_now();
     }
     assert_eq!(fake.opened(), [Target { pid: 40 }, Target { pid: 42 }]);
+    drop(instance);
+    drop(usage);
+}
+
+/// Count one run dropped by the feed of `instance`'s capture for a device that has kept up a fast
+/// pace for `held` seconds, and check the source once.
+fn drop_a_run(instance: &mut super::Instance, io: &SourceIo, held: u32) {
+    let drift = instance.drift.as_ref().expect("a capture is open");
+    drift.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
+    drift.stats.drift_held_ms.store(i64::from(held) * -1000, Ordering::Relaxed);
+    instance.produce(io).unwrap();
+}
+
+#[test]
+fn runs_that_go_on_have_a_notice_and_are_counted_until_the_capture_ends() {
+    let wait = Duration::from_secs(10);
+    let fake = FakeBackend::new();
+    for pid in [40, 42] {
+        fake.set_behavior(pid, Behavior::Quiet);
+    }
+    fake.set_apps(vec![app("player.exe", 40, true)]);
+    let discovery = Discovery::new(Arc::new(fake.clone()));
+    let usage = discovery.acquire();
+    let first = discovery.wait_newer(0, wait);
+    let io = SourceIo::new(MasterClock::new());
+    let mut instance = super::Instance::new(discovery.clone(), AppKey::from_exe("player.exe"));
+    instance.produce(&io).unwrap();
+    let runs = |d: &Discovery| d.captures().iter().map(|c| (c.pid, c.drift_drops, c.drift_inserts)).collect::<Vec<_>>();
+    // Runs before and after the device has kept up its pace for a minute.
+    drop_a_run(&mut instance, &io, 0);
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS - 1);
+    assert_eq!(instance.notice(), None, "runs over 59 seconds");
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS);
+    assert_eq!(instance.notice(), Some(RUNS_FAST), "runs over a minute");
+    assert_eq!(runs(&discovery), [(40, 3, 0)], "the runs the status reports");
+    // The application starts again as process 42: its capture is new, and so are the counts.
+    fake.set_apps(vec![app("player.exe", 42, true)]);
+    discovery.refresh();
+    let second = discovery.wait_newer(first.generation, wait);
+    instance.produce(&io).unwrap();
+    assert_eq!(instance.notice(), None, "a new capture has no notice");
+    assert_eq!(runs(&discovery), [(42, 0, 0)]);
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS);
+    assert_eq!(instance.notice(), Some(RUNS_FAST));
+    // The application quits: there is no capture to give a notice about.
+    fake.set_apps(Vec::new());
+    discovery.refresh();
+    discovery.wait_newer(second.generation, wait);
+    instance.produce(&io).unwrap();
+    assert_eq!(instance.notice(), None, "no capture, no notice");
     drop(instance);
     drop(usage);
 }

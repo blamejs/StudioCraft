@@ -307,12 +307,21 @@ with device buffers of up to 1024 samples, and up to 2% with buffers of 2048 sam
 audio at once also counts as past the limit for a few seconds, and gets runs until the amount
 waiting is back within half a block.
 
-Once runs have gone on for 30 seconds, the source's Properties window and the tooltip of its row
-in the Sources dock note that the device runs more than 0.1% fast and short quiet moments of its
-audio are dropped, or that it runs more than 0.1% slow and they are lengthened, from the latest
-runs. The note goes away five minutes after the last run. The note gives only the direction; the
-log records how many runs the source has dropped and inserted, at most once a minute. A device opened again starts both counts
-at zero.
+Once a run is dropped or inserted after the device has kept up a pace past the limit for a
+minute, the source's Properties window and the tooltip of its row in the Sources dock note that
+the device runs more than 0.1% fast and short quiet moments of its audio are dropped, or that it
+runs more than 0.1% slow and they are lengthened. Time in which the device's pace is back within
+the limit is taken off that minute again. A device 0.2% off gets the note about 75 seconds after the mixer
+starts reading, one 0.11% off after two to three minutes, and one 0.101% off after 10 minutes or
+more. Callbacks that arrive late and pauses in the device's audio make that longer, and a device
+0.11% off or less may never get the note when they come about once a minute or more often. A device
+that loses or gains audio once, or twice more than half a minute apart, gets runs without the
+note, unless its clock is already 0.095% or more off in the same direction. The note goes away
+five minutes after the last run, not counting runs for audio lost or gained since, or once the
+device has kept up a pace past the opposite limit for up to a minute and a half. The note gives only the direction; the log records how many
+runs the source has dropped and inserted, at most once a minute. A device opened again starts both
+counts at zero. For application audio capture, the device is the one the application plays on, a new
+capture of the application starts both counts at zero, and `app_audio.status` reports them.
 
 The mixer also makes six mix tracks, numbered 1 to 6. Each source with audio is assigned to any
 of them, and a new source goes to all six. A track holds the sources assigned to it at their

@@ -1,6 +1,5 @@
 //! Audio input capture and output (loopback) capture.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use studiocraft_media::message;
@@ -10,33 +9,11 @@ use studiocraft_platform::PlatformError;
 use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceInfo, DeviceKind, Format, devices};
 use studiocraft_plugin::{Message, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
 
-use crate::{AudioFeed, FeedStats, unavailable};
+use crate::drift::DriftWatch;
+use crate::{AudioFeed, unavailable};
 
 /// Why a capture on Linux stopped, given in place of the sound server's own text.
 const OWN_REASONS: [&str; 2] = ["the audio stream failed", "the audio stream ended"];
-
-/// The notice of a device whose clock runs too fast for the feed's ratio to follow.
-const RUNS_FAST: &str = "the device runs more than 0.1% fast; short quiet moments of its audio are dropped";
-/// The notice of a device whose clock runs too slow for the feed's ratio to follow.
-const RUNS_SLOW: &str = "the device runs more than 0.1% slow; short quiet moments of its audio are lengthened";
-/// Checks (one a second) between two log lines about the runs dropped and inserted.
-const LOG_EVERY_CHECKS: u32 = 60;
-/// Checks (one a second) from the first run to a later one before the notice is shown. A device
-/// that loses or gains a few blocks of audio once has its runs made within a few seconds.
-const NOTICE_AFTER_CHECKS: u32 = 30;
-/// Checks (one a second) without a run dropped or inserted after which the notice goes away.
-const NOTICE_CHECKS: u32 = 300;
-
-/// Runs dropped or inserted at checks no more than [`NOTICE_CHECKS`] apart.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Runs {
-    /// The notice for the runs the last check found.
-    notice: &'static str,
-    /// Checks from the first of these runs to the last.
-    span: u32,
-    /// Checks since the last of them.
-    quiet: u32,
-}
 
 /// The settings with `list` as the devices.
 fn schema(list: Vec<DeviceInfo>) -> SettingsSchema {
@@ -82,28 +59,18 @@ struct Instance<C: Capture> {
     capture: Option<C>,
     /// The device stream's last error, reported by the next `produce`.
     error: Arc<Mutex<Option<String>>>,
-    /// The counters of the device stream's feed.
-    stats: Arc<FeedStats>,
-    /// The runs dropped and inserted when the last log line was written, and the checks since.
-    logged: ((u64, u64), u32),
-    /// The runs dropped and inserted at the last check.
-    seen: (u64, u64),
-    /// The runs seen lately.
-    runs: Option<Runs>,
+    /// The watch on the runs the device stream's feed drops and inserts.
+    drift: DriftWatch,
+}
+
+/// The watch on a new stream of `device`, which `produce` checks once a second.
+fn drift_watch(device: &str) -> DriftWatch {
+    DriftWatch::new(format!("audio device {device:?}"), 1, Arc::default())
 }
 
 impl<C: Capture> Instance<C> {
     fn new(kind: DeviceKind, device: &str) -> Self {
-        Instance {
-            kind,
-            device: device.to_string(),
-            capture: None,
-            error: Arc::new(Mutex::new(None)),
-            stats: Arc::default(),
-            logged: ((0, 0), 0),
-            seen: (0, 0),
-            runs: None,
-        }
+        Instance { kind, device: device.to_string(), capture: None, error: Arc::new(Mutex::new(None)), drift: drift_watch(device) }
     }
 
     /// The source of `settings` on a device of `kind`, with the device open.
@@ -116,9 +83,8 @@ impl<C: Capture> Instance<C> {
     fn start(&mut self, io: &SourceIo) -> Result<(), PluginError> {
         self.capture = None;
         // A device opened again counts from zero.
-        self.stats = Arc::default();
-        (self.logged, self.seen, self.runs) = (((0, 0), 0), (0, 0), None);
-        let (audio, clock, stats) = (Arc::clone(&io.audio), io.clock, Arc::clone(&self.stats));
+        self.drift = drift_watch(&self.device);
+        let (audio, clock, stats) = (Arc::clone(&io.audio), io.clock, Arc::clone(&self.drift.stats));
         let mut feed: Option<AudioFeed> = None;
         let on_data = move |samples: &[f32], format: Format| {
             feed.get_or_insert_with(|| {
@@ -136,53 +102,6 @@ impl<C: Capture> Instance<C> {
         self.capture = Some(capture);
         Ok(())
     }
-
-    /// Log the runs dropped and inserted: when the first one is made, and after that at most once
-    /// every [`LOG_EVERY_CHECKS`] checks while the counts change.
-    fn log_drift(&mut self) {
-        let ((last, checks), now) = (self.logged, drift_counts(&self.stats));
-        let checks = checks.saturating_add(1);
-        if now != last && (last == (0, 0) || checks >= LOG_EVERY_CHECKS) {
-            log::warn!(
-                "audio device {:?}: {} runs of audio dropped and {} inserted at quiet points to keep it in step with the mix",
-                self.device,
-                now.0,
-                now.1
-            );
-            self.logged = (now, 0);
-        } else {
-            self.logged = (last, checks);
-        }
-    }
-
-    /// Note runs dropped or inserted since the last check: the device runs fast when more were
-    /// dropped than inserted, and slow otherwise. Runs [`NOTICE_CHECKS`] checks after the last
-    /// ones start a new stretch.
-    fn watch_drift(&mut self) {
-        let now = drift_counts(&self.stats);
-        if now != self.seen {
-            let (drops, inserts) = (now.0.saturating_sub(self.seen.0), now.1.saturating_sub(self.seen.1));
-            let notice = if drops >= inserts { RUNS_FAST } else { RUNS_SLOW };
-            let span = self.runs.map_or(0, |r| r.span.saturating_add(r.quiet).saturating_add(1));
-            self.runs = Some(Runs { notice, span, quiet: 0 });
-            self.seen = now;
-        } else if let Some(runs) = self.runs.as_mut() {
-            runs.quiet += 1;
-            if runs.quiet >= NOTICE_CHECKS {
-                self.runs = None;
-            }
-        }
-    }
-
-    /// The notice for runs that have gone on for [`NOTICE_AFTER_CHECKS`] checks or more.
-    fn drift_notice(&self) -> Option<&'static str> {
-        self.runs.filter(|r| r.span >= NOTICE_AFTER_CHECKS).map(|r| r.notice)
-    }
-}
-
-/// The runs a feed dropped and inserted.
-fn drift_counts(stats: &FeedStats) -> (u64, u64) {
-    (stats.drift_drops.load(Ordering::Relaxed), stats.drift_inserts.load(Ordering::Relaxed))
 }
 
 impl<C: Capture> SourceInstance for Instance<C> {
@@ -202,12 +121,11 @@ impl<C: Capture> SourceInstance for Instance<C> {
         if self.capture.is_none() {
             self.start(io)?;
         }
-        self.log_drift();
-        self.watch_drift();
+        self.drift.check();
         Ok(())
     }
     fn notice(&self) -> Option<&'static str> {
-        self.drift_notice()
+        self.drift.notice()
     }
     fn update(&mut self, s: &Settings, io: &SourceIo) -> Result<(), PluginError> {
         let device = s.str("device").unwrap_or(DEFAULT_DEVICE);
@@ -300,11 +218,13 @@ impl Source for AudioOutput {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::sync::atomic::Ordering;
 
     use studiocraft_media::audio::{BLOCK_FRAMES, SAMPLE_RATE};
     use studiocraft_media::clock::MasterClock;
 
     use super::*;
+    use crate::drift::{NOTICE_AFTER_SECONDS, RUNS_SLOW};
 
     /// A device that sends what a test gives it, while the source keeps it open and until it stops.
     struct FakeDevice {
@@ -350,61 +270,23 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_that_drops_or_inserts_runs_logs_the_counts() {
-        let mut i = Instance::<FakeDevice>::new(DeviceKind::Input, "mic");
-        i.log_drift();
-        assert_eq!(i.logged, ((0, 0), 1), "nothing to log yet");
-        i.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
-        i.log_drift();
-        assert_eq!(i.logged, ((3, 0), 0), "the first run is logged at once");
-        // Later runs wait for a minute of checks.
-        i.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
-        for _ in 1..LOG_EVERY_CHECKS {
-            i.log_drift();
+    fn a_device_whose_runs_go_on_has_a_notice_until_it_is_opened_again() {
+        let io = SourceIo::new(MasterClock::new());
+        let mut source = AudioInput::instance::<FakeDevice>(&Settings::new().with("device", "mic"), &io).unwrap();
+        // One run a second, and one check, while the device keeps up its pace.
+        for second in 0..NOTICE_AFTER_SECONDS {
+            source.drift.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+            source.drift.stats.drift_held_ms.store(i64::from(second) * 1000, Ordering::Relaxed);
+            source.produce(&io).unwrap();
+            assert_eq!(source.notice(), None, "runs over {second} seconds");
         }
-        assert_eq!(i.logged, ((3, 0), LOG_EVERY_CHECKS - 1));
-        i.log_drift();
-        assert_eq!(i.logged, ((4, 0), 0));
-    }
-
-    #[test]
-    fn the_notice_names_the_latest_runs_and_goes_away_once_they_stop() {
-        let mut i = Instance::<FakeDevice>::new(DeviceKind::Input, "mic");
-        i.watch_drift();
-        assert_eq!(i.notice(), None, "no runs yet");
-        // Runs made over a few checks only, as for a device that lost some audio once.
-        for _ in 0..5 {
-            i.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
-            i.watch_drift();
-        }
-        assert_eq!(i.notice(), None, "runs over 4 checks");
-        for _ in 0..NOTICE_CHECKS {
-            i.watch_drift();
-        }
-        assert_eq!(i.runs, None, "the stretch of runs is over");
-        // Runs that go on: one every 10 checks.
-        i.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
-        i.watch_drift();
-        for n in 1..=3 {
-            assert_eq!(i.notice(), None, "runs over {} checks", (n - 1) * 10);
-            for _ in 1..10 {
-                i.watch_drift();
-            }
-            i.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
-            i.watch_drift();
-        }
-        assert_eq!(i.notice(), Some(RUNS_FAST), "runs over 30 checks");
-        // Runs inserted since the last check, though fewer than were dropped in all, mean slow.
-        i.stats.drift_inserts.fetch_add(2, Ordering::Relaxed);
-        i.watch_drift();
-        assert_eq!(i.notice(), Some(RUNS_SLOW));
-        // A device back within the limit makes no more runs, and the notice goes away.
-        for _ in 1..NOTICE_CHECKS {
-            i.watch_drift();
-        }
-        assert_eq!(i.notice(), Some(RUNS_SLOW), "until the checks without a run add up");
-        i.watch_drift();
-        assert_eq!(i.notice(), None);
+        source.drift.stats.drift_inserts.fetch_add(1, Ordering::Relaxed);
+        source.drift.stats.drift_held_ms.store(i64::from(NOTICE_AFTER_SECONDS) * 1000, Ordering::Relaxed);
+        source.produce(&io).unwrap();
+        assert_eq!(source.notice(), Some(RUNS_SLOW), "runs over a minute");
+        source.update(&Settings::new().with("device", "headset"), &io).unwrap();
+        source.produce(&io).unwrap();
+        assert_eq!((source.notice(), source.drift.counts()), (None, (0, 0)), "another device starts at zero");
     }
 
     #[test]
