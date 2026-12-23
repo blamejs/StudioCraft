@@ -78,8 +78,8 @@ vulkan_loader() {
   } 9>"$parent/lock" || return 1
   case ":${LD_LIBRARY_PATH:-}:" in
     ":$dir/lib:"*) ;;
-    *) export LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    *) LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
   esac
-  return 0
+  export LD_LIBRARY_PATH
 }
 vulkan_loader
