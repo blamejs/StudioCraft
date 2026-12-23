@@ -1,9 +1,9 @@
 //! The compositor: GPU state and the per-frame passes.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use craft_gpu_yuv::{Conversion, Converter, Format, Matrix, Range};
@@ -109,6 +109,8 @@ pub struct Capture {
 
 /// A request for a still picture. The next frame copies its picture, and a later frame answers
 /// once the GPU has read the copy back. A copy not read back within 5 s is answered with an error.
+/// The picture of a request whose [`CaptureRequest::waiter`] is gone is not copied, or not
+/// converted when it was copied before that.
 pub struct CaptureRequest {
     pub view: View,
     pub reply: SyncSender<Result<Capture, RenderError>>,
@@ -116,6 +118,14 @@ pub struct CaptureRequest {
     /// drops it, so a caller that stopped waiting for the picture, and dropped the receiver of
     /// `reply`, can still wait for the request to free its place in the queue.
     pub done: Option<SyncSender<()>>,
+    /// The caller holds the [`Arc`] for as long as it keeps the receiver of `reply`. Once the
+    /// [`Arc`] is gone, nobody waits for the picture. With `None`, the picture is always taken.
+    pub waiter: Option<Weak<()>>,
+}
+
+/// Whether the caller that holds `waiter`'s [`Arc`] still wants its picture.
+fn wanted(waiter: Option<&Weak<()>>) -> bool {
+    waiter.is_none_or(|w| w.strong_count() > 0)
 }
 
 const READ_PENDING: u8 = 0;
@@ -125,6 +135,8 @@ const READ_FAILED: u8 = 2;
 /// A still capture copied into a buffer whose mapping has not been answered yet.
 struct CaptureRead {
     reply: SyncSender<Result<Capture, RenderError>>,
+    /// The request's [`CaptureRequest::waiter`].
+    waiter: Option<Weak<()>>,
     buffer: wgpu::Buffer,
     /// The padded length of one row in `buffer`.
     row: u32,
@@ -138,6 +150,12 @@ struct CaptureRead {
 }
 
 impl CaptureRead {
+    /// The answer to a read-back that ended in `state`, or `None` when nobody waits for it.
+    fn answer(&self, state: u8) -> Option<Result<Capture, RenderError>> {
+        wanted(self.waiter.as_ref())
+            .then(|| if state == READ_MAPPED { self.picture() } else { Err(RenderError::Device("the picture could not be read back".into())) })
+    }
+
     /// The mapped picture as tightly packed RGBA with straight alpha.
     fn picture(&self) -> Result<Capture, RenderError> {
         let view = self.buffer.get_mapped_range(..).map_err(|e| RenderError::Device(e.to_string()))?;
@@ -759,11 +777,16 @@ impl Compositor {
         }
         // A capture asked for after the plan is taken waits for the next frame, so it shows every
         // change published before it was asked for. While every read-back slot is taken, requests
-        // stay in the queue, which then refuses new ones.
-        while self.reads.len() + self.waiting.len() < CAPTURE_SLOTS
-            && let Some(req) = shared.captures.pop()
-        {
-            self.waiting.push(req);
+        // stay in the queue, which then refuses new ones. A request whose caller gave up is dropped
+        // without taking a slot, and one frame takes no more requests than it found in the queue.
+        for _ in 0..shared.captures.len() {
+            if self.reads.len() + self.waiting.len() >= CAPTURE_SLOTS {
+                break;
+            }
+            let Some(req) = shared.captures.pop() else { break };
+            if wanted(req.waiter.as_ref()) {
+                self.waiting.push(req);
+            }
         }
         if let Some(p) = shared.plan.take() {
             self.set_plan(p);
@@ -797,7 +820,8 @@ impl Compositor {
         let row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let first = self.reads.len();
         let mut enc = None;
-        for req in self.waiting.drain(..) {
+        // A caller can give up while the frame is drawn.
+        for req in self.waiting.drain(..).filter(|req| wanted(req.waiter.as_ref())) {
             let target = match req.view {
                 View::Program => self.program.get(self.views.program.latest().unwrap_or(0)),
                 View::Preview => self.views.preview.latest().and_then(|i| self.preview.get(i)),
@@ -817,7 +841,7 @@ impl Compositor {
             });
             copy_to_buffer(enc, &target.texture, &buffer, row, width, height);
             let state = Arc::new(AtomicU8::new(READ_PENDING));
-            self.reads.push(CaptureRead { reply: req.reply, buffer, row, width, height, state, pending_since: None });
+            self.reads.push(CaptureRead { reply: req.reply, waiter: req.waiter, buffer, row, width, height, state, pending_since: None });
         }
         let Some(enc) = enc else { return };
         self.gpu.queue.submit([enc.finish()]);
@@ -848,9 +872,10 @@ impl Compositor {
                     return true;
                 }
             }
-            let answer = if state == READ_MAPPED { read.picture() } else { Err(RenderError::Device("the picture could not be read back".into())) };
-            // A caller that gave up has dropped its receiver; nothing waits for the answer.
-            let _ = read.reply.try_send(answer);
+            if let Some(answer) = read.answer(state) {
+                // A caller that gives up now drops its receiver; nothing waits for the answer.
+                let _ = read.reply.try_send(answer);
+            }
             false
         });
     }
