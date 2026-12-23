@@ -764,12 +764,20 @@ impl StudioApp {
     /// Run a command by id: an engine command or one of the window's. An error is shown in the
     /// status bar in the interface language and returned in English.
     pub fn perform(&mut self, ctx: &egui::Context, cmd: &CommandRef) -> Result<Value, String> {
+        // One of the window's commands does not hand out the result of the studio's last one.
+        let _ = self.studio.take_pending_result();
         let r = if commands::is_ui_command(&cmd.id) { self.ui_command(ctx, cmd) } else { self.engine_command(ctx, cmd) };
         r.map_err(|e| {
             let english = e.english();
             self.notify(e, true);
             english
         })
+    }
+
+    /// The result of the last [`Self::perform`], when its command ends later. An error in it is
+    /// shown in the status bar when it arrives.
+    pub fn take_pending_result(&mut self) -> Option<studiocraft_studio::PendingResult> {
+        self.studio.take_pending_result()
     }
 
     fn engine_command(&mut self, ctx: &egui::Context, cmd: &CommandRef) -> Result<Value, Msg> {

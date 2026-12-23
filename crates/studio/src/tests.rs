@@ -3159,7 +3159,13 @@ mod audio_tracks {
         };
         assert_eq!(names(&session), ["Kickoff", "Save"], "the session the take wrote has the new name");
         // After the take, the session file is written again with the new name.
-        let (v, _) = s.run("marker.rename", &json!({"index": 2, "name": "Final save"})).unwrap();
+        let rename = |s: &mut Studio, name: &str| {
+            let (v, _) = s.run("marker.rename", &json!({"index": 2, "name": name})).unwrap();
+            assert_eq!(v, json!({"index": 2, "name": name, "pending": true}));
+            let result = s.take_pending_result().unwrap();
+            s.wait_for_result(&result)
+        };
+        let v = rename(&mut s, "Final save").unwrap();
         assert_eq!(v["name"], json!("Final save"));
         assert_eq!(names(&session), ["Kickoff", "Final save"]);
         let (list, _) = s.run("marker.list", &json!({})).unwrap();
@@ -3169,13 +3175,13 @@ mod audio_tracks {
         // its name.
         let text = std::fs::read_to_string(&session).unwrap().replace("\"Final save\"", "\"Edited\"");
         std::fs::write(&session, text).unwrap();
-        let e = s.run("marker.rename", &json!({"index": 2, "name": "Again"})).unwrap_err().to_string();
+        let e = rename(&mut s, "Again").unwrap_err().to_string();
         assert!(e.starts_with("the marker was not renamed (the audio tracks: the session file could not be written again"), "{e}");
         let (list, _) = s.run("marker.list", &json!({})).unwrap();
         assert_eq!(list["markers"][1]["name"], json!("Final save"), "a rename no output made keeps the old name");
         // A rename to the name the marker has is checked against the file too.
         let edited = std::fs::read(&session).unwrap();
-        let e = s.run("marker.rename", &json!({"index": 2, "name": "Final save"})).unwrap_err().to_string();
+        let e = rename(&mut s, "Final save").unwrap_err().to_string();
         assert!(e.starts_with("the marker was not renamed (the audio tracks: the session file could not be written again"), "{e}");
         assert_eq!(std::fs::read(&session).unwrap(), edited, "the edited file is left as it is");
         drop(s);

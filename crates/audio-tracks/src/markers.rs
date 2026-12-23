@@ -247,12 +247,32 @@ impl TakeMarkers {
         // Held until the rename is in the queue, so the marker's add is in it first, or until the
         // session file is written, so two renames do not both write the file from one read.
         let _busy = self.busy().ok_or(RenameError::Busy)?;
+        let Some(session) = self.queue_rename(number, &name)? else {
+            return Ok(());
+        };
+        let dir = session.parent().map(|p| p.join(crate::session::FILES_FOLDER)).ok_or(RenameError::NoSession)?;
+        write(&dir, session, number, &old, &name).map_err(|e| RenameError::Session(e.to_string()))
+    }
+
+    /// The part of [`TakeMarkers::rename`] that reads and writes no file, for a thread that must
+    /// not wait for a disk. True when the take runs and the rename went into its queue; false when
+    /// the take has ended with a session file, in which [`TakeMarkers::rename`] renames the
+    /// marker.
+    pub fn rename_running(&self, number: u64, name: &str) -> Result<bool, RenameError> {
+        let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+        let _busy = self.busy().ok_or(RenameError::Busy)?;
+        Ok(self.queue_rename(number, &name)?.is_none())
+    }
+
+    /// Put the rename in the running take's queue, or return the session file of a take that has
+    /// ended. The caller holds the busy flag.
+    fn queue_rename(&self, number: u64, name: &str) -> Result<Option<&std::path::Path>, RenameError> {
         if number == 0 || number > self.numbered.load(Ordering::Relaxed) {
             return Err(RenameError::Unknown);
         }
         if !self.ended() {
-            if self.queue.push(Entry::Rename { number, name: name.clone() }) {
-                return Ok(());
+            if self.queue.push(Entry::Rename { number, name: name.to_string() }) {
+                return Ok(None);
             }
             // A closed log means the take is ending even when its state does not show it yet.
             if !self.queue.is_closed() && !self.ended() {
@@ -262,9 +282,7 @@ impl TakeMarkers {
         if !matches!(self.status.state(), Some(State::Done | State::Stopped)) {
             return Err(RenameError::Finishing);
         }
-        let session = self.status.session().ok_or(RenameError::NoSession)?;
-        let dir = session.parent().map(|p| p.join(crate::session::FILES_FOLDER)).ok_or(RenameError::NoSession)?;
-        write(&dir, session, number, &old, &name).map_err(|e| RenameError::Session(e.to_string()))
+        self.status.session().map(Some).ok_or(RenameError::NoSession)
     }
 
     /// Markers the take kept.

@@ -21,6 +21,8 @@ fs4.workspace = true
 # The session file that opens a take's tracks in the audio editor, written in one step.
 craft-scraft-format.workspace = true
 craft-atomic.workspace = true
+# Tells saves of another app apart while they are put back.
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Opens the take's files without following a link.
@@ -29,6 +31,12 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 # Tells which file a name opens and how many names it has.
 winapi-util.workspace = true
+# Replaces a file and keeps the replaced one under another name.
+winsafe.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+# Exchanges the names of two files in one step.
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 criterion.workspace = true

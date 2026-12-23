@@ -476,6 +476,15 @@ add already pushing, so a marker the take accepted is in the journal. Opening a 
 `audio-tracks-open` thread (at most 4 at once) through the `Launcher` trait
 (`studio/src/audio_editor.rs`); a started editor is waited on by an `audio-editor-wait` thread.
 
+`marker.rename` of a marker in a written timeline or session file runs on a `marker-rename` thread
+(`studio/src/recording_markers/renames.rs`), one at a time, with at most 64 waiting. The command
+returns `"pending": true`, and `Studio::take_pending_result` hands out where its result arrives;
+the control channel answers once it has it. The tick that finds the thread done changes the name in
+the session's list. `audio-tracks/src/replace.rs` puts the new file in place and keeps the file it
+replaces until it has checked that no other app saved it meanwhile: two names are exchanged on
+Linux and macOS, and `ReplaceFile` keeps a backup on Windows. When the app closes it waits for the
+renames.
+
 ### Live captions threads
 
 `captions.start` (`studio/src/captions.rs`) adds an output queue of 64 blocks to the mixer and

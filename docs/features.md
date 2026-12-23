@@ -459,7 +459,9 @@ copy and the take of audio tracks, while they run and after they have ended. Whi
 the new name goes into the file it writes at its end: the timeline of the recording or the copy, and
 the take's session file, which
 repair after a crash writes with the new name too. After an output has ended, its timeline or
-session file is written again with the new name, through a temporary file and a rename. When one output cannot take the new name, for example because its file
+session file is written again with the new name, through a temporary file and a rename, while the
+window goes on. A save another app makes in that time is kept, and the marker is then not renamed
+in that file; the reference below lists the exceptions. When one output cannot take the new name, for example because its file
 was changed in another app, the reply names the cause and the others keep the new name
 ([`marker.rename`](control-protocol.md#markerrename)).
 

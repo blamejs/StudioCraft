@@ -1105,7 +1105,7 @@ fn a_track_file_named_as_another_files_short_name_is_refused() {
         let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
         return;
     }
-    let lines = [Line::File { track: 1, name: "Desk".into(), file: "MICROP~1.wav".into(), segment: 1, first_frame: 0 }];
+    let lines = [Line::File { track: 1, name: "Desk".into(), file: "MICROP~1.wav".into(), segment: 1, first_frame: 0, program: false }];
     repair_refused(&dir, &lines, "MICROP~1.wav");
     let _ = std::fs::remove_dir_all(dir.parent().and_then(Path::parent).unwrap());
 }
