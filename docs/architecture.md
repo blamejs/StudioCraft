@@ -572,7 +572,7 @@ fonts and title bar. The following table lists the code for each part.
 | Applying the palettes to egui's dark and light styles at start, the menu bar's style, the focus ring | `ui-egui/src/theme.rs` |
 | Segmented control, Record and Go Live buttons with their timers, dock header | `segmented.rs`, `onair.rs` and `panel_header.rs` under `ui-egui/src/kit/`, which depend only on egui, `craft-ui` and `craft-menu` |
 | Menu row and output controls | `ui-egui/src/output_bar.rs`, with `craft-ui`'s `fit_toolbar` choosing what moves when the row is narrow |
-| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header |
+| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header and `kit/scroll_focus.rs`, which scrolls a list to the widget that takes the keyboard focus |
 | Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `craft-ui` `ResizeHandle`s |
 | Dock commands | `dock.move` (Move Left and Move Right), `dock.float` (Undock), `dock.layout_save`, `dock.layout_apply` and `dock.layout_remove` |
 | Streaming window and its `stream.destination*` commands | `ui-egui/src/streaming.rs` |
