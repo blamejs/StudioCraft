@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use craft_hwenc_native::{Codec as NativeCodec, Color, Config, Error, Input, Rate};
 use studiocraft_media::message;
-use studiocraft_media::message::Value;
 use studiocraft_plugin::{Encoder, Message, Packet, PluginError, RateControl, VideoParams, VideoSession};
 
 use crate::amf::Amf;
@@ -148,8 +147,8 @@ impl Tests {
 }
 
 /// The encoder settings of `codec` for `params`. `encoder` names the encoder in the error for a
-/// lossless recording.
-pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &str) -> Result<Config, PluginError> {
+/// lossless recording, where its name is translated on its own.
+pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &'static str) -> Result<Config, PluginError> {
     if params.fps_num == 0 || params.fps_den == 0 {
         return Err(bad_frame_rate(params));
     }
@@ -173,10 +172,8 @@ pub(crate) fn config(codec: NativeCodec, params: &VideoParams, encoder: &str) ->
             (Rate::Cbr(kbps), gop(keyframe_s))
         }
         RateControl::Lossless => {
-            return Err(PluginError::Unavailable(message!(
-                "{encoder} cannot record losslessly; choose another encoder in Settings › Output",
-                encoder = encoder
-            )));
+            let m = message!("{encoder} cannot record losslessly; choose another encoder in Settings › Output");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(encoder))));
         }
     };
     Ok(Config {
@@ -221,30 +218,34 @@ pub(crate) fn check_bitrate(kbps: u32, keyframe_s: u32) -> Result<(), PluginErro
 /// The error of the plug-in named `encoder` when no encoding session is free: `why` is the
 /// encoder's own text. The plug-in's name in this and the errors below is translated on its own.
 pub(crate) fn no_free_session(encoder: &'static str, why: String) -> Message {
-    message!("{encoder} has no free encoding session: {error}", error = why).with("encoder", Message::plain(encoder))
+    of_encoder(message!("{encoder} has no free encoding session: {error}"), encoder, why)
 }
 
 /// The error of the plug-in named `encoder` when its session did not open.
 pub(crate) fn not_opened(encoder: &'static str, e: Error) -> PluginError {
-    let name = Message::plain(encoder);
     match e {
-        Error::NoDevice(why) => PluginError::Unavailable(message!("{encoder} cannot run on this system: {error}", error = why).with("encoder", name)),
+        Error::NoDevice(why) => PluginError::Unavailable(of_encoder(message!("{encoder} cannot run on this system: {error}"), encoder, why)),
         Error::Busy(why) => PluginError::Unavailable(no_free_session(encoder, why)),
-        Error::Unsupported(why) => {
-            PluginError::Unavailable(message!("{encoder} cannot encode this video: {error}", error = why).with("encoder", name))
-        }
-        Error::Failed(why) => PluginError::Message(message!("{encoder} could not start: {error}", error = why).with("encoder", name)),
+        Error::Unsupported(why) => PluginError::Unavailable(of_encoder(message!("{encoder} cannot encode this video: {error}"), encoder, why)),
+        Error::Failed(why) => PluginError::Message(of_encoder(message!("{encoder} could not start: {error}"), encoder, why)),
     }
 }
 
 /// The text for an encoder that failed on a frame with `error`.
-pub(crate) fn stopped(encoder: &'static str, error: impl Into<Value>) -> Message {
-    message!("{encoder} stopped: {error}").with("encoder", Message::plain(encoder)).with("error", error)
+pub(crate) fn stopped(encoder: &'static str, error: impl Into<Message>) -> Message {
+    of_encoder(message!("{encoder} stopped: {error}"), encoder, error)
 }
 
 /// The error of the plug-in named `encoder` when its last frames did not come out.
 pub(crate) fn lost_last_frames(encoder: &'static str, e: &Error) -> PluginError {
-    PluginError::Message(message!("{encoder} lost its last frames: {error}", error = e).with("encoder", Message::plain(encoder)))
+    PluginError::Message(of_encoder(message!("{encoder} lost its last frames: {error}"), encoder, e.to_string()))
+}
+
+/// `m` with its `{encoder}` and `{error}`. `error` is a message of its own: a fixed reason of the
+/// built-in encoders has a row in the interface's catalog, and a driver's text or a reason that
+/// holds a value, such as the name of the device, has none and is shown as it was given.
+fn of_encoder(m: Message, encoder: &'static str, error: impl Into<Message>) -> Message {
+    m.with("encoder", Message::plain(encoder)).with("error", error.into())
 }
 
 /// The packets of a built-in hardware encoder as the plugin's packets.
@@ -255,6 +256,7 @@ pub(crate) fn packets(out: &mut Vec<Packet>, ps: Vec<craft_hwenc_native::Packet>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use studiocraft_media::message::Value;
 
     #[test]
     fn each_built_in_twin_runs_its_candidate() {
@@ -278,8 +280,8 @@ mod tests {
         }
     }
 
-    /// Only a system that cannot run the encoder makes it unavailable, and the encoder's name is a
-    /// message of its own in each error, so the interface shows its translated name.
+    /// Only a system that cannot run the encoder makes it unavailable, and the encoder's name and
+    /// the reason are messages of their own in each error, so the interface translates both.
     #[test]
     fn an_encoder_that_did_not_open_keeps_its_category_and_its_name_apart() {
         let name = "AMD AMF H.264 (built in)";
@@ -296,8 +298,30 @@ mod tests {
             let m = Message::from(e);
             assert_eq!(m.to_string(), english);
             assert!(m.args().contains(&("encoder", Value::Message(Message::plain(name)))), "{m:?}");
-            assert!(m.args().contains(&("error", Value::Text(why()))), "{m:?}");
+            assert!(m.args().contains(&("error", Value::Message(Message::plain(why())))), "{m:?}");
         }
+    }
+
+    /// The errors of a session that is running keep the encoder's name and the reason apart too.
+    #[test]
+    fn an_encoder_that_stops_keeps_its_name_and_its_reason_apart() {
+        let name = "NVIDIA NVENC H.264 (built in)";
+        let removed = craft_gpu_interop::Fallback::DeviceRemoved.to_string();
+        for (m, error) in [
+            (stopped(name, removed.clone()), removed),
+            (Message::from(lost_last_frames(name, &Error::Failed("the encoder returned no frame".into()))), "the encoder returned no frame".into()),
+        ] {
+            assert_eq!(m.args(), [("encoder", Value::Message(Message::plain(name))), ("error", Value::Message(Message::plain(error)))]);
+        }
+    }
+
+    /// The encoder's name in the error for a lossless recording is a message of its own.
+    #[test]
+    fn a_lossless_recording_names_the_encoder_apart() {
+        let params = VideoParams { width: 1280, height: 720, fps_num: 30, fps_den: 1, rate: RateControl::Lossless };
+        let Err(PluginError::Unavailable(m)) = config(NativeCodec::H264, &params, "NVENC (built in)") else { panic!("an error expected") };
+        assert_eq!(m.to_string(), "NVENC (built in) cannot record losslessly; choose another encoder in Settings › Output");
+        assert_eq!(m.args(), [("encoder", Value::Message(Message::plain("NVENC (built in)")))]);
     }
 
     #[test]
