@@ -42,20 +42,11 @@ impl VaApi {
     pub fn try_session(&self, params: &VideoParams) -> Result<VaSession, SessionError> {
         let cfg = hardware::config(self.codec, params, "VA-API (built in)").map_err(SessionError::Other)?;
         let core = Core::new(&cfg).map_err(|e| match e {
-            Error::Busy(why) => SessionError::Busy(format!("{} has no free encoding session: {why}", self.name())),
-            e => SessionError::Other(self.error(e)),
+            Error::Busy(why) => SessionError::Busy(hardware::no_free_session(self.name(), why)),
+            e => SessionError::Other(hardware::not_opened(self.name(), e)),
         })?;
         LAST_TEST.opened(self.codec);
         Ok(VaSession { core, name: self.name() })
-    }
-
-    fn error(&self, e: Error) -> PluginError {
-        match e {
-            Error::NoDevice(why) => PluginError::Unavailable(format!("{} cannot run on this system: {why}", self.name())),
-            Error::Busy(why) => PluginError::Unavailable(format!("{} has no free encoding session: {why}", self.name())),
-            Error::Unsupported(why) => PluginError::Unavailable(format!("{} cannot encode this video: {why}", self.name())),
-            Error::Failed(why) => PluginError::Failed(format!("{} could not start: {why}", self.name())),
-        }
     }
 }
 
@@ -141,13 +132,13 @@ impl VideoSession for VaSession {
     }
 
     fn encode(&mut self, nv12: &[u8], pts: i64, out: &mut Vec<Packet>) -> Result<(), PluginError> {
-        let ps = self.core.encode(nv12, pts).map_err(|e| PluginError::Failed(format!("{} stopped: {e}", self.name)))?;
+        let ps = self.core.encode(nv12, pts).map_err(|e| PluginError::Message(hardware::stopped(self.name, e.to_string())))?;
         packets(out, ps);
         Ok(())
     }
 
     fn flush(&mut self, out: &mut Vec<Packet>) -> Result<(), PluginError> {
-        let ps = self.core.flush().map_err(|e| PluginError::Failed(format!("{} lost its last frames: {e}", self.name)))?;
+        let ps = self.core.flush().map_err(|e| hardware::lost_last_frames(self.name, &e))?;
         packets(out, ps);
         Ok(())
     }
@@ -165,7 +156,7 @@ mod tests {
     #[test]
     fn a_lossless_recording_names_the_encoder() {
         match VaApi::H264.session(&params(RateControl::Lossless)) {
-            Err(PluginError::Unavailable(why)) => assert!(why.starts_with("VA-API (built in) cannot record losslessly"), "{why}"),
+            Err(PluginError::Unavailable(why)) => assert!(why.to_string().starts_with("VA-API (built in) cannot record losslessly"), "{why}"),
             Err(e) => panic!("{e}"),
             Ok(_) => panic!("a lossless session opened"),
         }
@@ -187,7 +178,7 @@ mod tests {
     fn without_an_encoder_opening_is_an_error_and_with_one_frames_come_back_in_order() {
         let mut s = match VaApi::H264.open(&Settings::new(), &params(RateControl::Bitrate { kbps: 2500, keyframe_s: 2 })) {
             Ok(s) => s,
-            Err(PluginError::Unavailable(why)) => return assert!(why.starts_with("VA-API H.264 (built in)"), "{why}"),
+            Err(PluginError::Unavailable(why)) => return assert!(why.to_string().starts_with("VA-API H.264 (built in)"), "{why}"),
             Err(e) => panic!("{e}"),
         };
         assert!(!s.codec_private().is_empty());

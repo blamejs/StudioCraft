@@ -1,6 +1,7 @@
 //! 8-bit gray V4L2 cameras. The camera library asks V4L2 for gray as `GRAY`, which V4L2 does not
 //! define: its 8-bit gray format is `GREY`. Gray formats are listed and streamed here instead.
 
+use studiocraft_media::message;
 use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
 use v4l::io::traits::CaptureStream;
@@ -35,8 +36,16 @@ const BUFFERS: u32 = 4;
 /// V4L2's 8-bit gray, and the name the camera library uses for it, which some drivers may list.
 const CODES: [&[u8; 4]; 2] = [b"GREY", b"GRAY"];
 
-fn failed(what: &str, e: impl std::fmt::Display) -> PlatformError {
-    PlatformError::Failed(format!("{what} ({e})"))
+fn not_opened(e: std::io::Error) -> PlatformError {
+    PlatformError::Message(message!("the camera could not be opened ({error})", error = e))
+}
+
+fn not_offered(format: CameraFormat) -> PlatformError {
+    PlatformError::Message(message!("the camera does not offer {format}", format = format.label()))
+}
+
+fn stopped(e: std::io::Error) -> PlatformError {
+    PlatformError::Message(message!("the camera stopped ({error})", error = e))
 }
 
 /// The gray code the device `d` lists, if any.
@@ -100,16 +109,16 @@ pub fn formats(index: usize) -> Vec<CameraFormat> {
 
 /// Start V4L2 node `index` streaming gray in `format`.
 pub fn open(index: usize, format: CameraFormat) -> Result<Box<dyn CameraStream>, PlatformError> {
-    let device = Device::new(index).map_err(|e| failed("the camera could not be opened", e))?;
-    let code = code(&device).ok_or_else(|| PlatformError::Failed(format!("the camera does not offer {}", format.label())))?;
-    let set = device.set_format(&v4l::Format::new(format.width, format.height, code)).map_err(|e| failed("the camera could not be opened", e))?;
+    let device = Device::new(index).map_err(not_opened)?;
+    let code = code(&device).ok_or_else(|| not_offered(format))?;
+    let set = device.set_format(&v4l::Format::new(format.width, format.height, code)).map_err(not_opened)?;
     if set.fourcc != code || set.width != format.width || set.height != format.height {
-        return Err(PlatformError::Failed(format!("the camera does not offer {}", format.label())));
+        return Err(not_offered(format));
     }
     // A driver that cannot set the rate keeps its own.
     let _ = device.set_params(&v4l::video::capture::Parameters::with_fps(format.fps));
     let mut stream = v4l::io::mmap::Stream::with_buffers(&device, v4l::buffer::Type::VideoCapture, BUFFERS)
-        .map_err(|e| failed("the camera could not start", e))?;
+        .map_err(|e| PlatformError::Message(message!("the camera could not start ({error})", error = e)))?;
     stream.set_timeout(READ_WAIT);
     let stride = usize::try_from(set.stride).ok();
     let size = usize::try_from(set.size).unwrap_or(0);
@@ -146,7 +155,7 @@ impl CameraStream for Stream {
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(()),
-                Err(e) => return Err(failed("the camera stopped", e)),
+                Err(e) => return Err(stopped(e)),
             }
         }
         let first = !self.started;
@@ -157,7 +166,7 @@ impl CameraStream for Stream {
                 let what = if first { "the camera sent no picture" } else { "the camera stopped sending pictures" };
                 return Err(PlatformError::Failed(what.into()));
             }
-            Err(e) => return Err(failed("the camera stopped", e)),
+            Err(e) => return Err(stopped(e)),
         };
         let used = usize::try_from(meta.bytesused).unwrap_or(0);
         let size = if used > 0 { used } else { self.size };

@@ -86,7 +86,7 @@ gives no value for that column.
 | Camera capture (one thread per camera, shared by its readers) | The camera library | `FrameSlot` for each reader: the newest frame and up to 2 spares | A newer frame replaces a frame the reader has not taken; a frame that cannot be converted goes back to the spares | One conversion of the picture, and one copy of it for each reader after the first |
 | Mixer | One 1024-frame block from every audible source | 4 blocks per source; each output's audio queue holds 256 blocks | The oldest source blocks beyond 4 are dropped | No allocation; the delay lines are allocated with the input list |
 | Monitoring | The monitoring mix | 4 blocks, and playback waits for 2 | | No allocation or lock |
-| Compositor | The master clock's frame ticks, and still capture requests | A ring of 3 GPU textures; 2 waiting captures and 2 being read back (`render::CAPTURE_SLOTS`) | A capture asked for while 2 wait is refused; a capture not read back within 5 s is answered with an error | No allocation in the steady state; a capture's copy is read back without the frame waiting for it |
+| Compositor | The master clock's frame ticks, and still capture requests | A ring of 3 GPU textures; 2 waiting captures and 2 being read back (`render::CAPTURE_SLOTS`) | A capture asked for while 2 wait is refused; a waiting capture whose caller stopped waiting is dropped without a copy; a capture not read back within 5 s is answered with an error | No allocation in the steady state; a capture's copy is read back without the frame waiting for it |
 | Scopes | The newest program copy, handed over when the thread is idle | One copy | A copy made while the thread is busy is not handed over | |
 | Output (ffmpeg) | The program's frames and the mixer's audio blocks | 256 audio blocks, and one second of video frames (the frame rate rounded up, from 8 to 240 frames) | A full video or audio queue drops its oldest item and counts the drop (`media::queue::Fifo`) | |
 | Output (built-in encoders) | The program's frames and the mixer's audio blocks; the file thread takes the encode threads' packets | 256 audio blocks, and 64 MiB and 3 s of packets | An encoder that finds the packet queue full waits up to 2 s (`outputs::native::DISK_WAIT`), and then the recording fails. The recording also fails when one encoder falls more than 10 s behind the other (`MAX_LAG_NS`). | |
@@ -257,7 +257,9 @@ was opening it is dropped first, the waiting capture opens the camera itself. A 
 before its camera opens does not open it. The camera stays in the format the first capture opened
 it in. A capture that asked for another format reads the format the camera is open in, and the
 camera source polls at that format's frame rate and gives the note "the camera is already open in
-another format" while it shows the picture. A failed stream
+another format" while it shows the picture. A capture that asked for a format the camera did not
+offer when it was opened does not join it, and fails with the error it gives when it opens the
+camera itself. A failed stream
 fails every reader, and each source opens the camera again after 2 s: the first to do so opens it,
 and the others join.
 
@@ -572,7 +574,7 @@ fonts and title bar. The following table lists the code for each part.
 | Applying the palettes to egui's dark and light styles at start, the menu bar's style, the focus ring | `ui-egui/src/theme.rs` |
 | Segmented control, Record and Go Live buttons with their timers, dock header | `segmented.rs`, `onair.rs` and `panel_header.rs` under `ui-egui/src/kit/`, which depend only on egui, `craft-ui` and `craft-menu` |
 | Menu row and output controls | `ui-egui/src/output_bar.rs`, with `craft-ui`'s `fit_toolbar` choosing what moves when the row is narrow |
-| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header |
+| Docks | `ui-egui/src/docks.rs`, with `kit/panel_header.rs` for each dock's header and `kit/scroll_focus.rs`, which scrolls a list to the widget that takes the keyboard focus |
 | Dock strip size | `ui-egui/src/strip.rs`; the strip's top edge and the dividers are `craft-ui` `ResizeHandle`s |
 | Dock commands | `dock.move` (Move Left and Move Right), `dock.float` (Undock), `dock.layout_save`, `dock.layout_apply` and `dock.layout_remove` |
 | Streaming window and its `stream.destination*` commands | `ui-egui/src/streaming.rs` |

@@ -401,14 +401,14 @@ struct HeldSink {
 }
 
 impl Sink for HeldSink {
-    fn write(&mut self, _: Item) -> Result<(), String> {
+    fn write(&mut self, _: Item) -> Result<(), Message> {
         Ok(())
     }
     fn poll(&mut self) {
         let _ = self.entered.send(());
         let _ = self.go.recv();
     }
-    fn finish(self: Box<Self>) -> Result<(), String> {
+    fn finish(self: Box<Self>) -> Result<(), Message> {
         Ok(())
     }
 }
@@ -591,7 +591,7 @@ fn a_full_queue_that_stays_full_fails_the_recording() {
     let shared = Shared::new(PacketQueue::new(10, QUEUE_SPAN_NS), Duration::ZERO);
     assert!(shared.send(item(Track::Video, 0, 10)));
     assert!(!shared.send(item(Track::Video, 1, 10)));
-    assert_eq!(shared.failure().as_deref(), Some("the disk or an encoder could not keep up with the recording"));
+    assert_eq!(shared.failure().map(|e| e.to_string()).as_deref(), Some("the disk or an encoder could not keep up with the recording"));
     assert!(shared.halted(), "the encoders see the failure");
     let shared = Shared::new(PacketQueue::new(10, QUEUE_SPAN_NS), Duration::from_secs(60));
     assert!(shared.send(item(Track::Video, 0, 10)));
