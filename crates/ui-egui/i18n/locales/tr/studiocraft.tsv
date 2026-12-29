@@ -435,6 +435,7 @@
 	Pristine (large files)	Kusursuz (büyük dosyalar)
 	Rename Profile	Profili Yeniden Adlandır
 	Rename Scene Collection	Sahne Koleksiyonunu Yeniden Adlandır
+	Rename Source	Kaynağı Yeniden Adlandır
 	Unlock	Kilidi Aç
 	Unmute	Sesi aç
 @msg	A plug-in could not be loaded: {error}	Bir eklenti yüklenemedi: {error}

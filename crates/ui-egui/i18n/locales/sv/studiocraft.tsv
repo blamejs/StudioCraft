@@ -434,6 +434,7 @@
 	Pristine (large files)	Felfri (stora filer)
 	Rename Profile	Byt namn på profil
 	Rename Scene Collection	Byt namn på scensamling
+	Rename Source	Byt namn på källa
 	Unlock	Lås upp
 	Unmute	Ljud på
 @msg	A plug-in could not be loaded: {error}	Ett insticksprogram kunde inte läsas in: {error}

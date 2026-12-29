@@ -139,7 +139,7 @@ fails with "nothing is drawn: the studio runs without a graphics device".
 `app.quit` closes the window as File › Exit does. While a recording, stream or replay buffer runs,
 the window asks for confirmation first, and the reply's `confirming` is `true`.
 
-`ui.dialog` answers the open name prompt (New Profile, Rename Scene Collection and the others) or
+`ui.dialog` answers the open name prompt (New Profile, Rename Source and the others) or
 the exit confirmation as its buttons do. `ok` presses OK in the name prompt and Stop and Exit in
 the exit confirmation; `cancel` presses Cancel. In a name prompt, `text` replaces the name before
 the button is pressed. A name the prompt refuses, such as one already taken, is an error and the

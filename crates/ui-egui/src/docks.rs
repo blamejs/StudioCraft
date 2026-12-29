@@ -318,7 +318,9 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                 }
                 r.context_menu(|ui| {
                     acts.push(Act::Select(Some(it.id)));
-                    item_menu(ui, it.id, src.id, &src.name, src.kind == crate::camera_mic::CAMERA, st.renaming, acts);
+                    if item_menu(ui, it.id, src.id, src.kind == crate::camera_mic::CAMERA, acts) {
+                        *st.renaming = Some((Rename::Source(src.id), src.name.clone()));
+                    }
                 });
             });
         }
@@ -327,19 +329,12 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
     drawn
 }
 
-/// The context menu of a scene item (Sources dock and preview). A camera source's menu can add
-/// the camera's own microphone.
-pub fn item_menu(
-    ui: &mut Ui,
-    item: ItemId,
-    source: SourceId,
-    name: &str,
-    camera: bool,
-    renaming: &mut Option<(Rename, String)>,
-    acts: &mut Vec<Act>,
-) {
-    if ui.button(tl!("Rename")).clicked() {
-        *renaming = Some((Rename::Source(source), name.to_string()));
+/// The context menu of a scene item (Sources dock and preview); whether Rename was clicked. The
+/// Sources dock then shows a name field in the item's row, and the preview asks in the name
+/// prompt. A camera source's menu can add the camera's own microphone.
+pub fn item_menu(ui: &mut Ui, item: ItemId, source: SourceId, camera: bool, acts: &mut Vec<Act>) -> bool {
+    let rename = ui.button(tl!("Rename")).clicked();
+    if rename {
         ui.close();
     }
     if ui.button(tid!("selection.properties", "Properties…")).clicked() {
@@ -389,6 +384,7 @@ pub fn item_menu(
         acts.push(Act::run("item.remove", json!({"item": item})));
         ui.close();
     }
+    rename
 }
 
 /// Meter colors by level: green, then yellow from -20 dB, then red from -9 dB.
@@ -504,7 +500,7 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
                             ui.close();
                         }
                         if ui.button(tl!("Rename")).clicked() {
-                            *st.renaming = Some((Rename::Source(s.id), s.name.clone()));
+                            acts.push(Act::RenameSource(s.id));
                             ui.close();
                         }
                     });

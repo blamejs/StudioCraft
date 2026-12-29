@@ -443,6 +443,7 @@
 	Pristine (large files)	Impeccable (fichiers volumineux)
 	Rename Profile	Renommer le profil
 	Rename Scene Collection	Renommer la collection de scènes
+	Rename Source	Renommer la source
 	Unlock	Déverrouiller
 	Unmute	Rétablir le son
 @msg	A plug-in could not be loaded: {error}	Un plug-in n'a pas pu être chargé : {error}

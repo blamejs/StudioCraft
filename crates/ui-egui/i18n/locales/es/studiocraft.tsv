@@ -437,6 +437,7 @@
 	Pristine (large files)	Impecable (archivos grandes)
 	Rename Profile	Cambiar nombre del perfil
 	Rename Scene Collection	Cambiar nombre de la colección de escenas
+	Rename Source	Cambiar nombre de la fuente
 	Unlock	Desbloquear
 	Unmute	Activar sonido
 @msg	A plug-in could not be loaded: {error}	No se pudo cargar un complemento: {error}

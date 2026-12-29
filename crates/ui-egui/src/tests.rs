@@ -771,6 +771,138 @@ fn the_application_audio_dock_is_hidden_until_the_docks_menu_shows_it() {
     assert!(!docks(&mut a).contains(&json!("app_audio")));
 }
 
+/// Where the dock `name` of the strip was drawn.
+fn dock_rect(a: &StudioApp, ctx: &egui::Context, name: &str) -> egui::Rect {
+    let docks = a.ui_inspect(ctx)["docks"].clone();
+    let Some(dock) = docks.as_array().and_then(|d| d.iter().find(|d| d["dock"] == json!(name))) else { panic!("no dock {name}: {docks}") };
+    rect_of(&dock["rect"])
+}
+
+/// Where `text` is drawn inside `area`, from the texts `shown`.
+fn text_in(shown: &[(String, egui::Rect)], area: egui::Rect, text: &str) -> egui::Rect {
+    let Some((_, r)) = shown.iter().find(|(t, r)| t == text && area.contains(r.left_center())) else {
+        panic!("`{text}` is not in {area:?}: {shown:?}")
+    };
+    *r
+}
+
+/// Opens the settings menu of the Audio Mixer channel named `name`; the texts shown with it.
+fn open_channel_menu(a: &mut StudioApp, ctx: &egui::Context, name: &str) -> Vec<(String, egui::Rect)> {
+    frame_texts(a, ctx, vec![]);
+    let shown = frame_texts(a, ctx, vec![]);
+    let mixer = dock_rect(a, ctx, "mixer");
+    // The settings button is the last control of the row, inside the dock's padding.
+    let gear = egui::pos2(mixer.right() - 20.0, text_in(&shown, mixer, name).center().y);
+    frame_texts(a, ctx, vec![Event::PointerMoved(gear)]);
+    frame_texts(a, ctx, click_at(gear));
+    frame_texts(a, ctx, vec![])
+}
+
+#[test]
+fn rename_in_a_channel_menu_asks_for_the_name_of_a_global_source() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let source = a.studio().collection().global_audio.first().copied().unwrap();
+    let name_of = |a: &StudioApp| a.studio().collection().source(source).map(|s| s.name.clone()).unwrap_or_default();
+    let old = name_of(&a);
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    let prompt = |a: &StudioApp| a.ui_inspect(&ctx)["dialogs"]["prompt"].clone();
+    assert_eq!(prompt(&a), json!({"title": "Rename Source", "text": old, "error": null}));
+
+    let refused = a.answer_dialog(&ctx, true, Some("Microphone")).unwrap_err();
+    assert_eq!(prompt(&a)["error"], json!(refused), "another source has this name, so the prompt stays open");
+    assert_eq!(name_of(&a), old);
+    a.answer_dialog(&ctx, true, Some(&old)).unwrap();
+    assert!(!a.item_state("edit.undo").enabled, "the same name leaves no undo step");
+
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    // A source's name is not a file name, so it may hold a slash.
+    let closed = a.answer_dialog(&ctx, true, Some("Speakers / left"));
+    assert_eq!(closed, Ok(json!({"dialog": "prompt", "closed": true, "name": "Speakers / left"})));
+    assert_eq!(name_of(&a), "Speakers / left");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(name_of(&a), old);
+
+    // Each collection numbers its own sources, so the prompt does not stay open for another one.
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    assert_eq!(prompt(&a)["title"], json!("Rename Source"));
+    a.named(Named::NewCollection, "Second").unwrap();
+    assert_eq!(prompt(&a), Value::Null);
+}
+
+#[test]
+fn rename_in_the_preview_menu_works_while_the_sources_dock_is_hidden() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let added = run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Backdrop"})).unwrap();
+    wait_shown(&a, SourceId(added["source"].as_u64().unwrap()));
+    run(&mut a, &ctx, "dock.sources", json!({})).unwrap();
+    for _ in 0..2 {
+        frame_texts(&mut a, &ctx, vec![]);
+    }
+    let at = a.preview_view().map(|(r, _)| r.center()).unwrap();
+    for events in right_click(at) {
+        frame_texts(&mut a, &ctx, events);
+    }
+    let shown = frame_texts(&mut a, &ctx, vec![]);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"], json!({"title": "Rename Source", "text": "Backdrop", "error": null}));
+    a.answer_dialog(&ctx, true, Some("Wall")).unwrap();
+    let wall = a.studio().collection().source_by_name("Wall").map(|s| s.id).unwrap();
+    assert_eq!(json!(wall), added["source"]);
+
+    // The prompt closes when its source is gone: the next source gets the same id.
+    a.ask_name(Named::RenameSource(wall), "Wall");
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"]["text"], json!("Wall"));
+    // The new name, and then the source.
+    for _ in 0..2 {
+        run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    }
+    let next = run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Curtain"})).unwrap();
+    assert_eq!(next["source"], json!(wall));
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"], Value::Null);
+}
+
+#[test]
+fn a_name_field_ends_when_its_row_is_no_longer_shown() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let scene = a.studio().collection().scenes[0].name.clone();
+    run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Backdrop"})).unwrap();
+    let other = run(&mut a, &ctx, "scene.add", json!({"name": "Other scene"})).unwrap()["scene"].clone();
+    // The row's name, its dock, and the command that takes the row out of the window.
+    let cases = [
+        (scene.as_str(), "scenes", "dock.scenes", json!({})),
+        ("Backdrop", "sources", "dock.sources", json!({})),
+        ("Backdrop", "sources", "scene.select", json!({"scene": other})),
+    ];
+    for (row, dock, hide, params) in cases {
+        run(&mut a, &ctx, "scene.select", json!({"scene": scene})).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        let at = text_in(&shown, dock_rect(&a, &ctx, dock), row).center();
+        for events in right_click(at) {
+            frame_texts(&mut a, &ctx, events);
+        }
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        click_text(&mut a, &ctx, &shown, "Rename");
+        frame_texts(&mut a, &ctx, vec![]);
+        assert_eq!(a.renaming.as_ref().map(|(_, text)| text.as_str()), Some(row), "{hide}: the row has a name field");
+        run(&mut a, &ctx, hide, params).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        assert_eq!(a.renaming, None, "{hide}: the field does not wait for its row");
+        if hide.starts_with("dock.") {
+            run(&mut a, &ctx, hide, json!({})).unwrap();
+        }
+    }
+}
+
 /// Presses Tab until the focus is back on the widget it was on first; each widget that had the
 /// focus, once the lists have scrolled.
 fn tab_through(a: &mut StudioApp, ctx: &egui::Context, size: egui::Vec2) -> Vec<egui::Response> {

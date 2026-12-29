@@ -434,6 +434,7 @@
 	Pristine (large files)	最高品質 (大きいファイル)
 	Rename Profile	プロファイル名を変更
 	Rename Scene Collection	シーンコレクション名を変更
+	Rename Source	ソース名を変更
 	Unlock	ロックを解除
 	Unmute	ミュートを解除
 @msg	A plug-in could not be loaded: {error}	プラグインを読み込めませんでした: {error}

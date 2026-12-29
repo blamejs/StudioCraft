@@ -256,6 +256,11 @@ short-term, integrated, loudness range and true peak). Each profile keeps a loud
 tool `audio_loudness` report the readings with the band. The window does not show these readings
 yet.
 
+Each source's settings button in the Audio Mixer opens a menu with Properties…, Filters… and
+Rename. Rename there, and in the preview's right-click menu, asks for the new name in a window of
+its own, so it also works for a source that the Sources dock does not list. A name that another
+source has is refused, and Edit › Undo brings the old name back.
+
 A source's Properties window sets four more audio options:
 
 - **Sync offset** delays the source's audio by 0 to 5000 ms to line it up with its picture.

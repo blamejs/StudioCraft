@@ -418,6 +418,7 @@
 	Pristine (large files)	Originalgetreu (große Dateien)
 	Rename Profile	Profil umbenennen
 	Rename Scene Collection	Szenensammlung umbenennen
+	Rename Source	Quelle umbenennen
 	Unlock	Entsperren
 	Unmute	Stummschaltung aufheben
 @msg	A plug-in could not be loaded: {error}	Ein Plug-in konnte nicht geladen werden: {error}
