@@ -434,6 +434,7 @@
 	Pristine (large files)	Bezchybná (velké soubory)
 	Rename Profile	Přejmenovat profil
 	Rename Scene Collection	Přejmenovat kolekci scén
+	Rename Source	Přejmenovat zdroj
 	Unlock	Odemknout
 	Unmute	Zrušit ztlumení
 @msg	A plug-in could not be loaded: {error}	Zásuvný modul nelze načíst: {error}

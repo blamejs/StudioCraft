@@ -6,7 +6,8 @@
 //! selects a segment, and the left and right arrow keys select the neighbor of the focused one.
 
 use egui::{
-    Color32, CornerRadius, FontId, Id, Key, Modifiers, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, FocusDirection, FontId, Id, Key, Modifiers, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo,
+    pos2, vec2,
 };
 
 use super::tokens::Palette;
@@ -149,7 +150,11 @@ impl<'a> Segmented<'a> {
                     None
                 };
                 if let Some(to) = to {
-                    ui.memory_mut(|m| m.request_focus(self.id.with(to)));
+                    ui.memory_mut(|m| {
+                        m.request_focus(self.id.with(to));
+                        // egui also read the arrow key, and would move the focus on from there.
+                        m.move_focus(FocusDirection::None);
+                    });
                     if to != self.selected {
                         changed = Some(to);
                     }
@@ -240,6 +245,35 @@ mod tests {
         assert_eq!(ctx.memory(|m| m.focused()), Some(Id::unique("mode").with(1usize)), "focus follows the choice");
         assert_eq!(run(&ctx, key(Key::ArrowRight), 1).0.changed, None, "the last segment has no right neighbor");
         assert_eq!(run(&ctx, key(Key::ArrowLeft), 1).0.changed, Some(0));
+    }
+
+    #[test]
+    fn an_arrow_key_moves_the_focus_by_one_segment_with_other_controls_beside_it() {
+        let ctx = egui::Context::default();
+        let st = style();
+        let mode = Id::unique("mode");
+        let mut selected = 0;
+        let mut frame = |events: Vec<Event>| {
+            let raw = RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0))), ..RawInput::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.horizontal(|ui| {
+                    let _ = ui.button("Before");
+                    selected = Segmented::new(mode, &["Edit", "Studio"], selected, &st).show(ui).changed.unwrap_or(selected);
+                    let _ = ui.button("After");
+                });
+            });
+            out.textures_delta.clear();
+            selected
+        };
+        frame(vec![]);
+        ctx.memory_mut(|m| m.request_focus(mode.with(0usize)));
+        frame(vec![]);
+        for (key, to) in [(Key::ArrowRight, 1usize), (Key::ArrowLeft, 0)] {
+            let press = Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert_eq!(frame(vec![press]), to, "{key:?} selects the neighbor");
+            frame(vec![]);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(mode.with(to)), "{key:?} leaves the focus on the selected segment");
+        }
     }
 
     #[test]

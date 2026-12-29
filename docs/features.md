@@ -237,7 +237,8 @@ or Ease in and out.
 ### Studio mode
 
 In studio mode you edit a preview scene beside the program scene. You then send the preview to
-the program with the chosen transition, or with a quick cut or fade.
+the program with the chosen transition, or with a quick cut or fade. The Transition, Cut and Fade
+buttons are gray while the preview and the program show the same scene.
 
 ## Audio
 
@@ -255,6 +256,11 @@ short-term, integrated, loudness range and true peak). Each profile keeps a loud
 −18 to −14 LUFS by default (StudioCraft's own value). The `audio.loudness` command and the MCP
 tool `audio_loudness` report the readings with the band. The window does not show these readings
 yet.
+
+Each source's settings button in the Audio Mixer opens a menu with Properties…, Filters… and
+Rename. Rename there, and in the preview's right-click menu, asks for the new name in a window of
+its own, so it also works for a source that the Sources dock does not list. A name that another
+source has is refused, and Edit › Undo brings the old name back.
 
 A source's Properties window sets four more audio options:
 
@@ -471,7 +477,8 @@ AAC encoders. File › Save Replay writes them to an MKV file named `Replay <dat
 the recording folder, and the buffer keeps running. Settings › Output sets the length (5 to 3600
 seconds, 20 by default) and the memory limit (32 to 16384 MB, 512 by default). Start or Stop
 Replay Buffer and Save Replay can be given shortcuts in Settings › Hotkeys. While the buffer runs,
-the status bar shows REPLAY with the time it has run.
+the status bar shows REPLAY with the time it has run. File › Replay Buffer is gray while a stopped
+buffer is still being finished.
 
 ### Virtual camera
 
@@ -568,6 +575,7 @@ A recording that ran while captions ran gets caption files beside it: `<recordin
 `.vtt` and a plain-text `.txt`, timed from the recording's start. A recording in which no phrase
 was recognized gets no caption files. A file of that name that already
 exists is not replaced. Start or Stop Live Captions can be given a shortcut in Settings › Hotkeys.
+Tools › Live Captions is gray while the captions stop, which includes the phrase being spoken.
 
 While captions run, the stream also carries each finished phrase as closed captions, which viewers
 of platforms that read captions embedded in the video can turn on and off. The captions are
@@ -1048,7 +1056,8 @@ status bar start at the right, and egui's submenus, scroll bars and collapsing h
 
 A profile is a set of stream and output settings, and a scene collection is a set of scenes. You
 can keep several of each and switch between them from the menu bar. Scene Collection › Import…
-and Export… read and write a scene collection as a file.
+and Export… read and write a scene collection as a file. When another scene collection opens, any
+open menu closes.
 
 ### Scene collections in the browser
 

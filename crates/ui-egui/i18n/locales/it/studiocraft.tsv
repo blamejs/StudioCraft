@@ -430,6 +430,7 @@
 	Pristine (large files)	Impeccabile (file grandi)
 	Rename Profile	Rinomina profilo
 	Rename Scene Collection	Rinomina raccolta di scene
+	Rename Source	Rinomina sorgente
 	Unlock	Sblocca
 	Unmute	Riattiva audio
 @msg	A plug-in could not be loaded: {error}	Impossibile caricare un plug-in: {error}

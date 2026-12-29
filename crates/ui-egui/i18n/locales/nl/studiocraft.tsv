@@ -424,6 +424,7 @@
 	Pristine (large files)	Onberispelijk (grote bestanden)
 	Rename Profile	Naam van profiel wijzigen
 	Rename Scene Collection	Naam van scèneverzameling wijzigen
+	Rename Source	Naam van bron wijzigen
 	Unlock	Ontgrendelen
 	Unmute	Dempen opheffen
 @msg	A plug-in could not be loaded: {error}	Een plug-in kon niet worden geladen: {error}

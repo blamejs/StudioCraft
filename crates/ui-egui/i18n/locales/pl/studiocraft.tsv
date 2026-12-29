@@ -433,6 +433,7 @@
 	Pristine (large files)	Nieskazitelna (duże pliki)
 	Rename Profile	Zmień nazwę profilu
 	Rename Scene Collection	Zmień nazwę kolekcji scen
+	Rename Source	Zmień nazwę źródła
 	Unlock	Odblokuj
 	Unmute	Wyłącz wyciszenie
 @msg	A plug-in could not be loaded: {error}	Nie można wczytać wtyczki: {error}

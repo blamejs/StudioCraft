@@ -443,6 +443,7 @@
 	Pristine (large files)	Безупречное (большие файлы)
 	Rename Profile	Переименовать профиль
 	Rename Scene Collection	Переименовать коллекцию сцен
+	Rename Source	Переименовать источник
 	Unlock	Разблокировать
 	Unmute	Включить звук
 @msg	A plug-in could not be loaded: {error}	Не удалось загрузить модуль: {error}

@@ -106,6 +106,10 @@ Each entry of `engine.commands` has these fields:
 | `enabled` | Whether the command can run now, as its menu item shows. |
 | `shortcut` | The first shortcut, such as `Cmd+Z`, or `null`. |
 
+`studio.transition` is enabled while studio mode is on and the preview shows another scene than the
+program. `replay.toggle` and `captions.toggle` are not enabled while the replay buffer or the live
+captions are still stopping.
+
 ### Parameters and limits
 
 Every request's `params` is an object or left out. A parameter of the wrong type, or a value out
@@ -139,7 +143,7 @@ fails with "nothing is drawn: the studio runs without a graphics device".
 `app.quit` closes the window as File › Exit does. While a recording, stream or replay buffer runs,
 the window asks for confirmation first, and the reply's `confirming` is `true`.
 
-`ui.dialog` answers the open name prompt (New Profile, Rename Scene Collection and the others) or
+`ui.dialog` answers the open name prompt (New Profile, Rename Source and the others) or
 the exit confirmation as its buttons do. `ok` presses OK in the name prompt and Stop and Exit in
 the exit confirmation; `cancel` presses Cancel. In a name prompt, `text` replaces the name before
 the button is pressed. A name the prompt refuses, such as one already taken, is an error and the

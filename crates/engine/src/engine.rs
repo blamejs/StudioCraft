@@ -257,6 +257,12 @@ impl Engine {
         self.collection.edit_scene(self.studio_mode)
     }
 
+    /// Whether `studio.transition` would change the program: studio mode is on, and the preview
+    /// shows another scene.
+    pub fn can_transition(&self) -> bool {
+        self.studio_mode && self.edit_scene() != self.collection.program_scene
+    }
+
     pub fn undo_label(&self) -> Option<&'static str> {
         self.history.undo_label()
     }
