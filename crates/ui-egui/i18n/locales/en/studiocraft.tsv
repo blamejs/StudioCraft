@@ -1475,3 +1475,6 @@ menu	Transform	Transform
 @msg	the test was canceled	the test was canceled
 @msg	the test encode did not finish in {seconds} s	the test encode did not finish in {seconds} s
 @msg	it was not tested ({error})	it was not tested ({error})
+	the journal was written by a newer StudioCraft (journal version {version}, this build reads up to {supported})	the journal was written by a newer StudioCraft (journal version {version}, this build reads up to {supported})
+	{folder} ({error})	{folder} ({error})
+	{first}; {rest}	{first}; {rest}

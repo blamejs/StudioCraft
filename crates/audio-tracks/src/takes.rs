@@ -407,7 +407,7 @@ fn read_lines(file: &mut File) -> std::io::Result<Totals> {
             continue;
         }
         if std::mem::take(&mut first) {
-            journal::check_version(&buf).map_err(invalid)?;
+            journal::check_version(&buf)?;
         }
         match serde_json::from_slice::<Line>(&buf) {
             Ok(line) => totals.add(line).map_err(invalid)?,

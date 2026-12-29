@@ -5,6 +5,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use studiocraft_media::message::Message;
 
 /// The journal's file name in a take's folder.
 pub const FILE_NAME: &str = "take.journal";
@@ -281,10 +282,32 @@ fn whole_len(bytes: &[u8]) -> usize {
     bytes.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1)
 }
 
+/// A journal written with a version this build does not understand.
+#[derive(Debug)]
+pub struct NewerVersion(u64);
+
+impl NewerVersion {
+    pub fn message(&self) -> Message {
+        studiocraft_media::message!(
+            "the journal was written by a newer StudioCraft (journal version {version}, this build reads up to {supported})",
+            version = self.0,
+            supported = VERSION
+        )
+    }
+}
+
+impl std::fmt::Display for NewerVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(f)
+    }
+}
+
+impl std::error::Error for NewerVersion {}
+
 /// An error when `first`, a journal's first line, is a `Start` line with a version newer than
 /// [`VERSION`]. Only the version is read, so a newer line whose other fields do not read gives this
 /// error too.
-pub(crate) fn check_version(first: &[u8]) -> Result<(), String> {
+pub(crate) fn check_version(first: &[u8]) -> std::io::Result<()> {
     #[derive(Deserialize)]
     struct First {
         start: Start,
@@ -295,7 +318,7 @@ pub(crate) fn check_version(first: &[u8]) -> Result<(), String> {
     }
     match serde_json::from_slice::<First>(first) {
         Ok(First { start: Start { version } }) if version > u64::from(VERSION) => {
-            Err(format!("the journal was written by a newer StudioCraft (journal version {version}, this build reads up to {VERSION})"))
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, NewerVersion(version)))
         }
         _ => Ok(()),
     }
@@ -307,7 +330,7 @@ pub(crate) fn check_version(first: &[u8]) -> Result<(), String> {
 fn parse(bytes: &[u8]) -> std::io::Result<(Vec<Line>, bool)> {
     let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
     if let Some(first) = bytes.split(|&b| b == b'\n').find(|l| !l.iter().all(u8::is_ascii_whitespace)) {
-        check_version(first).map_err(invalid)?;
+        check_version(first)?;
     }
     let whole = whole_len(bytes);
     let text = std::str::from_utf8(&bytes[..whole]).map_err(|e| invalid(format!("journal: {e}")))?;
