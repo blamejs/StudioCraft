@@ -587,6 +587,12 @@ impl Studio {
         }
     }
 
+    /// Whether live captions are still ending, so that they can be neither started nor stopped.
+    /// [`Studio::captions_state`] can already say that they failed then.
+    pub fn captions_ending(&self) -> bool {
+        self.captions.worker.as_ref().is_some_and(|w| w.shared.ending.load(Ordering::Relaxed))
+    }
+
     /// The board the Live Captions sources draw from.
     pub fn caption_board(&self) -> Arc<CaptionBoard> {
         Arc::clone(&self.captions.board)
@@ -681,7 +687,7 @@ impl Studio {
     }
 
     pub(crate) fn toggle_captions(&mut self) -> Result<Value, StudioError> {
-        let ending = self.captions.worker.as_ref().is_some_and(|w| w.shared.ending.load(Ordering::Relaxed));
+        let ending = self.captions_ending();
         if self.captions.worker.is_some() && !ending {
             self.stop_captions();
             Ok(json!({"running": false}))

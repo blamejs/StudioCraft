@@ -106,6 +106,10 @@ Each entry of `engine.commands` has these fields:
 | `enabled` | Whether the command can run now, as its menu item shows. |
 | `shortcut` | The first shortcut, such as `Cmd+Z`, or `null`. |
 
+`studio.transition` is enabled while studio mode is on and the preview shows another scene than the
+program. `replay.toggle` and `captions.toggle` are not enabled while the replay buffer or the live
+captions are still stopping.
+
 ### Parameters and limits
 
 Every request's `params` is an object or left out. A parameter of the wrong type, or a value out

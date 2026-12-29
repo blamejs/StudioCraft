@@ -2730,6 +2730,35 @@ fn the_file_menu_pauses_and_resumes_the_program() {
 }
 
 #[test]
+fn live_captions_are_gray_in_the_menu_while_they_stop() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    // A speech model that loads until the test lets it go, so the captions stay in each state.
+    let (loaded, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    a.studio.set_caption_loader(Arc::new(move |_: &Path, _: &str| {
+        let _ = wait.lock().map(|w| w.recv());
+        Err(std::io::Error::other("no model").into())
+    }));
+    let row = |a: &StudioApp| {
+        let state = a.item_state("captions.toggle");
+        (state.enabled, state.checked)
+    };
+    assert_eq!(row(&a), (true, Some(false)));
+    a.invoke_menu(&ctx, "Tools > Live Captions").unwrap();
+    assert_eq!(row(&a), (true, Some(true)), "running captions can be stopped");
+    a.invoke_menu(&ctx, "Tools > Live Captions").unwrap();
+    assert_eq!(a.studio().captions_state(), studiocraft_studio::CaptionState::Stopping);
+    assert_eq!(row(&a), (false, Some(false)), "captions that are stopping can be neither started nor stopped");
+    assert_eq!(a.menu_command("Tools > Live Captions"), Err("the menu item `Tools > Live Captions` is disabled".to_string()));
+    // The model fails to load. The captions are over only once the studio has seen their threads
+    // end, which it looks for between frames.
+    drop(loaded);
+    assert_eq!(row(&a), (false, Some(false)));
+}
+
+#[test]
 fn the_pause_button_pauses_and_the_banner_adds_a_minute_and_resumes() {
     let mut a = app();
     let ctx = egui::Context::default();

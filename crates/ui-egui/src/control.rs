@@ -5,7 +5,7 @@ use craft_keymap::CommandRef;
 use craft_menu::{ItemState, LayoutOptions, MenuBar, Node, Target};
 use serde_json::{Value, json};
 use studiocraft_engine::command::Undo;
-use studiocraft_studio::{CaptionState, OutputKind};
+use studiocraft_studio::{CaptionState, OutputKind, OutputState};
 
 use crate::i18n::Msg;
 use crate::{APP_NAME, StudioApp, commands};
@@ -59,6 +59,17 @@ fn menu_nodes(nodes: &[Node], prefix: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The state of a menu item that starts and stops a session: checked while it runs, and gray while
+/// it stops, when it can be neither started nor stopped.
+fn session_state(running: bool, stopping: bool) -> ItemState {
+    ItemState { enabled: !stopping, checked: Some(running) }
+}
+
+/// The state of File › Replay Buffer for the replay buffer's `output`.
+fn replay_state(output: Option<&OutputState>) -> ItemState {
+    session_state(output.is_some_and(|s| s.active), output.is_some_and(|s| s.stopping))
+}
+
 impl StudioApp {
     /// Whether a menu item for `id` is enabled and checked now.
     pub(crate) fn item_state(&self, id: &str) -> ItemState {
@@ -77,11 +88,14 @@ impl StudioApp {
             "view.fullscreen" => on(self.fullscreen),
             "studio.transition" => ItemState { enabled: engine.can_transition(), checked: None },
             "studio.toggle" => on(engine.studio_mode()),
-            "replay.toggle" => on(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
+            "replay.toggle" => replay_state(self.studio.output(OutputKind::Replay).as_ref()),
             "replay.save" => ItemState { enabled: self.studio.output(OutputKind::Replay).is_some_and(|s| s.active), checked: None },
             "vcam.toggle" => on(self.studio.virtual_camera().is_some()),
             "record.marker" => ItemState { enabled: self.studio.can_add_recording_marker(), checked: None },
-            "captions.toggle" => on(matches!(self.studio.captions_state(), CaptionState::Loading | CaptionState::Running)),
+            "captions.toggle" => {
+                let running = matches!(self.studio.captions_state(), CaptionState::Loading | CaptionState::Running);
+                session_state(running, self.studio.captions_ending())
+            }
             "pause.toggle" => on(self.studio.paused().is_some()),
             "pause.start" => ItemState { enabled: self.studio.paused().is_none(), checked: None },
             "pause.stop" => ItemState { enabled: self.studio.paused().is_some(), checked: None },
@@ -320,5 +334,28 @@ impl StudioApp {
             "notices": self.notices.iter().map(|(n, _)| json!({"text": n.msg.english(), "error": n.error})).collect::<Vec<_>>(),
             "frames": self.frames,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use studiocraft_plugin::OutputStatus;
+
+    use super::*;
+
+    #[test]
+    fn the_replay_buffer_is_gray_in_the_menu_while_it_stops() {
+        let output = |active: bool, stopping: bool| OutputState {
+            active,
+            stopping,
+            status: OutputStatus::Running,
+            target: String::new(),
+            elapsed: std::time::Duration::ZERO,
+            bytes: 0,
+            destinations: Default::default(),
+        };
+        assert_eq!(replay_state(None), ItemState { enabled: true, checked: Some(false) }, "it can be started");
+        assert_eq!(replay_state(Some(&output(true, false))), ItemState { enabled: true, checked: Some(true) }, "it can be stopped");
+        assert_eq!(replay_state(Some(&output(false, true))), ItemState { enabled: false, checked: Some(false) }, "it is stopping");
     }
 }
