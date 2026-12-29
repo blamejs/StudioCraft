@@ -1364,7 +1364,7 @@ pub(crate) fn decide(host: &str, port: u16, tls: bool, service: Option<&str>, la
     d.verdict = if no_route {
         Verdict::NoNetwork
     } else if let Some(f) = failed_with(&r.lookup) {
-        d.detail.clone_from(&f.detail);
+        d.detail = f.detail.to_string();
         match f.cause {
             Cause::LookupNotFound => Verdict::NameNotFound,
             Cause::LookupNoAnswer => Verdict::DnsNoAnswer,
@@ -1403,7 +1403,7 @@ pub(crate) fn decide(host: &str, port: u16, tls: bool, service: Option<&str>, la
     } else if any_ok {
         match last.filter(|f| after_connecting(f.cause)) {
             Some(f) => {
-                d.detail.clone_from(&f.detail);
+                d.detail = f.detail.to_string();
                 Verdict::ConnectsThenFails
             }
             // No failure, or one before a connection that now succeeds.
@@ -1428,7 +1428,7 @@ fn step_outcome<T>(s: &Step<Result<T, Failure>>) -> Option<(Outcome, String)> {
         Step::NotRun => None,
         Step::Unfinished => Some((Outcome::Unfinished, String::new())),
         Step::Done(Ok(_)) => Some((Outcome::Ok, String::new())),
-        Step::Done(Err(f)) => Some((Outcome::Failed(f.cause), f.detail.clone())),
+        Step::Done(Err(f)) => Some((Outcome::Failed(f.cause), f.detail.to_string())),
     }
 }
 
