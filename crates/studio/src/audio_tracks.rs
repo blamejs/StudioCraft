@@ -29,6 +29,7 @@ use studiocraft_audio_tracks::recover::{self, Outcome};
 use studiocraft_audio_tracks::{DiskConfig, Faults, MAX_TRACKS, State, StopAfter, StopReason, Take, TakeConfig, Timing, TrackSpec, space};
 use studiocraft_engine::mixer::{MixerCmd, TapSet};
 use studiocraft_media::Tick;
+use studiocraft_media::message;
 use studiocraft_media::tap::TapSlot;
 use studiocraft_model::{AfterStop, AudioTracksWhen, SourceId};
 
@@ -563,9 +564,7 @@ impl Studio {
             let notice = match self.audio_tracks.opening.swap_remove(i).join() {
                 Ok(Ok(opened)) => opened_notice(&opened),
                 Ok(Err(e)) => Some(Notice::new("The audio tracks could not be opened: {error}", vec![("error", e)], true)),
-                Err(_) => {
-                    Some(Notice::new("The audio tracks could not be opened: {error}", vec![("error", "the opening stopped on a fault".into())], true))
-                }
+                Err(_) => Some(Notice::failed("The audio tracks could not be opened: {error}", message!("the opening stopped on a fault"))),
             };
             self.notices.extend(notice);
         }
@@ -1041,7 +1040,7 @@ mod tests {
         assert!(n.error);
         assert_eq!(n.template, "Audio tracks could not be repaired: {takes}");
         let takes = format!("{} (Mic.wav is missing); {} (Desk.wav is missing)", a.display(), b.display());
-        assert_eq!(n.args, vec![("takes", takes)]);
+        assert_eq!(*n, Notice::new(n.template, vec![("takes", takes)], true));
         // Many takes: the first three are named and the rest counted, in both notices.
         let dirs: Vec<PathBuf> = (1..=5).map(|i| PathBuf::from(format!("T{i}"))).collect();
         let out = Outcome {
@@ -1051,20 +1050,18 @@ mod tests {
         let notices = repair_notices(&out);
         assert_eq!(notices.len(), 2, "{notices:?}");
         assert_eq!(notices[0].template, "Audio tracks repaired after the app closed during a take: {folders} and {more} more");
-        assert_eq!(notices[0].args, vec![("folders", "T1, T2, T3".to_string()), ("more", "2".to_string())]);
+        let args = |args: &[(&'static str, &str)]| args.iter().map(|(name, text)| (*name, (*text).to_string().into())).collect::<Vec<_>>();
+        assert_eq!(notices[0].args, args(&[("folders", "T1, T2, T3"), ("more", "2")]));
         // The error, shown last, also counts the takes repaired.
         assert_eq!(notices[1].template, "Audio tracks could not be repaired: {takes} and {more} more. Takes repaired: {count}");
-        assert_eq!(
-            notices[1].args,
-            vec![("takes", "T1 (bad); T2 (bad); T3 (bad)".to_string()), ("more", "2".to_string()), ("count", "5".to_string())]
-        );
+        assert_eq!(notices[1].args, args(&[("takes", "T1 (bad); T2 (bad); T3 (bad)"), ("more", "2"), ("count", "5")]));
         let one = Outcome {
             repaired: vec![recover::Repaired { dir: dirs[0].clone(), files: Vec::new(), synced: Vec::new(), session: None }],
             failed: vec![(dirs[1].clone(), std::io::Error::other("bad"))],
         };
         let notices = repair_notices(&one);
         assert_eq!(notices[1].template, "Audio tracks could not be repaired: {takes}. Takes repaired: {count}");
-        assert_eq!(notices[1].args, vec![("takes", "T2 (bad)".to_string()), ("count", "1".to_string())]);
+        assert_eq!(notices[1].args, args(&[("takes", "T2 (bad)"), ("count", "1")]));
         assert!(repair_notices(&Outcome::default()).is_empty());
     }
 }

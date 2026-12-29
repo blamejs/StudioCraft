@@ -68,7 +68,7 @@ impl Studio {
         let Some(mut vcam) = self.vcam.take() else { return };
         self.update_encode_target();
         if let Err(e) = vcam.instance.stop() {
-            self.notices.push(Notice::new("The virtual camera could not be stopped: {error}", vec![("error", e.to_string())], true));
+            self.notices.push(Notice::failed("The virtual camera could not be stopped: {error}", e));
         }
     }
 
@@ -89,7 +89,7 @@ impl Studio {
             // The failure is already known and shown; the stop only ends the thread.
             let _ = vcam.instance.stop();
         }
-        self.notices.push(Notice::new("The virtual camera stopped: {error}", vec![("error", e)], true));
+        self.notices.push(Notice::failed("The virtual camera stopped: {error}", e));
     }
 
     /// The virtual camera's queue of frames, while it runs.

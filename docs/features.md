@@ -164,7 +164,7 @@ The camera source behaves as follows:
 | The source's camera is unplugged on Windows or Linux | The source clears its picture at once, and the Properties window reports "the camera is not connected". The source does not try to open the camera while the system does not list it. |
 | The source's camera is plugged in on Windows or Linux | The source opens it at once. A camera unplugged and plugged in again so quickly that the system's list does not change is opened again as soon as its old stream fails. |
 | The camera is missing, in use by another program, unplugged, or sends nothing for 5 seconds | The Properties window reports it, and the source opens the camera again every 2 seconds. On Windows and Linux, a camera the system does not list is opened when it is plugged in instead. On Linux a camera that another program holds stays listed, and the source opens it again every 2 seconds. |
-| Several camera sources show the same camera | Every source shows the camera's pictures, and the camera is opened once. It stays in the format of the source that opened it first. A source that chose another format shows the picture in the format the camera is already open in, and its Properties window notes that the camera is already open in another format. The go-live check does not count that note as a problem. The camera closes when the last of these sources is removed. |
+| Several camera sources show the same camera | The sources share the camera's pictures, and the camera is opened once. It stays in the format of the source that opened it first. A source that chose another format the camera offers, or any format when StudioCraft does not know the camera's formats, shows the picture in the format the camera is already open in, and its Properties window notes that the camera is already open in another format. The go-live check does not count that note as a problem. A source that chose a format the camera does not offer shows no picture, and its Properties window says that the camera does not offer it. The camera closes when the last of these sources is removed. |
 | A camera is listed for the first time on macOS | The system asks for camera access. |
 
 A camera with a built-in microphone shows up as a camera and, separately, as an audio input. In
@@ -626,13 +626,14 @@ connection to {name}; reconnecting" when a destination that is still trying lose
 and "Reconnected to {name}" when it is live again. Each destination gets at most one loss notice a
 minute (StudioCraft's own value), and a reconnect notice only after a loss notice; `session.events`
 keeps every lost connection.
-Each try looks the server's name up again, so a changed DNS record is used on the next try. A try
-waits at most 10 s for the lookup and then counts as a failed try, and stopping a destination or
-the stream does not wait for a lookup. The system may keep working on a lookup it never answers;
-each destination has at most two lookups outstanding and StudioCraft at most 32, and a try that
-finds either limit reached starts no lookup and counts as failed. An answer that arrives after its
-try gave up is not used. A server given as an IP address is not looked up, so these limits do not
-apply to it.
+Each try asks the system to look the server's name up again. The system and the DNS server can
+answer from a cache, so a changed DNS record is used on the first try after the cached answer
+expires. A try waits at most 10 s for the lookup and then counts as a failed try, and stopping a
+destination or the stream does not wait for a lookup. The system may keep working on a lookup it
+never answers; each destination has at most two lookups outstanding and StudioCraft at most 32, and
+a try that finds either limit reached starts no lookup and counts as failed. An answer that arrives
+after its try gave up is not used. A server given as an IP address is not looked up, so these limits
+do not apply to it.
 Before trying again, a destination asks the system whether it has a network route to the server.
 The check sends nothing. For a server given as an IP address with no route, the destination shows
 "Waiting for the network" and does not try; each longest wait spent without a route counts as a
@@ -882,7 +883,10 @@ MOV or Lossless recording cannot use it. Software only uses
 x264 without testing the hardware encoders. Automatic tests each candidate with a one-frame
 encode, in an order set by the graphics adapter's vendor, and uses x264 when none works, or
 H.264 (built in) for a stream. One test stops after 5 s, and the tests of one start stop after
-10 s together; a candidate left untested is tested at the next start. The results are kept in
+10 s together; a candidate left untested is tested at the next start. A stream that waits for its
+tests is not started when the destinations it was started for change, and a message asks to start
+it again. Turning a destination on or off changes them, and so does changing the server or key of
+one that is on. The results are kept in
 `hardware-encoder-tests.txt` in the settings folder, for the `ffmpeg` program, its version, the
 graphics driver and the StudioCraft version they were found with. A change to any of them, or a
 new graphics device after a device loss, tests the encoders again. Tools › Test Hardware Encoders
@@ -965,8 +969,10 @@ frame.
 StudioCraft has a compact dark and light theme and follows the system's light or dark setting.
 Controls and menu rows are 24 points tall, body text is 12 points, and menus are sized to their
 content and at least 160 points wide. A focus ring marks the focused widget after Tab, an arrow
-key or F6. Every text pair in both palettes has a contrast of at least 4.5:1, and every state mark
-and the focus ring have at least 3:1.
+key or F6. When Tab or an arrow key moves the focus to a widget that is scrolled out of view in a
+dock, in Settings, in a source's properties or in the Streaming window, the list scrolls to show
+it. A text field taller than the list shows its start. Every text pair in both palettes has a
+contrast of at least 4.5:1, and every state mark and the focus ring have at least 3:1.
 
 ### Menu row and output controls
 

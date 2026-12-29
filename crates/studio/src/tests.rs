@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -1674,23 +1673,38 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
         assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     }
     assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
-    let asked_again = AtomicBool::new(false);
+    // Give each queued request a channel that holds nothing, so a send that does not wait succeeds
+    // only while the call is blocked waiting for that request.
+    given_up.lock().unwrap().clear();
+    let mut waits = Vec::new();
+    for _ in 0..studiocraft_render::CAPTURE_SLOTS {
+        let mut request = shared.captures.pop().unwrap();
+        let (done, pending) = std::sync::mpsc::sync_channel(0);
+        request.done = Some(done.clone());
+        assert!(shared.captures.push(request).is_ok());
+        given_up.lock().unwrap().push(pending);
+        waits.push(done);
+    }
     let got = std::thread::scope(|scope| {
-        let frame_thread = scope.spawn(|| {
-            // Every request is taken and answered, so the waiting call always returns.
-            let mut taken = 0;
-            while !asked_again.load(Ordering::Acquire) {
-                if let Some(request) = shared.captures.pop() {
-                    taken += 1;
-                    let _ = request.reply.send(Ok(still(taken)));
-                }
-                std::thread::yield_now();
+        let again = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        // No request is taken before the call waits for the full queue.
+        while !waits.iter().any(|done| done.try_send(()).is_ok()) {
+            assert!(!again.is_finished(), "the call did not wait for a request it gave up");
+            std::thread::yield_now();
+        }
+        // The queued requests now hold the only senders. The send above ended the wait for one of
+        // them, and the call waits for the other until it is taken.
+        drop(waits);
+        // Every request is taken and answered, so the waiting call always returns.
+        let mut taken = 0;
+        while !again.is_finished() {
+            if let Some(request) = shared.captures.pop() {
+                taken += 1;
+                let _ = request.reply.send(Ok(still(taken)));
             }
-        });
-        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
-        asked_again.store(true, Ordering::Release);
-        frame_thread.join().unwrap();
-        got
+            std::thread::yield_now();
+        }
+        again.join().unwrap()
     });
     // The frame thread takes requests in order, so the third one taken is the call's own.
     assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
@@ -1712,6 +1726,22 @@ fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     assert_eq!(shared.captures.len(), 1);
     assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
+}
+
+#[test]
+fn a_request_has_a_waiter_until_its_picture_can_no_longer_be_taken() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    let waiters = |request: &studiocraft_render::CaptureRequest| request.waiter.as_ref().map(std::sync::Weak::strong_count);
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    assert_eq!(waiters(&shared.captures.pop().unwrap()), Some(0), "a capture that is not a try gives its picture up");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    let asked = shared.captures.pop().unwrap();
+    assert_eq!(waiters(&asked), Some(1), "the series can still take the picture");
+    drop(tries);
+    assert_eq!(waiters(&asked), Some(0), "dropping the series gives its pictures up");
 }
 
 #[test]
@@ -2320,6 +2350,87 @@ fn hardware_encoder_tests_run_off_the_calling_thread_and_a_second_toggle_cancels
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A studio whose stream sends to `a` with a session key while `b` is off, and whose recording and
+/// stream both test the hardware encoders in this process.
+fn studio_with_two_destinations() -> Studio {
+    use studiocraft_model::{Destination, KeyRef};
+    let mut p = Profile::default();
+    p.output.ffmpeg_path = std::env::temp_dir().join("studiocraft-ffmpeg-missing").to_string_lossy().into_owned();
+    p.output.video_encoder = "hardware".into();
+    p.output.format = studiocraft_model::RecordingFormat::Mkv;
+    p.stream.video_encoder = "hardware".into();
+    p.stream.destinations = vec![
+        Destination { id: "a".into(), server: "rtmp://127.0.0.1/a".into(), key: KeyRef::Held("a".into()), ..Destination::default() },
+        Destination { id: "b".into(), server: "rtmp://127.0.0.1/live/b".into(), enabled: false, ..Destination::default() },
+    ];
+    let mut s = studio_with(Some(noop_gpu()), SceneCollection::new("Test", "Scene"), p);
+    s.hold_stream_key("a", "first");
+    s
+}
+
+/// Changes the destination at `i` of the profile `s` uses.
+fn change_destination(s: &mut Studio, i: usize, f: impl FnOnce(&mut studiocraft_model::Destination)) {
+    let mut p = s.profile().clone();
+    f(&mut p.stream.destinations[i]);
+    s.set_profile(p).unwrap();
+}
+
+#[test]
+fn a_stream_waiting_for_its_encoder_tests_is_canceled_when_its_destinations_change() {
+    type Change = fn(&mut Studio);
+    let changes: [(&str, Change); 4] = [
+        ("another one is turned on", |s| change_destination(s, 1, |d| d.enabled = true)),
+        ("the server of one that is on changes", |s| change_destination(s, 0, |d| d.server = "rtmp://127.0.0.1/c".into())),
+        ("the session key of one that is on changes", |s| s.hold_stream_key("a", "second")),
+        ("the only one is turned off", |s| change_destination(s, 0, |d| d.enabled = false)),
+    ];
+    for (what, change) in changes {
+        let mut s = studio_with_two_destinations();
+        let lock = s.hardware_test_lock();
+        // The tests cannot end while this is held.
+        let _tests_wait = lock.lock().unwrap();
+        s.start_output(OutputKind::Recording).unwrap();
+        s.start_output(OutputKind::Streaming).unwrap();
+        s.tick();
+        assert!(s.testing_hardware(OutputKind::Streaming), "{what}: the stream waits for its tests");
+        s.take_notices();
+        change(&mut s);
+        s.tick();
+        assert!(!s.testing_hardware(OutputKind::Streaming), "{what}: the start is canceled");
+        assert!(s.output(OutputKind::Streaming).is_none(), "{what}: no stream starts");
+        let canceled = s.take_notices().iter().filter(|n| n.template == outputs::DESTINATIONS_CHANGED && n.error).count();
+        assert_eq!(canceled, 1, "{what}: one message says so");
+        assert!(s.testing_hardware(OutputKind::Recording), "{what}: a recording goes to no destination and still starts");
+    }
+}
+
+#[test]
+fn a_waiting_stream_goes_on_when_what_it_sends_to_is_the_same_or_it_is_started_again() {
+    let mut s = studio_with_two_destinations();
+    let lock = s.hardware_test_lock();
+    // The tests cannot end while this is held.
+    let _tests_wait = lock.lock().unwrap();
+    s.start_output(OutputKind::Streaming).unwrap();
+    // The name of one that is on, spaces around its key, and the server of one that is off.
+    change_destination(&mut s, 0, |d| d.name = "Main".into());
+    s.hold_stream_key("a", " first ");
+    change_destination(&mut s, 1, |d| d.server = "rtmp://127.0.0.1/c".into());
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the stream still sends to the same place");
+    // A start after the change is for the destinations as they are now.
+    change_destination(&mut s, 1, |d| d.enabled = true);
+    s.start_output(OutputKind::Streaming).unwrap();
+    s.tick();
+    assert!(s.testing_hardware(OutputKind::Streaming), "the second start asked for both destinations");
+    assert!(s.take_notices().iter().all(|n| n.template != outputs::DESTINATIONS_CHANGED));
+    // They change once more after it, to ones no start takes.
+    s.hold_stream_key("a", "");
+    let e = s.start_output(OutputKind::Streaming).unwrap_err().to_string();
+    assert!(e.contains("the stream key `a` for destination `a` is not set"), "{e}");
+    s.tick();
+    assert!(!s.testing_hardware(OutputKind::Streaming), "a change after the second start cancels it too");
+}
+
 #[test]
 fn without_ffmpeg_an_mkv_recording_and_a_stream_test_the_hardware_encoders() {
     let dir = std::env::temp_dir().join(format!("studiocraft-no-ffmpeg-{}", std::process::id()));
@@ -2383,6 +2494,37 @@ fn graphics_notices_name_the_adapter_and_the_count() {
     assert_eq!(n.text(), "The graphics device stopped working 3 times; drawing in software");
     let failed = gpu_notice(&N::DeviceFailed { adapter: "GPU".into(), error: "out of memory".into() });
     assert_eq!(failed.text(), "The graphics adapter GPU could not be opened: out of memory");
+}
+
+/// The control channel answers with an error's own text and the window shows its message, so the
+/// two read the same in English.
+#[test]
+fn an_errors_message_reads_as_its_own_text() {
+    use studiocraft_render::RenderError;
+    fn same<E: std::fmt::Display + Into<Message>>(e: E) {
+        let own = e.to_string();
+        assert_eq!(e.into().to_string(), own);
+    }
+    let id = || "7".to_string();
+    same(EngineError::NoScene(id()));
+    same(EngineError::NoSource(id()));
+    same(EngineError::NoItem(id()));
+    same(EngineError::NoFilter(7));
+    same(EngineError::NameInUse("{name}".into()));
+    same(EngineError::BadName);
+    same(EngineError::LastScene);
+    same(EngineError::Locked("Mic".into()));
+    same(EngineError::FilterMismatch("audio", "video"));
+    same(StudioError::Engine(EngineError::Plugin(PluginError::Unknown { kind: "filter", id: "blur".into() })));
+    same(StudioError::Plugin(PluginError::Duplicate { kind: "source", id: "color".into() }));
+    same(StudioError::Gpu("lost".into()));
+    same(StudioError::NoGpu);
+    same(StudioError::CaptureTimeout(Duration::from_millis(1500)));
+    same(StudioError::Image("full".into()));
+    same(RenderError::NoAdapter("none".into()));
+    same(RenderError::NoDevice("refused".into()));
+    same(RenderError::Shader { key: "fade".into(), message: "bad token".into() });
+    same(RenderError::Device("lost".into()));
 }
 
 mod audio_tracks {
@@ -4093,8 +4235,8 @@ mod virtual_camera {
         assert_eq!(s.state_json()["virtual_camera"], json!({"active": false}));
         let notices = s.take_notices();
         let n = notices.iter().find(|n| n.template == "The virtual camera stopped: {error}").expect("a notice");
-        assert_eq!(n.args, [("error", "unplugged".to_string())]);
-        assert!(n.error);
+        assert_eq!(*n, Notice::failed(n.template, Message::plain("unplugged")), "the reason is a message of its own");
+        assert_eq!(n.text(), "The virtual camera stopped: unplugged");
     }
 
     #[test]

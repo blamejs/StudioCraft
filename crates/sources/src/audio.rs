@@ -3,11 +3,17 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
-use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceInfo, DeviceKind, devices};
-use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
+use studiocraft_platform::PlatformError;
+use studiocraft_platform::audio::{AudioCapture, DEFAULT_DEVICE, DeviceInfo, DeviceKind, Format, devices};
+use studiocraft_plugin::{Message, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
 
-use crate::{AudioFeed, FeedStats};
+use crate::{AudioFeed, FeedStats, unavailable};
+
+/// Why a capture on Linux stopped, given in place of the sound server's own text.
+const OWN_REASONS: [&str; 2] = ["the audio stream failed", "the audio stream ended"];
 
 /// The notice of a device whose clock runs too fast for the feed's ratio to follow.
 const RUNS_FAST: &str = "the device runs more than 0.1% fast; short quiet moments of its audio are dropped";
@@ -49,10 +55,31 @@ fn stamp(list: &[DeviceInfo]) -> u64 {
     h.finish()
 }
 
-struct Instance {
+/// An open device; [`AudioCapture`] in the app. Dropping it closes the device.
+trait Capture: Sized {
+    fn open(
+        kind: DeviceKind,
+        device: &str,
+        on_data: impl FnMut(&[f32], Format) + Send + 'static,
+        on_error: impl FnMut(String) + Send + 'static,
+    ) -> Result<Self, PlatformError>;
+}
+
+impl Capture for AudioCapture {
+    fn open(
+        kind: DeviceKind,
+        device: &str,
+        on_data: impl FnMut(&[f32], Format) + Send + 'static,
+        on_error: impl FnMut(String) + Send + 'static,
+    ) -> Result<Self, PlatformError> {
+        AudioCapture::open(kind, device, on_data, on_error)
+    }
+}
+
+struct Instance<C: Capture> {
     kind: DeviceKind,
     device: String,
-    capture: Option<AudioCapture>,
+    capture: Option<C>,
     /// The device stream's last error, reported by the next `produce`.
     error: Arc<Mutex<Option<String>>>,
     /// The counters of the device stream's feed.
@@ -65,8 +92,8 @@ struct Instance {
     runs: Option<Runs>,
 }
 
-impl Instance {
-    fn new(kind: DeviceKind, device: &str) -> Instance {
+impl<C: Capture> Instance<C> {
+    fn new(kind: DeviceKind, device: &str) -> Self {
         Instance {
             kind,
             device: device.to_string(),
@@ -79,8 +106,9 @@ impl Instance {
         }
     }
 
-    fn open(kind: DeviceKind, device: &str, io: &SourceIo) -> Result<Instance, PluginError> {
-        let mut i = Instance::new(kind, device);
+    /// The source of `settings` on a device of `kind`, with the device open.
+    fn open(kind: DeviceKind, settings: &Settings, io: &SourceIo) -> Result<Self, PluginError> {
+        let mut i = Instance::new(kind, settings.str("device").unwrap_or(DEFAULT_DEVICE));
         i.start(io)?;
         Ok(i)
     }
@@ -92,7 +120,7 @@ impl Instance {
         (self.logged, self.seen, self.runs) = (((0, 0), 0), (0, 0), None);
         let (audio, clock, stats) = (Arc::clone(&io.audio), io.clock, Arc::clone(&self.stats));
         let mut feed: Option<AudioFeed> = None;
-        let on_data = move |samples: &[f32], format: studiocraft_platform::audio::Format| {
+        let on_data = move |samples: &[f32], format: Format| {
             feed.get_or_insert_with(|| {
                 AudioFeed::new(format.rate, usize::from(format.channels), Arc::clone(&audio), clock).keep_in_step().with_stats(Arc::clone(&stats))
             })
@@ -104,7 +132,7 @@ impl Instance {
                 *slot = Some(e);
             }
         };
-        let capture = AudioCapture::open(self.kind, &self.device, on_data, on_error).map_err(|e| PluginError::Unavailable(e.to_string()))?;
+        let capture = C::open(self.kind, &self.device, on_data, on_error).map_err(unavailable)?;
         self.capture = Some(capture);
         Ok(())
     }
@@ -157,7 +185,7 @@ fn drift_counts(stats: &FeedStats) -> (u64, u64) {
     (stats.drift_drops.load(Ordering::Relaxed), stats.drift_inserts.load(Ordering::Relaxed))
 }
 
-impl SourceInstance for Instance {
+impl<C: Capture> SourceInstance for Instance<C> {
     fn pace(&self) -> Pace {
         // The device's callback pushes audio; the thread only checks for stream errors.
         Pace::Every(std::time::Duration::from_secs(1))
@@ -167,7 +195,9 @@ impl SourceInstance for Instance {
         if let Some(e) = failed {
             // A device that was unplugged or reset: open it again.
             self.start(io)?;
-            return Err(PluginError::Failed(format!("the audio device stopped ({e}); it was reopened")));
+            // The reason is the system's text, or one of the app's own, which is translated.
+            let why = if OWN_REASONS.contains(&e.as_str()) { Message::plain(e).into() } else { Value::Text(e) };
+            return Err(PluginError::Message(message!("the audio device stopped ({error}); it was reopened").with("error", why)));
         }
         if self.capture.is_none() {
             self.start(io)?;
@@ -213,6 +243,10 @@ impl AudioInput {
     fn stamp_with(&self, list: impl FnOnce(DeviceKind) -> Vec<DeviceInfo>) -> Option<u64> {
         Some(stamp(&list(DeviceKind::Input)))
     }
+
+    fn instance<C: Capture>(settings: &Settings, io: &SourceIo) -> Result<Instance<C>, PluginError> {
+        Instance::open(DeviceKind::Input, settings, io)
+    }
 }
 
 impl Source for AudioInput {
@@ -220,7 +254,7 @@ impl Source for AudioInput {
         SourceCaps { video: false, audio: true }
     }
     fn create(&self, settings: &Settings, io: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
-        Ok(Box::new(Instance::open(DeviceKind::Input, settings.str("device").unwrap_or(DEFAULT_DEVICE), io)?))
+        Ok(Box::new(AudioInput::instance::<AudioCapture>(settings, io)?))
     }
 }
 
@@ -248,6 +282,10 @@ impl AudioOutput {
     fn stamp_with(&self, list: impl FnOnce(DeviceKind) -> Vec<DeviceInfo>) -> Option<u64> {
         Some(stamp(&list(DeviceKind::Output)))
     }
+
+    fn instance<C: Capture>(settings: &Settings, io: &SourceIo) -> Result<Instance<C>, PluginError> {
+        Instance::open(DeviceKind::Output, settings, io)
+    }
 }
 
 impl Source for AudioOutput {
@@ -255,15 +293,53 @@ impl Source for AudioOutput {
         SourceCaps { video: false, audio: true }
     }
     fn create(&self, settings: &Settings, io: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
-        Ok(Box::new(Instance::open(DeviceKind::Output, settings.str("device").unwrap_or(DEFAULT_DEVICE), io)?))
+        Ok(Box::new(AudioOutput::instance::<AudioCapture>(settings, io)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use studiocraft_media::audio::{BLOCK_FRAMES, SAMPLE_RATE};
     use studiocraft_media::clock::MasterClock;
 
     use super::*;
+
+    /// A device that sends what a test gives it, while the source keeps it open and until it stops.
+    struct FakeDevice {
+        kind: DeviceKind,
+        id: String,
+        on_data: RefCell<Box<dyn FnMut(&[f32], Format)>>,
+        on_error: RefCell<Box<dyn FnMut(String)>>,
+        stopped: Cell<bool>,
+    }
+
+    impl FakeDevice {
+        /// Send one packet of interleaved samples, as a device's thread does.
+        fn send(&self, samples: &[f32], format: Format) {
+            assert!(!self.stopped.get(), "a device that stopped sends nothing");
+            (self.on_data.borrow_mut())(samples, format);
+        }
+
+        /// Stop for good, as a device that was unplugged does.
+        fn stop(&self, why: &str) {
+            self.stopped.set(true);
+            (self.on_error.borrow_mut())(why.into());
+        }
+    }
+
+    impl Capture for FakeDevice {
+        fn open(
+            kind: DeviceKind,
+            device: &str,
+            on_data: impl FnMut(&[f32], Format) + Send + 'static,
+            on_error: impl FnMut(String) + Send + 'static,
+        ) -> Result<Self, PlatformError> {
+            let (on_data, on_error) = (RefCell::new(Box::new(on_data) as _), RefCell::new(Box::new(on_error) as _));
+            Ok(FakeDevice { kind, id: device.into(), on_data, on_error, stopped: Cell::new(false) })
+        }
+    }
 
     #[test]
     fn the_default_device_is_always_offered() {
@@ -275,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_feed_that_drops_or_inserts_runs_logs_the_counts() {
-        let mut i = Instance::new(DeviceKind::Input, "mic");
+        let mut i = Instance::<FakeDevice>::new(DeviceKind::Input, "mic");
         i.log_drift();
         assert_eq!(i.logged, ((0, 0), 1), "nothing to log yet");
         i.stats.drift_drops.fetch_add(3, Ordering::Relaxed);
@@ -293,7 +369,7 @@ mod tests {
 
     #[test]
     fn the_notice_names_the_latest_runs_and_goes_away_once_they_stop() {
-        let mut i = Instance::new(DeviceKind::Input, "mic");
+        let mut i = Instance::<FakeDevice>::new(DeviceKind::Input, "mic");
         i.watch_drift();
         assert_eq!(i.notice(), None, "no runs yet");
         // Runs made over a few checks only, as for a device that lost some audio once.
@@ -337,14 +413,68 @@ mod tests {
         assert!(AudioInput.create(&Settings::new().with("device", "no such microphone 77"), &io).is_err());
     }
 
+    /// The blocks in [`sound`]. With five blocks in one packet the queue holds two and a half on
+    /// average, where a feed that keeps in step starts it, so the feed adds no silent blocks and
+    /// drops none.
+    const SENT_BLOCKS: usize = 5;
+
+    /// The left and right samples a device sends, different in every frame.
+    fn sound() -> Vec<[f32; 2]> {
+        (1..=SENT_BLOCKS * BLOCK_FRAMES).map(|f| f as f32 / 8192.0).map(|v| [v, -v]).collect()
+    }
+
+    /// The packet of a device that sends the first `channels` channels of [`sound`]. It ends with
+    /// one more frame, since the feed keeps the last frame it was sent until the next one arrives.
+    fn packet(channels: usize) -> Vec<f32> {
+        sound().iter().chain([&[0.0; 2]]).flat_map(|f| f[..channels].to_vec()).collect()
+    }
+
+    /// The samples of every block the mixer can read, a frame at a time.
+    fn heard(io: &SourceIo) -> Vec<[f32; 2]> {
+        let blocks: Vec<_> = std::iter::from_fn(|| io.audio.pop()).collect();
+        blocks.iter().flat_map(|b| b.samples.as_chunks().0).copied().collect()
+    }
+
     #[test]
     fn output_capture_delivers_blocks_where_a_device_exists() {
         let io = SourceIo::new(MasterClock::new());
-        // Machines without audio devices cannot open one.
-        let Ok(_i) = AudioOutput.create(&AudioOutput.schema().defaults(), &io) else { return };
-        // Loopback delivers silence-filled packets while nothing plays, at the device's period.
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let _ = io.audio.queued();
+        let source = AudioOutput::instance::<FakeDevice>(&Settings::new().with("device", "speakers"), &io).unwrap();
+        let device = source.capture.as_ref().unwrap();
+        assert_eq!((device.kind, device.id.as_str()), (DeviceKind::Output, "speakers"));
+        assert_eq!(heard(&io), Vec::<[f32; 2]>::new(), "the device has sent nothing");
+        device.send(&packet(2), Format { rate: SAMPLE_RATE, channels: 2 });
+        assert_eq!(heard(&io), sound());
+    }
+
+    #[test]
+    fn input_capture_plays_a_one_channel_microphone_on_both_sides() {
+        let io = SourceIo::new(MasterClock::new());
+        let source = AudioInput::instance::<FakeDevice>(&Settings::new().with("device", "mic"), &io).unwrap();
+        let device = source.capture.as_ref().unwrap();
+        assert_eq!((device.kind, device.id.as_str()), (DeviceKind::Input, "mic"));
+        device.send(&packet(1), Format { rate: SAMPLE_RATE, channels: 1 });
+        let both: Vec<[f32; 2]> = sound().iter().map(|f| [f[0], f[0]]).collect();
+        assert_eq!(heard(&io), both);
+    }
+
+    #[test]
+    fn a_device_that_stops_is_reported_and_opened_again() {
+        let io = SourceIo::new(MasterClock::new());
+        let mut source = AudioOutput::instance::<FakeDevice>(&Settings::new().with("device", "speakers"), &io).unwrap();
+        assert_eq!(source.produce(&io), Ok(()));
+        source.capture.as_ref().unwrap().stop("unplugged");
+        let why = source.produce(&io).map_err(Message::from);
+        let stopped = message!("the audio device stopped ({error}); it was reopened");
+        assert_eq!(why, Err(stopped.clone().with("error", "unplugged".to_string())), "the system's reason is a value");
+        assert_eq!(why.map_err(|e| e.to_string()), Err("the audio device stopped (unplugged); it was reopened".into()));
+        source.capture.as_ref().unwrap().stop("the audio stream ended");
+        let own = stopped.with("error", Message::plain("the audio stream ended"));
+        assert_eq!(source.produce(&io), Err(PluginError::Message(own)), "the app's own reason is a message");
+        let device = source.capture.as_ref().unwrap();
+        assert_eq!((device.kind, device.id.as_str()), (DeviceKind::Output, "speakers"));
+        device.send(&packet(2), Format { rate: SAMPLE_RATE, channels: 2 });
+        assert_eq!(heard(&io), sound(), "the sound of the device opened again");
+        assert_eq!(source.produce(&io), Ok(()), "reported once");
     }
 
     fn device(id: &str, name: &str) -> DeviceInfo {
