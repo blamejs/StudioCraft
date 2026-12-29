@@ -8,9 +8,10 @@
 //! an ffmpeg form is built in: it runs in the app's own process as a [`VideoSession`]
 //! ([`Encoder::open`]), and only where the output says it can ([`EncoderEnv::builtin`]).
 
+use studiocraft_media::message;
 use studiocraft_model::Settings;
 
-use crate::{Plugin, PluginError};
+use crate::{Message, Plugin, PluginError};
 
 /// What an encoder compresses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +179,7 @@ pub trait Encoder: Plugin {
     /// ffmpeg encoder has no session of its own.
     fn open(&self, settings: &Settings, params: &VideoParams) -> Result<Box<dyn VideoSession>, PluginError> {
         let _ = (settings, params);
-        Err(PluginError::Unavailable(format!("{} runs only inside the ffmpeg program", self.name())))
+        Err(PluginError::Unavailable(message!("{encoder} runs only inside the ffmpeg program").with("encoder", Message::plain(self.name()))))
     }
     /// Whether this encoder can run in an output that offers `env`.
     fn availability(&self, env: &EncoderEnv) -> Availability {

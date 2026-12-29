@@ -256,7 +256,7 @@ impl GoLive {
                 DestinationStatus::Live => Reach::Live,
                 DestinationStatus::Retrying { failure, .. }
                 | DestinationStatus::WaitingForNetwork { failure, .. }
-                | DestinationStatus::Failed(failure) => Reach::Failed(failure.detail.clone()),
+                | DestinationStatus::Failed(failure) => Reach::Failed(failure.detail.to_string()),
                 DestinationStatus::Connecting | DestinationStatus::Stopped => continue,
             };
             if self.reached.len() >= MAX_REACHED && !self.reached.contains_key(&d.id) {
@@ -298,6 +298,25 @@ pub(crate) fn print(server: &str, key: &str) -> u64 {
 /// The fingerprint of each destination of `p` whose key is there, by id.
 pub(crate) fn prints(p: &Profile, held: &HashMap<String, String>) -> HashMap<String, u64> {
     p.stream.destinations.iter().filter_map(|d| destination_key(p, held, d).map(|k| (d.id.clone(), print(&d.server, k)))).collect()
+}
+
+/// The id and fingerprint of each destination of `p` that is on, with the key trimmed as the stream
+/// sends it. The fingerprint is `None` for a held key not set for this session.
+fn enabled_prints<'a>(p: &'a Profile, held: &'a HashMap<String, String>) -> impl Iterator<Item = (&'a str, Option<u64>)> {
+    let on = p.stream.destinations.iter().filter(|d| d.enabled);
+    on.map(|d| (d.id.as_str(), destination_key(p, held, d).map(|k| print(&d.server, k.trim()))))
+}
+
+/// What a start of the stream is asked to send to: the fingerprint of each destination of `p` that
+/// is on, by id.
+pub(crate) fn start_prints(p: &Profile, held: &HashMap<String, String>) -> HashMap<String, Option<u64>> {
+    enabled_prints(p, held).map(|(id, print)| (id.to_string(), print)).collect()
+}
+
+/// Whether the destinations of `p` that are on are still those of `asked`, from [`start_prints`].
+/// Ids are unique within a profile.
+pub(crate) fn same_start(asked: &HashMap<String, Option<u64>>, p: &Profile, held: &HashMap<String, String>) -> bool {
+    enabled_prints(p, held).count() == asked.len() && enabled_prints(p, held).all(|(id, print)| asked.get(id) == Some(&print))
 }
 
 /// `text` cut to [`MAX_ERROR_CHARS`] characters.
@@ -406,13 +425,14 @@ fn destinations(i: &Input, out: &mut Vec<Item>) {
                 Some(DestinationStatus::Live) => item(Check::Pass, "Destination {name} is live", vec![]),
                 Some(DestinationStatus::Connecting) => item(Check::Unknown, "Destination {name} is connecting", vec![]),
                 Some(DestinationStatus::Retrying { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} is reconnecting: {error}", vec![("error", clip(&failure.detail.to_string()))])
                 }
                 Some(DestinationStatus::WaitingForNetwork { failure, .. }) => {
-                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![("error", clip(&failure.detail))])
+                    let error = clip(&failure.detail.to_string());
+                    item(Check::Problem, "Destination {name} is waiting for the network: {error}", vec![("error", error)])
                 }
                 Some(DestinationStatus::Failed(failure)) => {
-                    item(Check::Problem, "Destination {name} failed: {error}", vec![("error", clip(&failure.detail))])
+                    item(Check::Problem, "Destination {name} failed: {error}", vec![("error", clip(&failure.detail.to_string()))])
                 }
                 Some(DestinationStatus::Stopped) => item(Check::Problem, "Destination {name} is turned on but not sending", vec![]),
                 None => item(Check::Unknown, "Destination {name} is not part of the running stream", vec![]),

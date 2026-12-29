@@ -6,6 +6,7 @@
 
 use craft_audio::aac::{Encoder as Core, EncoderConfig};
 use studiocraft_media::audio::{CHANNELS, SAMPLE_RATE};
+use studiocraft_media::message;
 use studiocraft_plugin::PluginError;
 
 /// The bitrates the encoder is opened with, in kbit/s; others are clamped into this range.
@@ -25,7 +26,7 @@ impl AacSession {
     pub fn new(kbps: u32) -> Result<AacSession, PluginError> {
         let bps = kbps.clamp(*KBPS.start(), *KBPS.end()) * 1000;
         let core = Core::new(EncoderConfig::cbr(SAMPLE_RATE, CHANNELS, bps))
-            .map_err(|e| PluginError::Failed(format!("the AAC encoder could not start at {bps} bit/s: {e}")))?;
+            .map_err(|e| PluginError::Message(message!("the AAC encoder could not start at {rate} bit/s: {error}", rate = bps, error = e)))?;
         Ok(AacSession { core, bps, planar: vec![Vec::new(); CHANNELS] })
     }
 

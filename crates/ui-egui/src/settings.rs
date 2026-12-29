@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use craft_keymap::{Binding, CommandRef, Keymap, MAX_BINDING_TEXT, Overrides};
 use egui::{RichText, Ui};
 use studiocraft_audio_tracks::space::TRACK_BYTES_PER_SECOND;
+use studiocraft_media::message::Message;
 use studiocraft_model::profile::DEFAULT_AUDIO_DEVICE;
 use studiocraft_model::{
     AfterStop, AudioTracksSettings, AudioTracksWhen, FitMode, KeyRef, PauseAnchor, PauseAtZero, PauseSettings, Profile, ReconnectSettings,
@@ -23,6 +24,7 @@ use studiocraft_render::device::{Candidate, Preference};
 use crate::forms::{Reply, read_off};
 use crate::hardware;
 use crate::i18n::{self, I18N, Msg};
+use crate::kit::scroll_focus::scroll_to_focused;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -76,7 +78,7 @@ pub struct SettingsWindow {
     /// Video encoders the configured ffmpeg offers (empty when it was not found).
     offered: Vec<String>,
     /// The configured ffmpeg's version text, or why it could not be read.
-    pub(crate) ffmpeg_version: Result<String, String>,
+    pub(crate) ffmpeg_version: Result<String, Msg>,
     /// The output devices the system listed at the last look.
     output_devices: Vec<DeviceInfo>,
     /// Reads the output device list.
@@ -239,15 +241,14 @@ pub(crate) fn split_bindings(text: &str) -> Vec<&str> {
     out
 }
 
-fn probe(path: &str) -> (Vec<String>, Result<String, String>) {
+fn probe(path: &str) -> (Vec<String>, Result<String, Msg>) {
     match studiocraft_platform::ffmpeg::locate(path) {
         Ok(p) => (
             studiocraft_platform::ffmpeg::encoders(&p),
-            studiocraft_platform::ffmpeg::version(&p).ok_or_else(|| {
-                craft_i18n::fmt(tl!("{program} did not report its version"), &[("program", &craft_i18n::ltr(&p.display().to_string()))])
-            }),
+            studiocraft_platform::ffmpeg::version(&p)
+                .ok_or_else(|| tmsg!("{program} did not report its version", program = craft_i18n::ltr(&p.display().to_string()))),
         ),
-        Err(e) => (Vec::new(), Err(e.to_string())),
+        Err(e) => (Vec::new(), Err(Msg::from(Message::from(e)))),
     }
 }
 
@@ -703,8 +704,10 @@ impl SettingsWindow {
         });
     }
 
-    /// The Pause screen section of the Stream tab: what Pause Program shows in the program.
-    fn pause_screen(&mut self, ui: &mut Ui, out: &mut Outcome) {
+    /// The Pause screen section of the Stream tab: what Pause Program shows in the program. Returns
+    /// the place of its first field in the frame in which Pause Screen Settings… focuses it.
+    fn pause_screen(&mut self, ui: &mut Ui, out: &mut Outcome) -> Option<egui::Rect> {
+        let mut asked = None;
         ui.label(RichText::new(tl!("Pause screen")).strong());
         ui.add_space(4.0);
         let p = &mut self.draft.pause;
@@ -715,7 +718,7 @@ impl SettingsWindow {
                 let r = ui.add(egui::TextEdit::singleline(&mut p.media).hint_text(tl!("None")).desired_width(240.0));
                 if std::mem::take(focus) {
                     r.request_focus();
-                    r.scroll_to_me(Some(egui::Align::Center));
+                    asked = Some(r.rect);
                 }
                 if ui.button(tl!("Browse…")).clicked() {
                     out.pick = Some(Pick::PauseMedia);
@@ -785,6 +788,7 @@ impl SettingsWindow {
             ui.checkbox(&mut p.mute_scene, tl!("Mute the program audio while paused"));
             ui.end_row();
         });
+        asked
     }
 
     fn output(&mut self, ui: &mut Ui, registry: &Registry, out: &mut Outcome) {
@@ -831,7 +835,7 @@ impl SettingsWindow {
             ui.label("");
             match &self.ffmpeg_version {
                 Ok(v) => ui.weak(v),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, crate::i18n::Msg::plain(e.as_str()).shown()),
+                Err(e) => ui.colored_label(ui.visuals().error_fg_color, e.shown()),
             };
             ui.end_row();
             let r = &mut self.draft.replay;
@@ -1107,6 +1111,7 @@ impl SettingsWindow {
                     ui.end_row();
                 }
             });
+            scroll_to_focused(ui);
         });
     }
 
@@ -1134,7 +1139,11 @@ impl SettingsWindow {
                     egui::ScrollArea::vertical().id_salt("stream-tab").max_height(height).show(ui, |ui| {
                         self.stream(ui, registry);
                         ui.add_space(12.0);
-                        self.pause_screen(ui, &mut out);
+                        let asked = self.pause_screen(ui, &mut out);
+                        scroll_to_focused(ui);
+                        if let Some(field) = asked {
+                            ui.scroll_to_rect(field, Some(egui::Align::Center));
+                        }
                     });
                 }
                 Tab::Output => self.output(ui, registry, &mut out),
