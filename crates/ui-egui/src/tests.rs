@@ -971,6 +971,36 @@ fn tab_scrolls_each_dock_to_the_focused_row() {
 }
 
 #[test]
+fn a_long_name_is_cut_before_the_controls_of_its_audio_row() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    let long = "Microphone on the second input of the studio rack, left and right ".repeat(2);
+    let long = long.trim();
+    run(&mut a, &ctx, "source.rename", json!({"source": "Microphone", "name": long})).unwrap();
+    run(&mut a, &ctx, "dock.app_audio", json!({})).unwrap();
+    // English, and a language that runs from right to left.
+    for (language, rtl) in [("en", false), ("he", true)] {
+        a.set_language(language);
+        for _ in 0..2 {
+            frame_texts(&mut a, &ctx, vec![]);
+        }
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        for name in ["mixer", "app_audio"] {
+            let dock = dock_rect(&a, &ctx, name);
+            let row = shown.iter().find(|(t, r)| t == long && dock.x_range().contains(r.center().x)).map(|(_, r)| *r);
+            let Some(row) = row else { panic!("{language}: the name is not in {name}: {shown:?}") };
+            let gain = shown.iter().find(|(t, r)| t.contains("0.0") && dock.contains(r.center()) && row.y_range().contains(r.center().y));
+            let Some((_, gain)) = gain else { panic!("{language}: no gain beside the name in {name}: {shown:?}") };
+            assert!(dock.contains_rect(row) && dock.contains_rect(*gain), "{language}, {name}: {row:?} and {gain:?} in {dock:?}");
+            let gap = if rtl { row.left() - gain.right() } else { gain.left() - row.right() };
+            assert!(gap >= 4.0, "{language}, {name}: the name {row:?} ends before the gain {gain:?}");
+            assert!(row.width() > gain.width(), "{language}, {name}: the start of the name is readable: {row:?}");
+        }
+    }
+    a.set_language("en");
+}
+
+#[test]
 fn tab_scrolls_the_windows_to_the_focused_field() {
     // Room for each window, whose list is then too short for its fields.
     let size = egui::vec2(1280.0, 560.0);

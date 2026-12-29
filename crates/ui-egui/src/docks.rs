@@ -452,6 +452,12 @@ fn fader_zero_x(r: Rect) -> f32 {
     r.left() + inset + t * (r.width() - 2.0 * inset)
 }
 
+/// An audio row's name in the room its controls leave, cut with an ellipsis when it is longer. The
+/// row is laid out from the reading end, with its controls added before the name.
+fn row_name(ui: &mut Ui, name: RichText) -> egui::Response {
+    ui.with_layout(craft_ui::direction::row(ui), |ui| ui.add(egui::Label::new(name).truncate())).inner
+}
+
 /// A volume slider from the meter floor to [`MAX_GAIN_DB`] of boost, with a mark under its rail
 /// at 0 dB. Returns the slider's response and the gain it was moved to.
 fn volume_slider(ui: &mut Ui, gain: f32, enabled: bool) -> (egui::Response, f32) {
@@ -488,7 +494,6 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
                 m.update(l, st.dt);
             }
             craft_ui::direction::horizontal(ui, |ui| {
-                ui.label(RichText::new(&s.name).strong());
                 ui.with_layout(craft_ui::direction::trailing(ui), |ui| {
                     icons::menu(ui, Icon::Gear, tl!("Audio source actions"), |ui| {
                         if ui.button(tid!("selection.properties", "Properties…")).clicked() {
@@ -513,6 +518,7 @@ pub fn mixer(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<Ac
                         acts.push(Act::run("source.mute", json!({"source": s.id, "muted": !s.audio.muted})));
                     }
                     ui.monospace(gain_text(s.audio.gain));
+                    row_name(ui, RichText::new(&s.name).strong());
                 });
             });
             if let Some(e) = studio.source_error_message(s.id) {
@@ -712,14 +718,6 @@ pub fn app_audio(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Ve
                         acts.push(Act::run("app_audio.route", json!({"app": app, "routed": on})));
                     }
                 }
-                let mut name = RichText::new(&lane.name).strong();
-                if gray {
-                    name = name.color(ui.visuals().weak_text_color());
-                }
-                let r = ui.label(name);
-                if lane.kind == LaneKind::Application && !lane.running {
-                    let _ = r.on_hover_text(tl!("This application is not running."));
-                }
                 ui.with_layout(craft_ui::direction::trailing(ui), |ui| {
                     lane_menu(ui, lane, acts);
                     if let Some(s) = lane.source {
@@ -732,6 +730,14 @@ pub fn app_audio(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Ve
                             acts.push(Act::run("source.mute", json!({"source": s, "muted": !lane.muted})));
                         }
                         ui.monospace(gain_text(lane.gain));
+                    }
+                    let mut name = RichText::new(&lane.name).strong();
+                    if gray {
+                        name = name.color(ui.visuals().weak_text_color());
+                    }
+                    let r = row_name(ui, name);
+                    if lane.kind == LaneKind::Application && !lane.running {
+                        let _ = r.on_hover_text(tl!("This application is not running."));
                     }
                 });
             });
