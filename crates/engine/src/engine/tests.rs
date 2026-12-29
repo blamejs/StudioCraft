@@ -1078,10 +1078,18 @@ fn application_audio_queries_list_apps_and_captures_without_changing_anything() 
     });
     let cap = discovery.open_capture(browser, craft_app_audio::Target { pid: 41 }, on_data).unwrap();
     assert!(gap_counted.recv_timeout(wait).is_ok(), "the gap arrived");
+    // A second capture: the status adds up the runs both feeds dropped and inserted.
+    let player = craft_app_audio::AppKey::from_exe("player.exe").unwrap();
+    let other = discovery.open_capture(player, craft_app_audio::Target { pid: 40 }, Box::new(|_, _| {})).unwrap();
+    cap.set_drift_runs(3, 2);
+    other.set_drift_runs(10, 20);
     let status = run(&mut e, "app_audio.status", json!({})).unwrap();
     assert_eq!(status.result["discontinuities"], 1, "{}", status.result);
     assert_eq!(status.result["running"][0]["discontinuities"], 1, "{}", status.result);
-    drop(cap);
+    assert_eq!([&status.result["drift_drops"], &status.result["drift_inserts"]], [13, 22], "{}", status.result);
+    let running = &status.result["running"][0];
+    assert_eq!([&running["drift_drops"], &running["drift_inserts"]], [3, 2], "{}", status.result);
+    drop((cap, other));
     assert!(run(&mut e, "app_audio.list", json!({"app": "x"})).is_err(), "the list takes no parameters");
     fake.set_support(craft_app_audio::Support::no("needs a newer system"));
     let none = run(&mut e, "app_audio.list", json!({})).unwrap();

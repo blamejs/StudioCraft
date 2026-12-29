@@ -312,7 +312,8 @@ in the Sources dock note that the device runs more than 0.1% fast and short quie
 audio are dropped, or that it runs more than 0.1% slow and they are lengthened, from the latest
 runs. The note goes away five minutes after the last run. The note gives only the direction; the
 log records how many runs the source has dropped and inserted, at most once a minute. A device opened again starts both counts
-at zero.
+at zero. For application audio capture, the device is the one the application plays on, a new
+capture of the application starts both counts at zero, and `app_audio.status` reports them.
 
 The mixer also makes six mix tracks, numbered 1 to 6. Each source with audio is assigned to any
 of them, and a new source goes to all six. A track holds the sources assigned to it at their

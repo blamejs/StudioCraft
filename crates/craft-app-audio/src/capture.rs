@@ -100,6 +100,8 @@ pub struct CaptureShared {
     changed: Condvar,
     feed_dropped: AtomicU64,
     feed_starved: AtomicU64,
+    drift_drops: AtomicU64,
+    drift_inserts: AtomicU64,
     /// The owner let go of the capture before its thread ended.
     abandoned: AtomicBool,
     /// The capture still counts against [`crate::MAX_CAPTURES`] in `count`.
@@ -124,6 +126,8 @@ impl CaptureShared {
             changed: Condvar::new(),
             feed_dropped: AtomicU64::new(0),
             feed_starved: AtomicU64::new(0),
+            drift_drops: AtomicU64::new(0),
+            drift_inserts: AtomicU64::new(0),
             abandoned: AtomicBool::new(false),
             counted: AtomicBool::new(true),
             count,
@@ -245,6 +249,8 @@ impl CaptureShared {
             discontinuities: self.discontinuities.load(Ordering::Relaxed),
             dropped_blocks: self.feed_dropped.load(Ordering::Relaxed),
             pool_exhausted: self.feed_starved.load(Ordering::Relaxed),
+            drift_drops: self.drift_drops.load(Ordering::Relaxed),
+            drift_inserts: self.drift_inserts.load(Ordering::Relaxed),
         }
     }
 }
@@ -263,6 +269,10 @@ pub struct CaptureStatus {
     pub dropped_blocks: u64,
     /// Blocks the app's feed had to allocate because its block pool was empty.
     pub pool_exhausted: u64,
+    /// Short runs of audio the app's feed dropped to keep a fast device in step.
+    pub drift_drops: u64,
+    /// Short runs of audio the app's feed inserted to keep a slow device in step.
+    pub drift_inserts: u64,
 }
 
 /// One application's capture. Dropping it asks the capture thread to stop and hands the thread
@@ -335,6 +345,13 @@ impl AppCapture {
     pub fn set_feed_counters(&self, dropped_blocks: u64, pool_exhausted: u64) {
         self.shared.feed_dropped.store(dropped_blocks, Ordering::Relaxed);
         self.shared.feed_starved.store(pool_exhausted, Ordering::Relaxed);
+    }
+
+    /// Record the runs of audio the app's feed dropped and inserted to keep in step, for
+    /// [`crate::Discovery::captures`].
+    pub fn set_drift_runs(&self, drops: u64, inserts: u64) {
+        self.shared.drift_drops.store(drops, Ordering::Relaxed);
+        self.shared.drift_inserts.store(inserts, Ordering::Relaxed);
     }
 }
 
