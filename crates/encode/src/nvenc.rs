@@ -14,8 +14,9 @@
 use craft_gpu_interop::{ExportFrame, ExportRing, Fallback, Feed};
 use craft_hwenc_native::Codec as NativeCodec;
 use craft_hwenc_native::nvenc::{Config, Encoder as Core, Error};
+use studiocraft_media::message;
 use studiocraft_model::{Settings, SettingsSchema};
-use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, Packet, Plugin, PluginError, VideoParams, VideoSession};
+use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, Message, Packet, Plugin, PluginError, VideoParams, VideoSession};
 
 use crate::hardware::{self, Hardware, Tested, Tests, packets};
 pub use crate::hardware::{QUALITY, SessionError};
@@ -57,8 +58,8 @@ impl Nvenc {
     pub fn try_session(&self, params: &VideoParams) -> Result<NvencSession, SessionError> {
         let cfg = config(self.codec, params).map_err(SessionError::Other)?;
         let core = Core::new(&cfg).map_err(|e| match e {
-            Error::Busy(why) => SessionError::Busy(format!("{} has no free encoding session: {why}", self.name())),
-            e => SessionError::Other(self.error(e)),
+            Error::Busy(why) => SessionError::Busy(hardware::no_free_session(self.name(), why)),
+            e => SessionError::Other(hardware::not_opened(self.name(), e)),
         })?;
         LAST_TEST.opened(self.codec);
         Ok(NvencSession { core, name: self.name(), shared: None })
@@ -80,22 +81,23 @@ impl Nvenc {
 
     fn open_on(&self, params: &VideoParams, ring: &std::sync::Arc<ExportRing>) -> Result<NvencSession, PluginError> {
         if (ring.width(), ring.height()) != (params.width, params.height) {
-            return Err(PluginError::Unavailable(format!(
-                "{} was opened for {}x{} frames, and the compositor's are {}x{}",
-                self.name(),
-                params.width,
-                params.height,
-                ring.width(),
-                ring.height()
-            )));
+            let m = message!(
+                "{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}",
+                width = params.width,
+                height = params.height,
+                ring_width = ring.width(),
+                ring_height = ring.height()
+            );
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))));
         }
         let cfg = config(self.codec, params)?;
         #[cfg(target_os = "windows")]
         {
             let Some(device) = ring.device() else {
-                return Err(PluginError::Unavailable(format!("{} has no graphics device to take frames from", self.name())));
+                let m = message!("{encoder} has no graphics device to take frames from");
+                return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))));
             };
-            let core = Core::on_d3d11(&cfg, &device).map_err(|e| self.error(e))?;
+            let core = Core::on_d3d11(&cfg, &device).map_err(|e| hardware::not_opened(self.name(), e))?;
             LAST_TEST.opened(self.codec);
             Ok(NvencSession {
                 core,
@@ -106,16 +108,8 @@ impl Nvenc {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = cfg;
-            Err(PluginError::Unavailable(format!("{} takes frames on the GPU only on Windows", self.name())))
-        }
-    }
-
-    fn error(&self, e: Error) -> PluginError {
-        match e {
-            Error::NoDevice(why) => PluginError::Unavailable(format!("{} cannot run on this system: {why}", self.name())),
-            Error::Busy(why) => PluginError::Unavailable(format!("{} has no free encoding session: {why}", self.name())),
-            Error::Unsupported(why) => PluginError::Unavailable(format!("{} cannot encode this video: {why}", self.name())),
-            Error::Failed(why) => PluginError::Failed(format!("{} could not start: {why}", self.name())),
+            let m = message!("{encoder} takes frames on the GPU only on Windows");
+            Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))))
         }
     }
 }
@@ -206,7 +200,7 @@ struct Shared {
     feed: Feed,
     /// The first failure to encode a frame of the ring. No frame is submitted after it, and the
     /// flush reports it, since the frame the encoder could not read is lost.
-    failed: Option<String>,
+    failed: Option<Message>,
 }
 
 impl NvencSession {
@@ -221,24 +215,25 @@ impl NvencSession {
     fn encode_ready(&mut self, out: &mut Vec<Packet>) -> Result<(), PluginError> {
         let Some(shared) = &mut self.shared else { return Ok(()) };
         if let Some(e) = &shared.failed {
-            return Err(PluginError::Failed(e.clone()));
+            return Err(PluginError::Message(e.clone()));
         }
         if shared.ring.fallback() == Some(Fallback::DeviceRemoved) {
-            return Err(PluginError::Failed(format!("{} stopped: {}", self.name, Fallback::DeviceRemoved)));
+            return Err(PluginError::Message(hardware::stopped(self.name, Fallback::DeviceRemoved.to_string())));
         }
         while let Some((frame, pts)) = shared.feed.take_ready() {
             let Some(texture) = shared.ring.texture(frame.slot()) else {
                 shared.ring.refuse(Fallback::NoEncoder);
-                return Err(PluginError::Failed(format!("{} was given a frame outside its ring", self.name)));
+                let m = message!("{encoder} was given a frame outside its ring");
+                return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
             };
             let ps = match self.core.encode_texture(&texture, pts) {
                 Ok(ps) => ps,
                 Err(e) => {
                     // The compositor reads its frames back through memory again.
                     shared.ring.refuse(Fallback::NoEncoder);
-                    let e = format!("{} stopped: {e}", self.name);
+                    let e = hardware::stopped(self.name, e.to_string());
                     shared.failed = Some(e.clone());
-                    return Err(PluginError::Failed(e));
+                    return Err(PluginError::Message(e));
                 }
             };
             // The encoder gives one packet per picture, in the order it took them.
@@ -263,22 +258,26 @@ impl VideoSession for NvencSession {
         if self.shared.is_some() {
             // Once its ring records a fallback, the output opens a session with
             // `Nvenc::session` for the frames the compositor reads back.
-            return Err(PluginError::Unavailable(format!("{} takes its frames on the GPU; frames in memory need a new session", self.name)));
+            let m = message!("{encoder} takes its frames on the GPU; frames in memory need a new session");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         }
-        let ps = self.core.encode(nv12, pts).map_err(|e| PluginError::Failed(format!("{} stopped: {e}", self.name)))?;
+        let ps = self.core.encode(nv12, pts).map_err(|e| PluginError::Message(hardware::stopped(self.name, e.to_string())))?;
         packets(out, ps);
         Ok(())
     }
 
     fn encode_shared(&mut self, frame: ExportFrame, pts: i64, out: &mut Vec<Packet>) -> Result<(), PluginError> {
         let Some(shared) = &mut self.shared else {
-            return Err(PluginError::Unavailable(format!("{} takes its frames from memory", self.name)));
+            let m = message!("{encoder} takes its frames from memory");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         };
         if frame.ring().id() != shared.ring.id() {
-            return Err(PluginError::Failed(format!("{} was given a frame of another ring", self.name)));
+            let m = message!("{encoder} was given a frame of another ring");
+            return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
         }
         if !shared.feed.accepts(&frame) {
-            return Err(PluginError::Failed(format!("{} was given a frame it was given before", self.name)));
+            let m = message!("{encoder} was given a frame it was given before");
+            return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
         }
         // A frame beyond the ring's textures replaces the oldest one waiting, which is not encoded.
         let _ = shared.feed.offer(frame, pts);
@@ -292,7 +291,8 @@ impl VideoSession for NvencSession {
         {
             // The compositor reads its frames back through memory again.
             shared.ring.refuse(Fallback::NoEncoder);
-            return Err(PluginError::Unavailable(format!("{} holds more pictures than the graphics ring has", self.name)));
+            let m = message!("{encoder} holds more pictures than the graphics ring has");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         }
         Ok(())
     }
@@ -311,7 +311,7 @@ impl VideoSession for NvencSession {
             failed = self.encode_ready(out).err();
         }
         // The encoder is drained after a failure too: a packet it already read comes out here.
-        let flushed = self.core.flush().map_err(|e| PluginError::Failed(format!("{} lost its last frames: {e}", self.name)));
+        let flushed = self.core.flush().map_err(|e| hardware::lost_last_frames(self.name, &e));
         if let Some(e) = failed {
             if let Ok(ps) = flushed {
                 packets(out, ps);
@@ -323,7 +323,8 @@ impl VideoSession for NvencSession {
         // still written.
         let lost = self.shared.as_mut().map_or(0, |s| s.feed.drain());
         if lost > 0 {
-            return Err(PluginError::Failed(format!("{} lost its last {lost} frames: their copies did not finish", self.name)));
+            let m = message!("{encoder} lost its last {frames} frames: their copies did not finish", frames = lost);
+            return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
         }
         Ok(())
     }
@@ -424,7 +425,7 @@ mod tests {
     fn without_a_gpu_opening_is_an_error_and_with_one_frames_come_back_in_order() {
         let mut s = match Nvenc::HEVC.open(&Settings::new(), &params(RateControl::Quality(23))) {
             Ok(s) => s,
-            Err(PluginError::Unavailable(why)) => return assert!(why.starts_with("NVIDIA NVENC HEVC (built in)"), "{why}"),
+            Err(PluginError::Unavailable(why)) => return assert!(why.to_string().starts_with("NVIDIA NVENC HEVC (built in)"), "{why}"),
             Err(e) => panic!("{e}"),
         };
         assert!(!s.codec_private().is_empty());

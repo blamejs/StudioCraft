@@ -2591,7 +2591,7 @@ fn output_status(o: &studiocraft_studio::OutputState) -> String {
         (OutputStatus::Starting, _) => tl!("Starting…").to_string(),
         (OutputStatus::Running, _) => tl!("Running").to_string(),
         (OutputStatus::Stopped, _) => tl!("Stopped").to_string(),
-        (OutputStatus::Failed(e), _) => craft_i18n::fmt(tl!("Failed: {error}"), &[("error", e)]),
+        (OutputStatus::Failed(e), _) => craft_i18n::fmt(tl!("Failed: {error}"), &[("error", &i18n::Msg::from(e.clone()).shown())]),
     }
 }
 
