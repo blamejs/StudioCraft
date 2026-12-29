@@ -803,7 +803,7 @@ fn unpremultiply_restores_straight_alpha() {
 #[test]
 fn the_capture_queue_refuses_a_request_when_full() {
     let shared = RenderShared::default();
-    let request = || CaptureRequest { view: View::Program, reply: std::sync::mpsc::sync_channel(1).0, done: None };
+    let request = || CaptureRequest { view: View::Program, reply: std::sync::mpsc::sync_channel(1).0, done: None, waiter: None };
     for _ in 0..CAPTURE_SLOTS {
         assert!(shared.captures.push(request()).is_ok());
     }
@@ -819,8 +819,8 @@ fn a_frame_answers_waiting_captures() {
     shared.plan.publish(Arc::new(Plan { program, ..Plan::default() }));
     let (program_tx, program_rx) = std::sync::mpsc::sync_channel(1);
     let (preview_tx, preview_rx) = std::sync::mpsc::sync_channel(1);
-    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: program_tx, done: None }).is_ok());
-    assert!(shared.captures.push(CaptureRequest { view: View::Preview, reply: preview_tx, done: None }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: program_tx, done: None, waiter: None }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Preview, reply: preview_tx, done: None, waiter: None }).is_ok());
     c.run(&shared, Tick(0));
     // A frame drawn while the picture is read back does not change it.
     let green = solid([0, 255, 0, 255], 32, 16);
@@ -839,7 +839,7 @@ fn a_frame_does_not_wait_for_a_capture_to_be_read_back() {
     let mut c = noop_compositor(32, 16);
     let shared = RenderShared::default();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None, waiter: None }).is_ok());
     c.run(&shared, Tick(0));
     assert_eq!(rx.try_recv().err(), Some(std::sync::mpsc::TryRecvError::Empty), "the frame returned before the picture was read back");
     // The next frames are drawn while the read-back is outstanding.
@@ -858,7 +858,7 @@ fn a_capture_request_is_done_once_a_frame_takes_it_from_the_queue() {
     let mut answers = Vec::new();
     for _ in 0..CAPTURE_SLOTS {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None }).is_ok());
+        assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None, waiter: None }).is_ok());
         answers.push(rx);
     }
     c.run(&shared, Tick(0));
@@ -869,7 +869,7 @@ fn a_capture_request_is_done_once_a_frame_takes_it_from_the_queue() {
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let (done, pending) = std::sync::mpsc::sync_channel(1);
-    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: Some(done) }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: Some(done), waiter: None }).is_ok());
     // The caller stopped waiting for the picture.
     drop(rx);
     c.run(&shared, ms(33));
@@ -880,6 +880,62 @@ fn a_capture_request_is_done_once_a_frame_takes_it_from_the_queue() {
 }
 
 #[test]
+fn a_capture_whose_caller_gave_up_is_dropped_without_a_copy() {
+    use std::sync::mpsc::TryRecvError;
+    let mut c = noop_compositor(32, 16);
+    let shared = RenderShared::default();
+    let ask = |waiter: &Arc<()>| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (done, pending) = std::sync::mpsc::sync_channel(1);
+        let request = CaptureRequest { view: View::Program, reply: tx, done: Some(done), waiter: Some(Arc::downgrade(waiter)) };
+        assert!(shared.captures.push(request).is_ok());
+        (rx, pending)
+    };
+    let (gone, waiting) = (Arc::new(()), Arc::new(()));
+    let (_, given_up) = ask(&gone);
+    let (answer, _) = ask(&waiting);
+    drop(gone);
+    c.run(&shared, Tick(0));
+    assert_eq!(given_up.try_recv(), Err(TryRecvError::Disconnected), "the request given up no longer holds its place in the queue");
+    assert!(shared.captures.is_empty());
+    let copied = c.reads.len();
+    c.finish(&shared.readback_lost);
+    let shot = answer.try_recv().unwrap().unwrap();
+    assert_eq!((shot.width, shot.height), (32, 16));
+    assert_eq!(copied, 1, "only the picture somebody waits for is copied");
+}
+
+#[test]
+fn a_capture_whose_caller_gave_up_while_the_frame_was_drawn_is_not_copied() {
+    let mut c = noop_compositor(32, 16);
+    let (gone, waiting) = (Arc::new(()), Arc::new(()));
+    for waiter in [&gone, &waiting] {
+        let reply = std::sync::mpsc::sync_channel(1).0;
+        c.waiting.push(CaptureRequest { view: View::Program, reply, done: None, waiter: Some(Arc::downgrade(waiter)) });
+    }
+    drop(gone);
+    c.copy_captures();
+    assert!(c.waiting.is_empty());
+    assert_eq!(c.reads.len(), 1, "only the picture somebody waits for is copied");
+}
+
+#[test]
+fn a_picture_read_back_after_its_caller_gave_up_is_not_converted() {
+    let mut c = noop_compositor(32, 16);
+    let shared = RenderShared::default();
+    let waiter = Arc::new(());
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let request = CaptureRequest { view: View::Program, reply: tx, done: None, waiter: Some(Arc::downgrade(&waiter)) };
+    assert!(shared.captures.push(request).is_ok());
+    c.run(&shared, Tick(0));
+    let read = &c.reads[0];
+    let err = read.answer(READ_FAILED).unwrap().unwrap_err();
+    assert!(err.to_string().contains("could not be read back"), "{err}");
+    drop(waiter);
+    assert_eq!(read.answer(READ_MAPPED).map(|a| a.is_ok()), None, "nobody waits for an answer");
+}
+
+#[test]
 fn a_read_back_that_does_not_report_holds_its_slot_until_it_times_out() {
     use std::sync::mpsc::TryRecvError;
     let mut c = noop_compositor(32, 16);
@@ -887,7 +943,7 @@ fn a_read_back_that_does_not_report_holds_its_slot_until_it_times_out() {
     let mut answers = Vec::new();
     let mut ask = |shared: &RenderShared| {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let queued = shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None }).is_ok();
+        let queued = shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None, waiter: None }).is_ok();
         if queued {
             answers.push(rx);
         }
@@ -930,7 +986,7 @@ fn the_read_back_wait_starts_after_the_frame_that_copied_the_picture() {
     let mut c = noop_compositor(32, 16);
     let shared = RenderShared::default();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None, waiter: None }).is_ok());
     c.run(&shared, Tick(0));
     for read in &mut c.reads {
         read.state = Arc::new(AtomicU8::new(READ_PENDING));
@@ -958,7 +1014,7 @@ fn a_lost_device_answers_captures_with_an_error_and_takes_no_new_targets() {
     assert!(gpu.is_lost());
     shared.canvas.publish((64, 32));
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None }).is_ok());
+    assert!(shared.captures.push(CaptureRequest { view: View::Program, reply: tx, done: None, waiter: None }).is_ok());
     c.run(&shared, Tick(0));
     let err = rx.try_recv().unwrap().unwrap_err();
     assert!(err.to_string().contains("lost"), "{err}");

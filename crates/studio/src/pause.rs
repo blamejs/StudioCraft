@@ -16,8 +16,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use studiocraft_engine::host::SourceHandle;
 use studiocraft_media::clock::MasterClock;
+use studiocraft_media::message;
 use studiocraft_model::{PauseAtZero, PauseSettings, Settings, SourceId, Transform, Vec2};
-use studiocraft_plugin::Registry;
+use studiocraft_plugin::{Message, Registry};
 use studiocraft_render::{ItemDesc, SceneDesc};
 
 /// The ids the pause screen's layer threads start under. The compositor draws the layers under
@@ -93,7 +94,7 @@ pub fn media_extensions(registry: &Registry) -> Vec<String> {
 
 /// The plug-in that shows `path`: `image` for a picture, `media` for a video or a picture type that
 /// can be animated. An error for a file type neither takes, or one that holds sound only.
-pub(crate) fn media_kind(registry: &Registry, path: &str) -> Result<&'static str, String> {
+pub(crate) fn media_kind(registry: &Registry, path: &str) -> Result<&'static str, Message> {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if ANIMATED.contains(&ext.as_str()) && extensions_of(registry, "media").contains(&ext) {
         Ok("media")
@@ -102,8 +103,13 @@ pub(crate) fn media_kind(registry: &Registry, path: &str) -> Result<&'static str
     } else if !ext.is_empty() && !SOUND_ONLY.contains(&ext.as_str()) && extensions_of(registry, "media").contains(&ext) {
         Ok("media")
     } else {
-        Err(format!("`{path}` is not a picture or video file the pause screen can show"))
+        Err(message!("`{path}` is not a picture or video file the pause screen can show", path = path))
     }
+}
+
+/// Start a layer's thread, or say why it could not start.
+fn start_layer(registry: &Registry, clock: MasterClock, id: SourceId, kind: &str, settings: Settings) -> Result<SourceHandle, Message> {
+    SourceHandle::spawn(id, registry.source(kind)?, settings, clock).map_err(|e| message!("no thread for the pause screen: {error}", error = e))
 }
 
 /// What reaching zero asks of the studio.
@@ -226,13 +232,13 @@ pub(crate) struct Layers {
     media_settings: Option<(&'static str, Settings)>,
     text_settings: Settings,
     /// The last media error the user was told about.
-    told: Option<String>,
+    told: Option<Message>,
     /// Why the picture or video could not start.
-    media_failed: Option<String>,
+    media_failed: Option<Message>,
     /// The last countdown text error the user was told about.
-    told_text: Option<String>,
+    told_text: Option<Message>,
     /// Why the countdown text's thread could not start.
-    text_failed: Option<String>,
+    text_failed: Option<Message>,
     /// The settings the screen is drawn with: how the media is fitted and where the text goes.
     pub look: PauseSettings,
 }
@@ -241,24 +247,20 @@ impl Layers {
     /// Start the layers for `s` on a `canvas`, with the countdown text `text`. A picture or video
     /// that could not start is left out, with the reason in the returned list; a countdown text
     /// that could not start is reported by [`Layers::untold_errors`]. Without the background
-    /// there are no layers.
+    /// there are no layers, only the reason it could not start.
     pub fn start(
         registry: &Registry,
         clock: MasterClock,
         s: &PauseSettings,
         canvas: (u32, u32),
         text: Option<&str>,
-    ) -> (Option<Layers>, Vec<String>) {
+    ) -> (Result<Layers, Message>, Vec<Message>) {
         let mut problems = Vec::new();
-        let spawn = |id: SourceId, kind: &str, settings: Settings, problems: &mut Vec<String>| {
-            let started = registry
-                .source(kind)
-                .map_err(|e| e.to_string())
-                .and_then(|p| SourceHandle::spawn(id, p, settings, clock).map_err(|e| format!("no thread for the pause screen: {e}")));
-            started.map_err(|e| problems.push(e)).ok()
-        };
         let background_settings = background_settings(s, canvas);
-        let Some(background) = spawn(BACKGROUND, "color", background_settings.clone(), &mut problems) else { return (None, problems) };
+        let background = match start_layer(registry, clock, BACKGROUND, "color", background_settings.clone()) {
+            Ok(h) => h,
+            Err(e) => return (Err(e), problems),
+        };
         let mut layers = Layers {
             background,
             media: None,
@@ -274,11 +276,11 @@ impl Layers {
         };
         layers.set_media(registry, clock, &s.media, &mut problems);
         layers.set_text(registry, clock, s, canvas, text);
-        (Some(layers), problems)
+        (Ok(layers), problems)
     }
 
     /// Show `path` (none when empty), starting its thread again only when it changed.
-    pub fn set_media(&mut self, registry: &Registry, clock: MasterClock, path: &str, problems: &mut Vec<String>) {
+    pub fn set_media(&mut self, registry: &Registry, clock: MasterClock, path: &str, problems: &mut Vec<Message>) {
         let (wanted, mut failed) = if path.is_empty() {
             (None, None)
         } else {
@@ -290,14 +292,9 @@ impl Layers {
         if failed.is_none() && self.media_failed.is_none() && wanted == self.media_settings {
             return;
         }
-        self.media = wanted.as_ref().and_then(|(kind, settings)| {
-            registry
-                .source(kind)
-                .map_err(|e| e.to_string())
-                .and_then(|p| SourceHandle::spawn(MEDIA, p, settings.clone(), clock).map_err(|e| format!("no thread for the pause screen: {e}")))
-                .map_err(|e| failed = Some(e))
-                .ok()
-        });
+        self.media = wanted
+            .as_ref()
+            .and_then(|(kind, settings)| start_layer(registry, clock, MEDIA, kind, settings.clone()).map_err(|e| failed = Some(e)).ok());
         self.media_settings = wanted.filter(|_| self.media.is_some());
         // A failure to start is told through `problems` now, and reported by `media_error`.
         self.told.clone_from(&failed);
@@ -322,11 +319,7 @@ impl Layers {
         match &self.text {
             Some(h) => h.update(settings.clone()),
             None => {
-                let started = registry
-                    .source("text")
-                    .map_err(|e| e.to_string())
-                    .and_then(|p| SourceHandle::spawn(TEXT, p, settings.clone(), clock).map_err(|e| format!("no thread for the pause screen: {e}")));
-                (self.text, self.text_failed) = match started {
+                (self.text, self.text_failed) = match start_layer(registry, clock, TEXT, "text", settings.clone()) {
                     Ok(h) => (Some(h), None),
                     Err(e) => (None, Some(e)),
                 };
@@ -345,18 +338,18 @@ impl Layers {
     }
 
     /// The media's error, if it is not showing.
-    pub fn media_error(&self) -> Option<String> {
-        self.media.as_ref().and_then(SourceHandle::error).or_else(|| self.media_failed.clone())
+    pub fn media_error(&self) -> Option<Message> {
+        self.media.as_ref().and_then(SourceHandle::error_message).or_else(|| self.media_failed.clone())
     }
 
     /// The countdown text's error, if it is not showing.
-    pub fn text_error(&self) -> Option<String> {
-        self.text.as_ref().and_then(SourceHandle::error).or_else(|| self.text_failed.clone())
+    pub fn text_error(&self) -> Option<Message> {
+        self.text.as_ref().and_then(SourceHandle::error_message).or_else(|| self.text_failed.clone())
     }
 
     /// The errors of the media and of the countdown text the user has not been told about yet,
     /// each with the notice that tells it.
-    pub fn untold_errors(&mut self) -> Vec<(&'static str, String)> {
+    pub fn untold_errors(&mut self) -> Vec<(&'static str, Message)> {
         let (media, text) = (self.media_error(), self.text_error());
         let media = untold(&mut self.told, media).map(|e| (MEDIA_NOTICE, e));
         let text = untold(&mut self.told_text, text).map(|e| (TEXT_NOTICE, e));
@@ -417,7 +410,7 @@ impl Layers {
 
 /// `now`, when it is an error other than the one in `told`, which it replaces. The same error
 /// repeated by each retry is told once; an error after the media showed again is told again.
-fn untold(told: &mut Option<String>, now: Option<String>) -> Option<String> {
+fn untold(told: &mut Option<Message>, now: Option<Message>) -> Option<Message> {
     if now.is_none() {
         *told = None;
         return None;
@@ -595,11 +588,12 @@ mod tests {
     #[test]
     fn a_media_error_is_told_once_until_the_media_shows_again() {
         let mut told = None;
-        assert_eq!(untold(&mut told, Some("gone".into())).as_deref(), Some("gone"));
-        assert_eq!(untold(&mut told, Some("gone".into())), None, "each retry repeats it");
-        assert_eq!(untold(&mut told, Some("bad".into())).as_deref(), Some("bad"), "a new error is told");
+        let (gone, bad) = (Some(Message::plain("gone")), Some(Message::plain("bad")));
+        assert_eq!(untold(&mut told, gone.clone()), gone);
+        assert_eq!(untold(&mut told, gone), None, "each retry repeats it");
+        assert_eq!(untold(&mut told, bad.clone()), bad, "a new error is told");
         assert_eq!(untold(&mut told, None), None);
-        assert_eq!(untold(&mut told, Some("bad".into())).as_deref(), Some("bad"), "after the media showed again");
+        assert_eq!(untold(&mut told, bad.clone()), bad, "after the media showed again");
     }
 
     #[test]
@@ -608,7 +602,7 @@ mod tests {
         let s = PauseSettings { media: String::new(), fit: FitMode::Fill, ..PauseSettings::default() };
         let (layers, problems) = Layers::start(&reg, MasterClock::new(), &s, (1280, 720), None);
         assert!(problems.is_empty(), "{problems:?}");
-        let Some(mut layers) = layers else { panic!("no layers") };
+        let mut layers = layers.unwrap();
         let scene = layers.scene((1280, 720), |_| false);
         assert_eq!(scene.items.len(), 1, "only the background without media or text");
         assert_eq!(scene.items[0].source, BACKGROUND);
@@ -616,7 +610,8 @@ mod tests {
         // An unknown file type is refused without stopping the screen.
         let mut problems = Vec::new();
         layers.set_media(&reg, MasterClock::new(), "notes.txt", &mut problems);
-        assert_eq!(problems.len(), 1);
+        let refused = message!("`{path}` is not a picture or video file the pause screen can show", path = "notes.txt");
+        assert_eq!(problems, [refused], "the reason keeps the file's name apart");
         assert!(layers.media.is_none());
         assert_eq!(layers.media_error(), problems.first().cloned(), "the status reports why");
         assert!(layers.untold_errors().is_empty(), "the problem was told when it was returned");
@@ -647,11 +642,11 @@ mod tests {
         let s = PauseSettings::default();
         let (layers, problems) = Layers::start(&reg, MasterClock::new(), &s, (1280, 720), Some("Back in 5:00"));
         assert!(problems.is_empty(), "{problems:?}");
-        let Some(mut layers) = layers else { panic!("no layers") };
+        let mut layers = layers.unwrap();
         assert!(layers.text_error().is_some());
         let told = layers.untold_errors();
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert_eq!(told[0].0, TEXT_NOTICE);
+        let unknown = message!("no {kind} plug-in has the id `{id}`", id = "text").with("kind", Message::plain("source"));
+        assert_eq!(told, [(TEXT_NOTICE, unknown)]);
         assert!(layers.untold_errors().is_empty(), "the same error is told once");
         // The same text does not try again; a new text does, and fails the same way.
         layers.set_text(&reg, MasterClock::new(), &s, (1280, 720), Some("Back in 4:59"));
@@ -763,7 +758,7 @@ mod tests {
         let s = PauseSettings { media: "clip.mp4".into(), ..PauseSettings::default() };
         let (layers, problems) = Layers::start(&reg, MasterClock::new(), &s, (1280, 720), None);
         assert!(problems.is_empty(), "{problems:?}");
-        let Some(layers) = layers else { panic!("no layers") };
+        let layers = layers.unwrap();
         layers.wait_background_shown();
         assert_eq!(heard.recv().unwrap(), "empty");
         (layers, go, heard)

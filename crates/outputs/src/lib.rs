@@ -27,10 +27,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studiocraft_media::audio::PooledBlock;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::video::PooledFrame;
 use studiocraft_model::{Field, FieldKind, PathMode, ReconnectSettings, Settings, SettingsSchema};
-use studiocraft_plugin::{EncoderKind, Output, OutputInstance, OutputJob, OutputStatus, OwnEncoder, Plugin, PluginError, RateControl, Registry};
+use studiocraft_plugin::{
+    EncoderKind, Message, Output, OutputInstance, OutputJob, OutputStatus, OwnEncoder, Plugin, PluginError, RateControl, Registry,
+};
 
 use crate::native::Native;
 pub use crate::stream::{AutoCheck, Streaming, Target};
@@ -69,19 +72,24 @@ pub fn register_all(reg: &mut Registry) -> Result<(), PluginError> {
 /// video encoder the ffmpeg program runs.
 fn codec_args(job: &OutputJob, lossless_audio: Option<&str>) -> Result<Vec<String>, PluginError> {
     if job.video_encoder.kind() != EncoderKind::Video {
-        return Err(PluginError::Failed(format!("{} is not a video encoder", job.video_encoder.name())));
+        return Err(not_a_video_encoder(job));
     }
     let fps = f64::from(job.video.fps_num) / f64::from(job.video.fps_den.max(1));
-    let video = job
-        .video_encoder
-        .ffmpeg()
-        .ok_or_else(|| PluginError::Unavailable(format!("{} does not run inside the ffmpeg program", job.video_encoder.name())))?;
+    let video = job.video_encoder.ffmpeg().ok_or_else(|| {
+        let m = message!("{encoder} does not run inside the ffmpeg program");
+        PluginError::Unavailable(m.with("encoder", Message::plain(job.video_encoder.name())))
+    })?;
     let mut a = video.ffmpeg_args(&job.video_encoder_settings, job.rate, fps)?;
     match lossless_audio {
         Some(codec) => a.extend(["-c:a".to_string(), codec.to_string()]),
         None => a.extend(audio_args(job.audio_bitrate_kbps)),
     }
     Ok(a)
+}
+
+/// The error for a job whose video encoder writes no video.
+pub(crate) fn not_a_video_encoder(job: &OutputJob) -> PluginError {
+    PluginError::Message(message!("{encoder} is not a video encoder").with("encoder", Message::plain(job.video_encoder.name())))
 }
 
 /// The lossless audio codec for a container: FLAC in Matroska, ALAC in MP4 and QuickTime.
@@ -95,7 +103,7 @@ pub fn container_for(path: &Path) -> Result<&'static str, PluginError> {
         Some("mkv") => Ok("matroska"),
         Some("mp4") => Ok("mp4"),
         Some("mov") => Ok("mov"),
-        _ => Err(PluginError::Failed(format!("{} does not end in .mkv, .mp4 or .mov", path.display()))),
+        _ => Err(PluginError::Message(message!("{file} does not end in .mkv, .mp4 or .mov", file = path.display()))),
     }
 }
 
@@ -178,18 +186,17 @@ impl Output for Recording {
         }
         let container = container_for(path)?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| PluginError::Failed(format!("the folder {} could not be created: {e}", dir.display())))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| PluginError::Message(message!("the folder {path} could not be created: {error}", path = dir.display(), error = e)))?;
         }
         let target = path.display().to_string();
         if job.video_encoder.ffmpeg().is_none() {
             if job.video_encoder.kind() != EncoderKind::Video {
-                return Err(PluginError::Failed(format!("{} is not a video encoder", job.video_encoder.name())));
+                return Err(not_a_video_encoder(&job));
             }
             if container != "matroska" {
-                return Err(PluginError::Failed(format!(
-                    "{} records MKV files only; choose MKV as the format in Settings › Output",
-                    job.video_encoder.name()
-                )));
+                let m = message!("{encoder} records MKV files only; choose MKV as the format in Settings › Output");
+                return Err(PluginError::Message(m.with("encoder", Message::plain(job.video_encoder.name()))));
             }
             return Ok(Box::new(Running { backend: Backend::Native(Native::start(&job, path)?), target }));
         }
@@ -240,7 +247,7 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
     };
     let most = craft_packet::MAX_SUBSCRIBERS;
     if list.len() > most {
-        return Err(PluginError::Failed(format!("a stream can have at most {most} destinations, not {}", list.len())));
+        return Err(PluginError::Message(message!("a stream can have at most {most} destinations, not {count}", most = most, count = list.len())));
     }
     list.iter()
         .enumerate()
@@ -349,7 +356,7 @@ pub fn stream_copy(settings: &Settings) -> Result<Option<PathBuf>, PluginError> 
         Some(_) => return Err(PluginError::Failed("the stream's copy setting is not a file name".into())),
     };
     if container_for(&path)? != "matroska" {
-        return Err(PluginError::Failed(format!("the copy of a stream is an MKV file, and {} is not one", path.display())));
+        return Err(PluginError::Message(message!("the copy of a stream is an MKV file, and {file} is not one", file = path.display())));
     }
     Ok(Some(path))
 }

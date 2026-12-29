@@ -22,6 +22,10 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@8529cb7a838df8de64c8010ceb4dab075b9cd1dc
     with:
       timeout-minutes: 90
+      # Ubuntu's Vulkan loader can crash a test program that draws on several threads.
+      command: |
+        . packaging/linux/vulkan-loader.sh
+        cargo xtask ci
       packages: >-
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
         libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers

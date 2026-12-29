@@ -131,7 +131,7 @@ impl Capture {
             None
         } else {
             if !list(kind)?.iter().any(|d| d.id == id) {
-                return Err(PlatformError::NotFound(format!("the audio device \u{201c}{id}\u{201d}")));
+                return Err(super::no_device(id));
             }
             Some(id.to_owned())
         };

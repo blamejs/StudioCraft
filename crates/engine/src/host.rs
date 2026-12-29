@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studiocraft_media::clock::MasterClock;
+use studiocraft_media::message;
 use studiocraft_model::{SceneCollection, Settings, SourceId};
-use studiocraft_plugin::{Pace, Registry, Source, SourceInstance, SourceIo};
+use studiocraft_plugin::{Message, Pace, Registry, Source, SourceInstance, SourceIo};
 
 /// How long a source that failed to start waits before trying again.
 pub const RETRY: Duration = Duration::from_secs(3);
@@ -25,7 +26,7 @@ enum Msg {
 pub struct SourceHandle {
     pub io: SourceIo,
     ctl: Sender<Msg>,
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Option<Message>>>,
     notice: Arc<Mutex<Option<&'static str>>>,
 }
 
@@ -49,8 +50,14 @@ impl SourceHandle {
         let _ = self.ctl.send(Msg::Update(settings));
     }
 
-    /// The last error, if the source is not working. Never waits: a busy lock reads as no news.
+    /// The last error in English, if the source is not working. Never waits: a busy lock reads as
+    /// no news.
     pub fn error(&self) -> Option<String> {
+        self.error_message().map(|e| e.to_string())
+    }
+
+    /// [`SourceHandle::error`] with its values apart, for the interface to translate.
+    pub fn error_message(&self) -> Option<Message> {
         self.error.try_lock().ok().and_then(|e| e.clone())
     }
 
@@ -70,14 +77,14 @@ impl Drop for SourceHandle {
 
 /// What a source thread reports to its [`SourceHandle`].
 struct Status {
-    error: Arc<Mutex<Option<String>>>,
+    error: Arc<Mutex<Option<Message>>>,
     notice: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Status {
     /// The outcome of a call into the instance: its note when it works, or the error. Whoever
     /// waits for the first content on `io` is told of an error once it can be read.
-    fn set(&self, io: &SourceIo, r: Result<Option<&'static str>, String>) {
+    fn set(&self, io: &SourceIo, r: Result<Option<&'static str>, Message>) {
         let failed = r.is_err();
         let (notice, error) = match r {
             Ok(n) => (n, None),
@@ -94,11 +101,11 @@ impl Status {
 }
 
 /// Run `f`, turning a panic into an error message.
-fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, studiocraft_plugin::PluginError>) -> Result<T, String> {
+fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, studiocraft_plugin::PluginError>) -> Result<T, Message> {
     match std::panic::catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err(format!("internal error in {what}")),
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err(Message::plain(format!("internal error in {what}"))),
     }
 }
 
@@ -194,7 +201,7 @@ impl SourceSet {
     /// Start the sources `c` has that are not running, restart those whose kind changed, send
     /// new settings, and stop the ones `c` no longer has. Returns the sources that could not
     /// start, with the reason.
-    pub fn sync(&mut self, c: &SceneCollection, registry: &Registry) -> Vec<(SourceId, String)> {
+    pub fn sync(&mut self, c: &SceneCollection, registry: &Registry) -> Vec<(SourceId, Message)> {
         let mut problems = Vec::new();
         self.running.retain(|id, e| c.source(*id).is_some_and(|s| s.kind == e.kind));
         for s in &c.sources {
@@ -209,7 +216,7 @@ impl SourceSet {
                     let plugin = match registry.source(&s.kind) {
                         Ok(p) => p,
                         Err(e) => {
-                            problems.push((s.id, e.to_string()));
+                            problems.push((s.id, e.into()));
                             continue;
                         }
                     };
@@ -219,7 +226,7 @@ impl SourceSet {
                         Ok(handle) => {
                             self.running.insert(s.id, Entry { kind: s.kind.clone(), settings: s.settings.clone(), handle });
                         }
-                        Err(e) => problems.push((s.id, format!("no thread for the source: {e}"))),
+                        Err(e) => problems.push((s.id, message!("no thread for the source: {error}", error = e))),
                     }
                 }
             }
@@ -233,6 +240,11 @@ impl SourceSet {
 
     pub fn error(&self, id: SourceId) -> Option<String> {
         self.running.get(&id).and_then(|e| e.handle.error())
+    }
+
+    /// The error with its values apart ([`SourceHandle::error_message`]).
+    pub fn error_message(&self, id: SourceId) -> Option<Message> {
+        self.running.get(&id).and_then(|e| e.handle.error_message())
     }
 
     /// The note a working source shows ([`SourceHandle::notice`]).
@@ -387,7 +399,7 @@ mod tests {
     }
 
     /// Run `plugin`'s thread until it has started the source and produced once.
-    fn started(plugin: &Noting) -> Status {
+    fn started(plugin: &dyn Source) -> Status {
         let (ctl, rx) = channel();
         ctl.send(Msg::Stop).unwrap();
         let status = Status { error: Arc::default(), notice: Arc::default() };
@@ -401,7 +413,7 @@ mod tests {
         assert_eq!(*status.notice.lock().unwrap(), Some("the setting is not followed"));
         assert_eq!(*status.error.lock().unwrap(), None, "the source is working");
         let status = started(&Noting(true));
-        assert_eq!(*status.error.lock().unwrap(), Some("internal error in source".into()), "a panic in the note becomes an error");
+        assert_eq!(*status.error.lock().unwrap(), Some(Message::plain("internal error in source")), "a panic in the note becomes an error");
         assert_eq!(*status.notice.lock().unwrap(), None);
     }
 
@@ -434,8 +446,8 @@ mod tests {
         let missing = add(&mut c, "missing");
         let mut set = SourceSet::new(MasterClock::new());
         let problems = set.sync(&c, &reg);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].0, missing);
+        let unknown = message!("no {kind} plug-in has the id `{id}`", id = "missing").with("kind", Message::plain("source"));
+        assert_eq!(problems, [(missing, unknown)], "the reason keeps its values apart");
         assert_eq!(solid_rx.recv().unwrap(), 10);
         assert_eq!(set.size(a), Some((10, 10)));
 
@@ -497,7 +509,37 @@ mod tests {
         let status = Status { error: Arc::default(), notice: Arc::default() };
         run(&plugin, Settings::new(), &SourceIo::new(MasterClock::new()), &rx, &status);
         assert_eq!(*plugin.0.lock().unwrap(), vec![Settings::new(), again], "the new settings start the source at once");
-        assert_eq!(*status.error.lock().unwrap(), Some("the device is busy".into()));
+        assert_eq!(*status.error.lock().unwrap(), Some(Message::plain("the device is busy")));
+    }
+
+    /// A source whose camera is missing.
+    struct NoCamera;
+    impl Plugin for NoCamera {
+        fn id(&self) -> &'static str {
+            "no_camera"
+        }
+        fn name(&self) -> &'static str {
+            "No camera"
+        }
+        fn schema(&self) -> SettingsSchema {
+            SettingsSchema::default()
+        }
+    }
+    impl Source for NoCamera {
+        fn caps(&self) -> SourceCaps {
+            SourceCaps { video: true, audio: false }
+        }
+        fn create(&self, _: &Settings, _: &SourceIo) -> Result<Box<dyn SourceInstance>, PluginError> {
+            Err(PluginError::Message(message!("the camera \u{201c}{name}\u{201d} was not found", name = "Desk")))
+        }
+    }
+
+    #[test]
+    fn an_error_reads_in_english_and_keeps_its_value_apart() {
+        let status = started(&NoCamera);
+        let handle = SourceHandle { io: SourceIo::new(MasterClock::new()), ctl: channel().0, error: status.error, notice: status.notice };
+        assert_eq!(handle.error().as_deref(), Some("the camera \u{201c}Desk\u{201d} was not found"));
+        assert_eq!(handle.error_message(), Some(message!("the camera \u{201c}{name}\u{201d} was not found", name = "Desk")));
     }
 
     /// A static source whose first `produce` fails, as an image whose file is not there yet.
@@ -564,7 +606,7 @@ mod tests {
             run(plugin.as_ref(), Settings::new(), &io, &rx, &status);
             assert_eq!(told.try_recv(), Ok(()), "{why}");
             assert!(!io.video.published(), "{why}");
-            assert_eq!(status.error.lock().unwrap().as_deref(), Some(why));
+            assert_eq!(*status.error.lock().unwrap(), Some(Message::plain(why)));
         }
     }
 }

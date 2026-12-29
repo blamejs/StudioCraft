@@ -205,7 +205,7 @@ impl Monitor {
             }
             Err(e) => {
                 self.failed = Some(device.to_owned());
-                notices.push(Notice::new("Audio monitoring could not start: {error}", vec![("error", e.to_string())], true));
+                notices.push(Notice::failed("Audio monitoring could not start: {error}", e));
             }
         }
     }
@@ -219,10 +219,10 @@ impl Monitor {
         {
             self.sync(true, &device, mixer, notices);
         }
-        if let Some(e) = self.playing.as_ref().and_then(|p| p.open_error()).map(str::to_owned) {
+        if let Some(e) = self.playing.as_ref().and_then(|p| p.open_error()).cloned() {
             self.stop(mixer);
             self.failed = Some(self.device.clone());
-            notices.push(Notice::new("Audio monitoring could not start: {error}", vec![("error", e)], true));
+            notices.push(Notice::failed("Audio monitoring could not start: {error}", e));
             return;
         }
         let Some(first) = self.errors.pop() else { return };
@@ -240,6 +240,8 @@ mod tests {
     use std::sync::{Mutex, OnceLock};
 
     use studiocraft_media::audio::{BLOCK_FRAMES, BLOCK_SAMPLES, block_pool};
+    use studiocraft_media::message;
+    use studiocraft_media::message::Message;
     use studiocraft_platform::audio::{Fill, OnError};
 
     use super::*;
@@ -331,7 +333,7 @@ mod tests {
     }
 
     /// How a held device's open ended: `None` while it is still opening.
-    type Opened = Arc<OnceLock<Result<(), String>>>;
+    type Opened = Arc<OnceLock<Result<(), Message>>>;
 
     /// A sink whose devices stay opening until the test sets how each open ended.
     #[derive(Default)]
@@ -360,8 +362,8 @@ mod tests {
             self.0.get().is_some_and(|r| r.is_ok())
         }
 
-        fn open_error(&self) -> Option<&str> {
-            self.0.get().and_then(|r| r.as_ref().err()).map(String::as_str)
+        fn open_error(&self) -> Option<&Message> {
+            self.0.get().and_then(|r| r.as_ref().err())
         }
     }
 
@@ -400,10 +402,11 @@ mod tests {
         let (mut m, sink, mut mixer) = held();
         let mut notices = Vec::new();
         m.sync(true, "default", &mut mixer, &mut notices);
-        sink.last().set(Err("the device is busy".into())).unwrap();
+        let missing = message!("the audio device \u{201c}{name}\u{201d} was not found", name = "Headphones");
+        sink.last().set(Err(missing.clone())).unwrap();
         m.poll(&mut mixer, &mut notices);
-        let texts: Vec<String> = notices.iter().filter(|n| n.error).map(|n| n.text()).collect();
-        assert_eq!(texts, ["Audio monitoring could not start: the device is busy"]);
+        assert_eq!(notices, [Notice::failed("Audio monitoring could not start: {error}", missing)], "the reason keeps the device's name apart");
+        assert_eq!(notices[0].text(), "Audio monitoring could not start: the audio device \u{201c}Headphones\u{201d} was not found");
         assert!(!m.playing());
         m.poll(&mut mixer, &mut notices);
         m.sync(true, "default", &mut mixer, &mut notices);

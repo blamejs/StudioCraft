@@ -3,14 +3,19 @@
 use std::io::Read;
 use std::path::Path;
 
+use studiocraft_media::message;
+use studiocraft_media::message::Value;
 use studiocraft_media::video::{MAX_FRAME_SIDE, PixelFormat};
 use studiocraft_model::{Field, FieldKind, PathMode, Settings, SettingsSchema};
-use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
+use studiocraft_plugin::{Message, Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
 /// Largest picture file read, in bytes.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 /// Most pixels in a picture: 8192 x 8192, which is 256 MB as RGBA.
 const MAX_PIXELS: u64 = 8192 * 8192;
+
+/// Why [`open_file`] refuses a folder, a device or a named pipe.
+const NOT_A_FILE: &str = "it is not a file";
 
 /// The picture file extensions the file dialogs offer.
 pub(crate) const PICTURE_EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tga", "tif", "tiff"];
@@ -66,17 +71,25 @@ pub(crate) fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is not a file"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, NOT_A_FILE));
     }
     Ok(file)
+}
+
+/// Why [`open_file`] or a read failed. An error with a system code is the system's text. One
+/// without is `NOT_A_FILE`, which is translated on its own.
+pub(crate) fn io_reason(e: &std::io::Error) -> Value {
+    let why = e.to_string();
+    if e.raw_os_error().is_some() { Value::Text(why) } else { Message::plain(why).into() }
 }
 
 /// Decode `path` to straight-alpha RGBA, refusing anything that is not a file, a file larger
 /// than `max_file` bytes or a picture with more than `max_pixels` pixels before reading or
 /// decoding it.
 pub(crate) fn load_within(path: &Path, max_file: u64, max_pixels: u64) -> Result<(u32, u32, Vec<u8>), PluginError> {
-    let failed = |e: std::io::Error| PluginError::Failed(format!("{}: {e}", path.display()));
-    let too_large = || PluginError::Failed(format!("{} is too large", path.display()));
+    let name = path.display();
+    let failed = |e: std::io::Error| PluginError::Message(message!("{file}: {error}", file = name).with("error", io_reason(&e)));
+    let too_large = || PluginError::Message(message!("{file} is too large", file = name));
     let file = open_file(path).map_err(failed)?;
     if file.metadata().map_err(failed)?.len() > max_file {
         return Err(too_large());
@@ -94,10 +107,16 @@ pub(crate) fn load_within(path: &Path, max_file: u64, max_pixels: u64) -> Result
     opts.limits.max_height = MAX_FRAME_SIDE;
     opts.limits.max_pixels = max_pixels;
     opts.limits.max_alloc = max_pixels.saturating_mul(8);
-    let img = craft_image_codecs::decode_with(&bytes, &opts).map_err(|e| PluginError::Failed(format!("{}: {e}", path.display())))?;
+    let img =
+        craft_image_codecs::decode_with(&bytes, &opts).map_err(|e| PluginError::Message(message!("{file}: {error}", file = name, error = e)))?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 || w > MAX_FRAME_SIDE || h > MAX_FRAME_SIDE {
-        return Err(PluginError::Failed(format!("{} is {w} x {h} pixels, which is not supported", path.display())));
+        return Err(PluginError::Message(message!(
+            "{file} is {width} x {height} pixels, which is not supported",
+            file = name,
+            width = w,
+            height = h
+        )));
     }
     Ok((w, h, img.to_rgba8()))
 }
@@ -121,7 +140,7 @@ impl SourceInstance for Instance {
         };
         let mut frame = io.video.frame();
         if !frame.reshape(w, h, PixelFormat::Rgba8) || frame.data.len() != rgba.len() {
-            return Err(PluginError::Failed(format!("{} could not be decoded", self.file)));
+            return Err(PluginError::Message(message!("{file} could not be decoded", file = self.file)));
         }
         frame.data.copy_from_slice(&rgba);
         frame.pts = io.clock.now();
@@ -225,7 +244,8 @@ mod tests {
     fn a_missing_file_is_an_error_and_no_file_shows_nothing() {
         let io = SourceIo::new(MasterClock::new());
         let mut i = ImageSource.create(&Settings::new().with("file", "Z:/missing.png"), &io).unwrap();
-        assert!(i.produce(&io).is_err());
+        let Err(PluginError::Message(why)) = i.produce(&io) else { panic!("a missing file is an error with a value") };
+        assert_eq!((why.template(), why.args().first()), ("{file}: {error}", Some(&("file", Value::Text("Z:/missing.png".into())))));
         i.update(&Settings::new(), &io).unwrap();
         i.produce(&io).unwrap();
         assert!(matches!(io.video.take(), Some(VideoContent::Empty)));
