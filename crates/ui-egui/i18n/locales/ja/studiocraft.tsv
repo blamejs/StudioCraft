@@ -695,5 +695,8 @@ menu	Transform	変形
 @msg	the countdown text needs {time} where the remaining time goes	カウントダウンのテキストには残り時間を入れる位置に {time} が必要です
 @msg	the countdown text holds {time} more than once	カウントダウンのテキストに {time} が複数あります
 @msg	the countdown text is longer than 200 characters	カウントダウンのテキストが 200 文字を超えています
+	The profile's stream key	プロファイルのストリームキー
+	A key for this session only	このセッション限りのキー
+@msg	Live captions stopped: {error}	ライブ字幕が停止しました: {error}
 	Filter delay	フィルターの遅延
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	このソースの音声フィルターは、音を 48 kHz で {frames} サンプル遅らせます

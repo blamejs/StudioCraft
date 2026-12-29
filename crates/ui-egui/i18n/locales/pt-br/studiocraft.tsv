@@ -694,5 +694,8 @@ menu	Transform	Transformar
 @msg	the countdown text needs {time} where the remaining time goes	o texto da contagem regressiva precisa de {time} onde fica o tempo restante
 @msg	the countdown text holds {time} more than once	o texto da contagem regressiva contém {time} mais de uma vez
 @msg	the countdown text is longer than 200 characters	o texto da contagem regressiva tem mais de 200 caracteres
+	The profile's stream key	A chave de transmissão do perfil
+	A key for this session only	Uma chave só para esta sessão
+@msg	Live captions stopped: {error}	As legendas ao vivo pararam: {error}
 	Filter delay	Atraso dos filtros
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Os filtros de áudio desta fonte atrasam o som em {frames} amostras a 48 kHz

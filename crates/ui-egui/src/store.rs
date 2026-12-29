@@ -397,7 +397,11 @@ pub struct Prefs {
     pub status_bar: bool,
     /// Items in the preview can't be moved or resized with the mouse.
     pub lock_preview: bool,
-    /// Shortcuts changed from their defaults.
+    /// Shortcuts changed from their defaults, saved as a list of `{ command, keys }` entries: the
+    /// saved file keeps a table's old keys, so a shortcut set back to its default would stay in a
+    /// table. A table with one entry per command, as earlier builds saved it, still reads, and the
+    /// next save replaces it with the list.
+    #[serde(with = "craft_keymap::keymap::overrides_list")]
     pub hotkeys: Overrides,
     /// The interface language: `auto` (the system's) or a language code. Read it with
     /// [`Prefs::language`].
@@ -1099,6 +1103,61 @@ mod tests {
         assert!(text.contains("schema_version = 5"), "{text}");
         let (again, _) = Store::open(Location::Dir(dir.clone()));
         assert_eq!(again.prefs().docks.floating_shown(), [2, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reset_shortcut_stays_reset_after_a_save_and_a_load() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-store-hotkeys-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || Store::open(Location::Dir(dir.clone()));
+        let (mut s, _) = open();
+        s.update(|p| {
+            p.hotkeys.insert("record.toggle", vec!["Ctrl+R".into()]);
+            p.hotkeys.insert("edit.undo", vec!["Ctrl+Z".into()]);
+        });
+        s.flush().unwrap();
+        s.update(|p| {
+            p.hotkeys.remove("record.toggle");
+        });
+        s.flush().unwrap();
+        let (mut again, problems) = open();
+        assert!(problems.is_empty(), "{problems:?}");
+        let saved: Vec<(&str, &[String])> = again.prefs().hotkeys.iter().collect();
+        assert_eq!(saved, [("edit.undo", ["Ctrl+Z".to_string()].as_slice())], "the reset shortcut does not come back");
+        again.update(|p| p.hotkeys.clear());
+        again.flush().unwrap();
+        let (third, _) = open();
+        assert!(third.prefs().hotkeys.is_empty(), "resetting every shortcut is kept too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shortcut_table_from_an_earlier_build_loads_and_a_reset_removes_its_entry() {
+        let dir = std::env::temp_dir().join(format!("studiocraft-store-hotkeys-table-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // `""` is a command whose default shortcut was taken away.
+        let table = "schema_version = 5\nlanguage = \"fr\"\n\n[docks]\nheight = 250.0\n\n[hotkeys]\n\"edit.redo\" = \"\"\n\
+                     \"edit.undo\" = \"Ctrl+Z\"\n\"record.toggle\" = \"Ctrl+R\"\n";
+        std::fs::write(dir.join("config.toml"), table).unwrap();
+        let open = || Store::open(Location::Dir(dir.clone()));
+        let (mut s, problems) = open();
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut want = Overrides::new();
+        want.insert("edit.redo", Vec::new());
+        want.insert("edit.undo", vec!["Ctrl+Z".into()]);
+        want.insert("record.toggle", vec!["Ctrl+R".into()]);
+        assert_eq!(s.prefs().hotkeys, want);
+        s.update(|p| {
+            p.hotkeys.remove("record.toggle");
+        });
+        s.flush().unwrap();
+        want.remove("record.toggle");
+        let (again, problems) = open();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(again.prefs().hotkeys, want, "only the reset shortcut is gone");
+        assert_eq!((again.prefs().language.as_str(), again.prefs().docks.height), ("fr", 250.0), "the other settings are kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

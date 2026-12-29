@@ -705,5 +705,8 @@ menu	Transform	Перетворення
 @msg	the countdown text needs {time} where the remaining time goes	у тексті зворотного відліку потрібен {time} на місці часу, що залишився
 @msg	the countdown text holds {time} more than once	текст зворотного відліку містить {time} більше одного разу
 @msg	the countdown text is longer than 200 characters	текст зворотного відліку довший за 200 символів
+	The profile's stream key	Ключ трансляції з профілю
+	A key for this session only	Ключ лише на цей сеанс
+@msg	Live captions stopped: {error}	Живі субтитри зупинилися: {error}
 	Filter delay	Затримка фільтрів
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Аудіофільтри цього джерела затримують його звук на {frames} семплів при 48 кГц
