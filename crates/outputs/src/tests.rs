@@ -2,6 +2,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 use studiocraft_media::Tick;
@@ -180,7 +181,7 @@ fn an_ffmpeg_recording_of_several_mix_tracks_has_an_audio_stream_for_each() {
         assert_eq!(out.audio_streams().len(), 3);
         // The first two tracks get tones of different levels, and the third gets no blocks and is
         // written as silence beside them.
-        feed_levels(out.as_ref(), 1.0, &[0.2, 0.05]);
+        feed_levels(out.as_mut(), 1.0, &[0.2, 0.05]);
         let r = out.stop();
         // The root mean square of a stream's decoded samples.
         let level = |map: &str| {
@@ -241,7 +242,7 @@ fn lossless_recordings_keep_lossless_audio_in_every_container() {
         let file = dir.join(format!("take.{ext}"));
         let mut out =
             Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), job(program.clone(), RateControl::Lossless)).unwrap();
-        feed(out.as_ref(), 0.5);
+        feed(out.as_mut(), 0.5);
         let r = out.stop();
         let (_, has_audio) = probe(&program, &file);
         let _ = std::fs::remove_dir_all(&dir);
@@ -268,26 +269,96 @@ fn job(program: PathBuf, rate: RateControl) -> OutputJob {
     }
 }
 
-/// Waits until `ready` holds. An output that ends before that fails the test.
-fn wait_until(out: &dyn OutputInstance, ready: impl Fn() -> bool) {
+// As in the stream tests, a channel guard prevents a failed external process from hanging
+// the suite. Real queue and output status determine success.
+const FEED_GUARD: Duration = Duration::from_secs(60);
+
+/// The watcher exits when work finishes, or asks the caller to cancel a stalled output.
+fn guard_feed<T>(work: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+    std::thread::scope(|scope| {
+        let (finished, completion) = channel::<()>();
+        let (cancel, cancelled) = channel::<()>();
+        scope.spawn(move || {
+            if completion.recv_timeout(FEED_GUARD) == Err(RecvTimeoutError::Timeout) {
+                let _ = cancel.send(());
+            }
+        });
+        let result = work(&|| cancelled.try_recv() == Ok(()));
+        let _ = finished.send(());
+        result
+    })
+}
+
+/// Waits for the queue or status to advance, returning control to the output owner on failure.
+fn wait_until(out: &dyn OutputInstance, cancelled: &dyn Fn() -> bool, ready: impl Fn() -> bool) -> Result<(), String> {
     while !ready() {
+        if cancelled() {
+            return Err("the output stopped consuming its input".into());
+        }
         match out.status() {
             OutputStatus::Starting | OutputStatus::Running => std::thread::yield_now(),
-            ended => panic!("the output ended: {ended:?}"),
+            ended => return Err(format!("the output ended: {ended:?}")),
         }
+    }
+    Ok(())
+}
+
+fn finish_feed_on_error(out: &mut dyn OutputInstance, result: Result<(), String>) {
+    if let Err(reason) = result {
+        let stopped = out.stop();
+        panic!("{reason}; output shutdown: {stopped:?}");
     }
 }
 
-/// Feed `seconds` of gray frames at 10 per second and a tone, stamped as the pipeline would. The
-/// pipeline sends them as time passes, so an output keeps up with it; here each one waits until
-/// its queue has room, so the queue never drops one.
-fn feed(out: &dyn OutputInstance, seconds: f64) {
+#[test]
+fn cancelling_a_stalled_feed_stops_the_output() {
+    #[derive(Default)]
+    struct Stalled {
+        stops: u32,
+    }
+
+    impl OutputInstance for Stalled {
+        fn video(&self) -> Arc<Fifo<Arc<studiocraft_media::video::PooledFrame>>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn audio(&self) -> Arc<Fifo<studiocraft_media::audio::PooledBlock>> {
+            Arc::new(Fifo::new(1))
+        }
+        fn status(&self) -> OutputStatus {
+            OutputStatus::Running
+        }
+        fn target(&self) -> String {
+            String::new()
+        }
+        fn stop(&mut self) -> Result<(), PluginError> {
+            self.stops += 1;
+            Ok(())
+        }
+    }
+
+    let mut out = Stalled::default();
+    let (cancel, cancelled) = channel();
+    cancel.send(()).unwrap();
+    let stalled = wait_until(&out, &|| cancelled.try_recv() == Ok(()), || false);
+    assert_eq!(stalled.as_ref().unwrap_err(), "the output stopped consuming its input");
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish_feed_on_error(&mut out, stalled)));
+    assert_eq!(out.stops, 1);
+    assert!(panic.unwrap_err().downcast_ref::<String>().unwrap().contains("output shutdown: Ok(())"));
+}
+
+/// Feed `seconds` of gray frames at 10 per second and a tone, stamped as the pipeline would.
+fn feed(out: &mut dyn OutputInstance, seconds: f64) {
     feed_levels(out, seconds, &[0.2]);
 }
 
-/// [`feed`] with a tone of peak `levels[k]` on the output's audio stream `k`. A stream with a
-/// level of 0, or past the end of `levels`, gets no blocks.
-fn feed_levels(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) {
+/// [`feed`] with a tone of peak `levels[k]` on audio stream `k`. A stream with a level of 0,
+/// or past the end of `levels`, gets no blocks.
+fn feed_levels(out: &mut dyn OutputInstance, seconds: f64, levels: &[f32]) {
+    let result = guard_feed(|cancelled| feed_queues(out, seconds, levels, cancelled));
+    finish_feed_on_error(out, result);
+}
+
+fn feed_queues(out: &dyn OutputInstance, seconds: f64, levels: &[f32], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
     let frames = Pool::new(8, VideoFrame::default);
     let blocks = block_pool();
     let (video, audio) = (out.video(), out.audio_streams());
@@ -300,7 +371,7 @@ fn feed_levels(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) {
             block.samples.clear();
             block.samples.extend((0..BLOCK_SAMPLES).map(|i| ((i as f32) * 0.05).sin() * level));
             block.pts = tick_of(Duration::from_secs_f64(t));
-            wait_until(out, || queue.len() < queue.capacity());
+            wait_until(out, cancelled, || queue.len() < queue.capacity())?;
             queue.push(block);
         }
         while (sent_frames as f64) / 10.0 <= t {
@@ -308,13 +379,14 @@ fn feed_levels(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) {
             assert!(f.reshape(64, 48, PixelFormat::Nv12));
             f.data.fill(128);
             f.pts = tick_of(Duration::from_secs_f64(sent_frames as f64 / 10.0));
-            wait_until(out, || video.len() < video.capacity());
+            wait_until(out, cancelled, || video.len() < video.capacity())?;
             video.push(Arc::new(f));
             sent_frames += 1;
         }
     }
     assert_eq!(video.dropped(), 0, "the output got every frame");
     assert!(audio.iter().all(|q| q.dropped() == 0), "the output got every block");
+    Ok(())
 }
 
 /// Decoded video frames in `file`, and whether it has audio.
@@ -352,12 +424,9 @@ fn records_a_playable_file_with_video_and_audio() {
     let j = job(program.clone(), RateControl::Quality(23));
     let stats = Arc::clone(&j.stats);
     let mut out = Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), j).unwrap();
-    feed(out.as_ref(), 1.5);
-    // The recording runs from its first sound. The writer takes a block after it has written the
-    // one before it, so once it has taken them all, it has written sound.
-    let audio = out.audio();
-    wait_until(out.as_ref(), || audio.is_empty());
-    assert!(matches!(out.status(), OutputStatus::Running), "{:?}", out.status());
+    feed(out.as_mut(), 1.5);
+    // Finishing closes the video input after its queued frames. Some ffmpeg versions need that
+    // EOF before they can finish probing video and read the queued audio.
     out.stop().unwrap();
     assert_eq!(out.status(), OutputStatus::Stopped);
     let (frames, has_audio) = probe(&program, &file);
@@ -378,7 +447,7 @@ fn a_built_in_recording_plays_in_ffmpeg() {
     j.video_encoder = Arc::new(studiocraft_encode::H264);
     j.video_encoder_settings = Settings::new();
     let mut out = Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), j).unwrap();
-    feed(out.as_ref(), 1.5);
+    feed(out.as_mut(), 1.5);
     out.stop().unwrap();
     let (frames, has_audio) = probe(&program, &file);
     let _ = std::fs::remove_dir_all(&dir);
@@ -461,7 +530,7 @@ fn a_recording_stopped_at_once_is_still_finished() {
     let file = dir.join("take.mkv");
     let mut out = Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), job(program, RateControl::Quality(23))).unwrap();
     // A tenth of a second, stopped before ffmpeg has had time to connect for audio.
-    feed(out.as_ref(), 0.1);
+    feed(out.as_mut(), 0.1);
     let r = out.stop();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(r.is_ok(), "{r:?}");
@@ -557,7 +626,7 @@ fn streams_over_rtmp_to_a_local_server() {
     // The second phrase wraps to a new line, so the first line is complete.
     phrases.push("checked by another decoder".to_string());
     phrases.push("second line".to_string());
-    feed(out.as_ref(), 1.5);
+    feed(out.as_mut(), 1.5);
     out.stop().unwrap();
     // A destination shows Stopped only after its thread has closed the connection and ended. The
     // connection's end then ends ffmpeg's input, and ffmpeg exits.
