@@ -1802,7 +1802,8 @@ impl Studio {
     pub fn stream_copy_json(&self) -> Value {
         self.outputs.stream_copy().map_or(Value::Null, |c| {
             json!({
-                "file": c.path.display().to_string(), "bytes": c.bytes, "lost_packets": c.lost_packets, "finished": c.finished, "error": c.failure,
+                "file": c.path.display().to_string(), "bytes": c.bytes, "lost_packets": c.lost_packets, "finished": c.finished,
+                "error": c.failure.map(|e| e.to_string()),
             })
         })
     }

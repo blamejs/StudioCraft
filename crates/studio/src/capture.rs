@@ -11,8 +11,14 @@ use studiocraft_render::{CaptureRequest, RenderError, RenderShared, View};
 
 use crate::{Capture, StudioError};
 
-/// Where the compositor's answer to one still capture request arrives.
-pub(crate) type Answer = Receiver<Result<Capture, RenderError>>;
+/// Where the compositor's answer to one still capture request arrives. Dropping it tells the frame
+/// thread that nobody waits for the picture.
+#[derive(Debug)]
+struct Answer {
+    picture: Receiver<Result<Capture, RenderError>>,
+    /// Kept for [`CaptureRequest::waiter`], which watches it.
+    _waiter: Arc<()>,
+}
 
 /// Disconnects once the frame thread has taken a still capture request, whose caller stopped
 /// waiting for it, from the queue: [`CaptureRequest::done`]'s receiver.
@@ -66,13 +72,14 @@ impl Tries {
 /// `timeout` for it.
 ///
 /// A request whose wait ran out keeps its place in [`RenderShared::captures`] until the frame
-/// thread takes it. Its caller drops the receiver of the picture, so a picture that arrives late
-/// is freed at once, and keeps only the request's [`Pending`] in `given_up`. When the queue is
-/// full, the next call waits for the frame thread to take those requests before it asks again,
-/// so a caller that tries again after a timeout gets a picture drawn after its new request instead
-/// of [`StudioError::CaptureBusy`]. While the queue has room, it asks at once. Requests still in
-/// the queue when `timeout` ends stay in `given_up`. When a positive `timeout` has run out before
-/// the request is made, the call returns [`StudioError::CaptureTimeout`] without asking.
+/// thread takes it. Its caller drops the receiver of the picture, so the frame thread copies no
+/// picture for a request it takes after that, and a picture that arrives late is freed at once.
+/// The caller keeps only the request's [`Pending`] in `given_up`. When the queue is full, the next
+/// call waits for the frame thread to take those requests before it asks again, so a caller that
+/// tries again after a timeout gets a picture drawn after its new request instead of
+/// [`StudioError::CaptureBusy`]. While the queue has room, it asks at once. Requests still in the
+/// queue when `timeout` ends stay in `given_up`. When a positive `timeout` has run out before the
+/// request is made, the call returns [`StudioError::CaptureTimeout`] without asking.
 pub(crate) fn ask(shared: &RenderShared, given_up: &Mutex<Vec<Pending>>, view: View, timeout: Duration) -> Result<Capture, StudioError> {
     // A wait too long to add to the current time has no end.
     ask_by(shared, given_up, view, timeout, Instant::now().checked_add(timeout))
@@ -116,7 +123,7 @@ fn ask_as(
     if let Some((tries, shared)) = &tries
         && let Some(answer) = tries.take(shared, view)
     {
-        match answer.recv_timeout(left()) {
+        match answer.picture.recv_timeout(left()) {
             Ok(got) => return got.map_err(|e| StudioError::Gpu(e.to_string())),
             Err(RecvTimeoutError::Timeout) => {
                 tries.keep(shared, view, answer, true);
@@ -131,9 +138,11 @@ fn ask_as(
     let mut earlier = std::mem::take(&mut *given_up.lock().unwrap_or_else(|e| e.into_inner()));
     // Requests the frame thread has taken hold no place.
     earlier.retain(|pending| matches!(pending.try_recv(), Err(TryRecvError::Empty)));
-    let (reply, answer) = sync_channel(1);
+    let (reply, picture) = sync_channel(1);
     let (done, pending) = sync_channel(1);
-    let mut request = CaptureRequest { view, reply, done: Some(done) };
+    let waiter = Arc::new(());
+    let mut request = CaptureRequest { view, reply, done: Some(done), waiter: Some(Arc::downgrade(&waiter)) };
+    let answer = Answer { picture, _waiter: waiter };
     loop {
         // A taken request is noticed even when no time is left, so the time is checked before
         // each try: a request made now could not be waited for and would only hold a place in the
@@ -158,12 +167,13 @@ fn ask_as(
         earlier.remove(0);
     }
     give_back(earlier);
-    match answer.recv_timeout(left()) {
+    match answer.picture.recv_timeout(left()) {
         Ok(Ok(capture)) => Ok(capture),
         Ok(Err(e)) => Err(StudioError::Gpu(e.to_string())),
         Err(RecvTimeoutError::Timeout) => {
             given_up.lock().unwrap_or_else(|e| e.into_inner()).push(pending);
-            // A capture that is not a try drops the receiver, so a late picture is freed at once.
+            // A capture that is not a try drops the receiver: a request still in the queue is not
+            // copied, and a late picture is freed at once.
             if let Some((tries, shared)) = &tries {
                 tries.keep(shared, view, answer, false);
             }
