@@ -34,9 +34,11 @@ pub use output::{
 };
 pub use registry::Registry;
 pub use source::{AUDIO_QUEUE_BLOCKS, AudioOut, Pace, Source, SourceCaps, SourceInstance, SourceIo, VideoContent, VideoOut};
+pub use studiocraft_media::message::Message;
 pub use studiocraft_model::{Settings, SettingsSchema};
 pub use transition::{Transition, easing_field, easing_from};
 
+use studiocraft_media::message;
 use thiserror::Error;
 
 /// Why a plug-in could not do what was asked.
@@ -46,15 +48,35 @@ pub enum PluginError {
     Unknown { kind: &'static str, id: String },
     #[error("a {kind} plug-in with the id `{id}` is already registered")]
     Duplicate { kind: &'static str, id: String },
+    /// What was asked for is not there or cannot run here, such as an encoder without its device.
     #[error("{0}")]
-    Unavailable(String),
+    Unavailable(Message),
     #[error("{0}")]
     Failed(String),
+    /// A failure whose text carries a value, such as a file's name or the system's reason. The
+    /// interface translates the template and fills the values in; a text with a value in `Failed`
+    /// is shown in English.
+    #[error("{0}")]
+    Message(Message),
 }
 
 impl PluginError {
     pub fn failed(msg: impl std::fmt::Display) -> Self {
         PluginError::Failed(msg.to_string())
+    }
+}
+
+/// The error as a message the interface translates.
+impl From<PluginError> for Message {
+    fn from(e: PluginError) -> Message {
+        match e {
+            PluginError::Unavailable(m) | PluginError::Message(m) => m,
+            PluginError::Unknown { kind, id } => message!("no {kind} plug-in has the id `{id}`", id = id).with("kind", Message::plain(kind)),
+            PluginError::Duplicate { kind, id } => {
+                message!("a {kind} plug-in with the id `{id}` is already registered", id = id).with("kind", Message::plain(kind))
+            }
+            PluginError::Failed(text) => Message::plain(text),
+        }
     }
 }
 

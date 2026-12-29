@@ -521,7 +521,7 @@ impl Properties {
             self.take(src.settings.clone());
         }
         let title = craft_i18n::fmt(tl!("Properties for '{name}'"), &[("name", &src.name)]);
-        let error = studio.source_error(self.source);
+        let error = studio.source_error_message(self.source).map(crate::i18n::Msg::from);
         let notice = studio.source_notice(self.source);
         let mut refresh = false;
         let locked_after = match &self.reading {
@@ -531,7 +531,7 @@ impl Properties {
         let window = egui::Window::new(title).id(egui::Id::unique(("properties", self.source.0))).open(open).resizable(true).default_width(440.0);
         window.show(ctx, |ui| {
             if let Some(e) = &error {
-                ui.colored_label(ui.visuals().error_fg_color, crate::i18n::Msg::plain(e.to_string()).shown());
+                ui.colored_label(ui.visuals().error_fg_color, e.shown());
                 ui.separator();
             } else if let Some(n) = notice {
                 ui.colored_label(ui.visuals().warn_fg_color, crate::i18n::Msg::plain(n).shown());
