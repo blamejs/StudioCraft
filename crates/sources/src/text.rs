@@ -6,6 +6,7 @@
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use craft_font_catalog::Catalog;
+use studiocraft_media::message;
 use studiocraft_media::video::PixelFormat;
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
@@ -71,7 +72,7 @@ impl SourceInstance for Instance {
         let drawn = (|| {
             let font = load_font(self.settings.str("font").unwrap_or_default())?;
             let face = FontRef::try_from_slice_and_index(&font.bytes, font.index)
-                .map_err(|e| PluginError::Failed(format!("the font could not be read: {e}")))?;
+                .map_err(|e| PluginError::Message(message!("the font could not be read: {error}", error = e)))?;
             let mut frame = io.video.frame();
             let (w, h) = render(&face, &text, &style, &mut frame.data)?;
             frame.width = w;
@@ -109,7 +110,7 @@ pub(crate) fn load_font(family: &str) -> Result<craft_font_catalog::FontData, Pl
         .next()
         .or_else(|| catalog.families().first().and_then(|f| catalog.resolve(f, "Regular")).map(|(face, _)| face))
         .ok_or_else(|| PluginError::Unavailable("no fonts are installed".into()))?;
-    catalog.load(&face).map_err(|e| PluginError::Failed(format!("the font could not be loaded: {e}")))
+    catalog.load(&face).map_err(|e| PluginError::Message(message!("the font could not be loaded: {error}", error = e)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,8 +165,11 @@ pub(crate) fn render<F: Font>(font: &F, text: &str, style: &Style, out: &mut Vec
     let width = ((max_w + 2.0 * pad).ceil() as u32).clamp(1, MAX_SIDE);
     let height = ((widths.len().max(1) as f32 * line_height + 2.0 * pad).ceil() as u32).clamp(1, MAX_SIDE);
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(PluginError::Failed(format!(
-            "the text is {width} x {height} pixels, more than {MAX_PIXELS} pixels; use a smaller size or fewer lines"
+        return Err(PluginError::Message(message!(
+            "the text is {width} x {height} pixels, more than {max} pixels; use a smaller size or fewer lines",
+            width = width,
+            height = height,
+            max = MAX_PIXELS
         )));
     }
     let (wu, hu) = (width as usize, height as usize);
