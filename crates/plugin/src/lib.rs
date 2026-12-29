@@ -48,13 +48,14 @@ pub enum PluginError {
     Unknown { kind: &'static str, id: String },
     #[error("a {kind} plug-in with the id `{id}` is already registered")]
     Duplicate { kind: &'static str, id: String },
+    /// What was asked for is not there or cannot run here, such as an encoder without its device.
     #[error("{0}")]
-    Unavailable(String),
+    Unavailable(Message),
     #[error("{0}")]
     Failed(String),
     /// A failure whose text carries a value, such as a file's name or the system's reason. The
-    /// interface translates the template and fills the values in; a text with a value in `Unavailable`
-    /// or `Failed` is shown in English.
+    /// interface translates the template and fills the values in; a text with a value in `Failed`
+    /// is shown in English.
     #[error("{0}")]
     Message(Message),
 }
@@ -69,12 +70,12 @@ impl PluginError {
 impl From<PluginError> for Message {
     fn from(e: PluginError) -> Message {
         match e {
-            PluginError::Message(m) => m,
+            PluginError::Unavailable(m) | PluginError::Message(m) => m,
             PluginError::Unknown { kind, id } => message!("no {kind} plug-in has the id `{id}`", id = id).with("kind", Message::plain(kind)),
             PluginError::Duplicate { kind, id } => {
                 message!("a {kind} plug-in with the id `{id}` is already registered", id = id).with("kind", Message::plain(kind))
             }
-            PluginError::Unavailable(text) | PluginError::Failed(text) => Message::plain(text),
+            PluginError::Failed(text) => Message::plain(text),
         }
     }
 }
