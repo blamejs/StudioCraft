@@ -206,6 +206,8 @@ pub struct StudioApp {
     editor: Editor,
     selected: Option<ItemId>,
     renaming: Option<(Rename, String)>,
+    /// Close the open menus before the next frame is drawn: another scene collection opened.
+    close_menus: bool,
     meters: HashMap<SourceId, MeterBallistics>,
     /// The Application Audio dock's lanes and meters, apart from the Audio Mixer's meters so that
     /// a source shown in both docks is advanced once per frame in each.
@@ -363,6 +365,7 @@ impl StudioApp {
             editor: Editor::default(),
             selected: None,
             renaming: None,
+            close_menus: false,
             meters: HashMap::new(),
             lanes: docks::LaneCache::default(),
             last_frame: None,
@@ -1469,6 +1472,8 @@ impl StudioApp {
         }
         // A camera's microphone found for the earlier collection is not added to this one.
         self.camera_mic = None;
+        // A row's menu would act on the scene or source in the same row of the new collection.
+        self.close_menus = true;
         self.store.update(|p| p.collection = name);
     }
 
@@ -2510,6 +2515,9 @@ impl StudioApp {
         }
         self.before(&ctx);
         self.dialog_answers(&ctx);
+        if std::mem::take(&mut self.close_menus) {
+            egui::Popup::close_all(&ctx);
+        }
         let mut acts = Vec::new();
         self.end_hidden_rename();
         let bar = theme::sizes(&ctx).bar_menu;

@@ -1052,7 +1052,8 @@ status bar start at the right, and egui's submenus, scroll bars and collapsing h
 
 A profile is a set of stream and output settings, and a scene collection is a set of scenes. You
 can keep several of each and switch between them from the menu bar. Scene Collection › Import…
-and Export… read and write a scene collection as a file.
+and Export… read and write a scene collection as a file. When another scene collection opens, any
+open menu closes.
 
 ### Scene collections in the browser
 

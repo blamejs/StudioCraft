@@ -1237,6 +1237,39 @@ fn a_right_click_on_a_dock_title_opens_the_dock_menu() {
     assert!(egui::Popup::is_any_open(&ctx), "the dock menu is open");
 }
 
+#[test]
+fn opening_another_collection_closes_the_menus_of_the_docks() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    a.named(Named::NewCollection, "Second").unwrap();
+    for (collection, scene, source) in [("Second", "Elsewhere", "Curtain"), (DEFAULT_NAME, "Opening", "Backdrop")] {
+        run(&mut a, &ctx, "collection.switch", json!({"name": collection})).unwrap();
+        let first = a.studio().collection().scenes[0].id;
+        run(&mut a, &ctx, "scene.rename", json!({"scene": first, "name": scene})).unwrap();
+        run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": source})).unwrap();
+    }
+    for (dock, row) in [("scenes", "Opening"), ("sources", "Backdrop"), ("mixer", "Desktop audio")] {
+        run(&mut a, &ctx, "collection.switch", json!({"name": DEFAULT_NAME})).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        if dock == "mixer" {
+            open_channel_menu(&mut a, &ctx, row);
+        } else {
+            for events in right_click(text_in(&shown, dock_rect(&a, &ctx, dock), row).center()) {
+                frame_texts(&mut a, &ctx, events);
+            }
+        }
+        let menu = |shown: &[(String, egui::Rect)]| shown.iter().any(|(t, _)| t == "Rename");
+        assert!(menu(&frame_texts(&mut a, &ctx, vec![])), "the menu of {row} is open");
+        run(&mut a, &ctx, "collection.switch", json!({"name": "Second"})).unwrap();
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        assert!(shown.iter().any(|(t, _)| t == "Curtain"), "the window shows the other collection: {shown:?}");
+        assert!(!menu(&shown), "the menu of {row} is closed in the first frame of the other collection");
+        assert_eq!(a.selected, None, "a menu that is closed selects nothing in the other collection");
+    }
+}
+
 fn names(v: &Value) -> Vec<String> {
     v.as_array().unwrap_or(&Vec::new()).iter().filter_map(|d| d["dock"].as_str().map(str::to_string)).collect()
 }
