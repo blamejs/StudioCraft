@@ -14,11 +14,13 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 use studiocraft_model::{Field, FieldKind, PathMode, Settings, SettingsSchema};
 use studiocraft_plugin::{EffectImage, Filter, FilterInstance, FilterTarget, MAX_EFFECT_SIDE, Plugin, PluginError, VIDEO_EFFECT_PARAMS, VideoEffect};
 
 use super::{FileLoader, Params, ReadFile, checked, checked_text, float_field};
-use crate::image::{load_within, open_file};
+use crate::image::{io_reason, load_within, open_file};
 
 /// The largest 3D table, in colors along each side: its picture is `n * n` pixels wide, which
 /// must fit in [`MAX_EFFECT_SIDE`].
@@ -97,22 +99,22 @@ impl Lut {
     }
 }
 
-fn bad(line: usize, what: impl std::fmt::Display) -> String {
-    format!("line {line}: {what}")
+fn bad(line: usize, what: Message) -> Message {
+    message!("line {line}: {error}", line = line).with("error", what)
 }
 
 /// Three finite numbers.
-fn triple(words: &[&str], line: usize) -> Result<[f32; 3], String> {
-    let [a, b, c] = words else { return Err(bad(line, "expected three numbers")) };
-    let num = |w: &str| w.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| bad(line, format!("`{w}` is not a number")));
+fn triple(words: &[&str], line: usize) -> Result<[f32; 3], Message> {
+    let [a, b, c] = words else { return Err(bad(line, message!("expected three numbers"))) };
+    let num = |w: &str| w.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| bad(line, message!("`{value}` is not a number", value = w)));
     Ok([num(a)?, num(b)?, num(c)?])
 }
 
-fn size_of(words: &[&str], line: usize, max: u32) -> Result<u32, String> {
-    let [w] = words else { return Err(bad(line, "expected one size")) };
-    let n = w.parse::<u32>().map_err(|_| bad(line, format!("`{w}` is not a whole number")))?;
+fn size_of(words: &[&str], line: usize, max: u32) -> Result<u32, Message> {
+    let [w] = words else { return Err(bad(line, message!("expected one size"))) };
+    let n = w.parse::<u32>().map_err(|_| bad(line, message!("`{value}` is not a whole number", value = w)))?;
     if !(2..=max).contains(&n) {
-        return Err(bad(line, format!("a size of {n} is not supported; it must be from 2 to {max}")));
+        return Err(bad(line, message!("a size of {size} is not supported; it must be from 2 to {max}", size = n, max = max)));
     }
     Ok(n)
 }
@@ -122,7 +124,7 @@ fn size_of(words: &[&str], line: usize, max: u32) -> Result<u32, String> {
 /// line per entry. Lines starting with `#` and other keywords, `TITLE` among them, are skipped.
 /// A keyword that sets the size or the input range may appear only once. A 1D table becomes a
 /// 3D table of up to [`LUT_1D_LATTICE`] colors a side.
-pub fn parse_cube(text: &str) -> Result<Lut, String> {
+pub fn parse_cube(text: &str) -> Result<Lut, Message> {
     const CHANNELS: [&str; 3] = ["red", "green", "blue"];
     let (mut size3, mut size1) = (None, None);
     let (mut lo, mut hi) = ([0.0f32; 3], [1.0f32; 3]);
@@ -152,20 +154,20 @@ pub fn parse_cube(text: &str) -> Result<Lut, String> {
             let want = match (size3, size1) {
                 (Some(n), None) => u64::from(n).pow(3),
                 (None, Some(n)) => u64::from(n),
-                _ => return Err(bad(line, "a color comes before LUT_3D_SIZE or LUT_1D_SIZE")),
+                _ => return Err(bad(line, message!("a color comes before LUT_3D_SIZE or LUT_1D_SIZE"))),
             };
             if rows.len() as u64 >= want {
-                return Err(bad(line, format!("the table has more than its {want} entries")));
+                return Err(bad(line, message!("the table has more than its {count} entries", count = want)));
             }
             rows.push(triple(words, line)?);
             continue;
         }
         if !rows.is_empty() {
-            return Err(bad(line, format!("`{head}` comes after the table's colors")));
+            return Err(bad(line, message!("`{keyword}` comes after the table's colors", keyword = head)));
         }
-        let once = |given: bool| if given { Err(bad(line, format!("`{head}` appears more than once"))) } else { Ok(()) };
+        let once = |given: bool| if given { Err(bad(line, message!("`{keyword}` appears more than once", keyword = head))) } else { Ok(()) };
         let range_again = |prev: Option<usize>| match prev {
-            Some(p) => Err(bad(line, format!("`{head}` gives the input range again after line {p}"))),
+            Some(p) => Err(bad(line, message!("`{keyword}` gives the input range again after line {line}", keyword = head, line = p))),
             None => Ok(()),
         };
         match head {
@@ -187,38 +189,41 @@ pub fn parse_cube(text: &str) -> Result<Lut, String> {
             }
             "LUT_3D_INPUT_RANGE" | "LUT_1D_INPUT_RANGE" => {
                 range_again(lo_line.or(hi_line))?;
-                let [a, b] = rest else { return Err(bad(line, "expected two numbers")) };
+                let [a, b] = rest else { return Err(bad(line, message!("expected two numbers"))) };
                 let [a, b, _] = triple(&[*a, *b, "0"], line)?;
                 (lo, hi, lo_line, hi_line) = ([a; 3], [b; 3], Some(line), Some(line));
             }
             _ => {}
         }
         if size3.is_some() && size1.is_some() {
-            return Err(bad(line, "the file holds both a 1D and a 3D table; only one is supported"));
+            return Err(bad(line, message!("the file holds both a 1D and a 3D table; only one is supported")));
         }
     }
     // A fault in the input range is reported at the later of the lines that set it; the
     // default range of 0 to 1 has none.
-    let at = lo_line.max(hi_line).map_or_else(String::new, |l| format!("line {l}: "));
+    let at_line = |what: Message| match lo_line.max(hi_line) {
+        Some(l) => bad(l, what),
+        None => what,
+    };
     if let Some(c) = (0..3).find(|&c| hi[c] <= lo[c]) {
-        let channel = CHANNELS[c];
-        return Err(format!("{at}the input range's {channel} maximum ({}) must be above its minimum ({})", hi[c], lo[c]));
+        let what = message!("the input range's {channel} maximum ({max}) must be above its minimum ({min})", max = hi[c], min = lo[c]);
+        return Err(at_line(what.with("channel", Message::plain(CHANNELS[c]))));
     }
     // The shader scales each channel by 1 over the range's width, which must be a number.
     if let Some(c) = (0..3).find(|&c| {
         let width = hi[c] - lo[c];
         !width.is_finite() || !(1.0 / width).is_finite()
     }) {
-        let channel = CHANNELS[c];
-        return Err(format!("{at}the {channel} input range from {} to {} is too narrow or too wide", lo[c], hi[c]));
+        let what = message!("the {channel} input range from {min} to {max} is too narrow or too wide", min = lo[c], max = hi[c]);
+        return Err(at_line(what.with("channel", Message::plain(CHANNELS[c]))));
     }
     let (want, n) = match (size3, size1) {
         (Some(n), None) => (u64::from(n).pow(3), n),
         (None, Some(n)) => (u64::from(n), n),
-        _ => return Err("the file has no LUT_3D_SIZE or LUT_1D_SIZE line".into()),
+        _ => return Err(message!("the file has no LUT_3D_SIZE or LUT_1D_SIZE line")),
     };
     if rows.len() as u64 != want {
-        return Err(format!("the table has {} of its {want} entries", rows.len()));
+        return Err(message!("the table has {found} of its {count} entries", found = rows.len(), count = want));
     }
     Ok(if size3.is_some() { Lut { size: n, colors: rows, domain_min: lo, domain_max: hi } } else { lattice_from_1d(&rows, lo, hi) })
 }
@@ -252,10 +257,13 @@ fn lattice_from_1d(rows: &[[f32; 3]], lo: [f32; 3], hi: [f32; 3]) -> Lut {
 /// wide and `n` high), or as a square grid of `t` x `t` tiles of `n` x `n` pixels with
 /// `n = t * t`. Within a tile red runs left to right and green top to bottom; blue picks the
 /// tile, left to right and then top to bottom.
-pub fn lut_from_picture(width: u32, height: u32, rgba: &[u8]) -> Result<Lut, String> {
+pub fn lut_from_picture(width: u32, height: u32, rgba: &[u8]) -> Result<Lut, Message> {
     let unsupported = || {
-        format!(
-            "a {width} x {height} picture is not a color table; use a row of n tiles of n x n pixels, or a square grid of tiles, with at most {LUT_MAX_SIZE} colors a side"
+        message!(
+            "a {width} x {height} picture is not a color table; use a row of n tiles of n x n pixels, or a square grid of tiles, with at most {max} colors a side",
+            width = width,
+            height = height,
+            max = LUT_MAX_SIZE
         )
     };
     let (n, per_row) = if height >= 2 && u64::from(width) == u64::from(height) * u64::from(height) {
@@ -290,15 +298,15 @@ pub fn lut_from_picture(width: u32, height: u32, rgba: &[u8]) -> Result<Lut, Str
 /// (`LUT_MAX_SIZE`³) is refused before it is decoded.
 pub fn load_lut(path: &str) -> Result<Lut, PluginError> {
     let p = Path::new(path);
-    let failed = |e: String| PluginError::Failed(format!("{path}: {e}"));
+    let failed = |e: Message| PluginError::Message(message!("{file}: {error}", file = path).with("error", e));
     let is_png = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
     if is_png {
         let (w, h, rgba) = load_within(p, LUT_MAX_FILE, u64::from(LUT_MAX_SIZE).pow(3))?;
         return lut_from_picture(w, h, &rgba).map_err(failed);
     }
-    let io = |e: std::io::Error| failed(e.to_string());
+    let io = |e: std::io::Error| PluginError::Message(message!("{file}: {error}", file = path).with("error", io_reason(&e)));
     let file = open_file(p).map_err(io)?;
-    let too_large = || failed(format!("the file is larger than {} MB", LUT_MAX_FILE / (1024 * 1024)));
+    let too_large = || failed(message!("the file is larger than {size} MB", size = LUT_MAX_FILE / (1024 * 1024)));
     if file.metadata().map_err(io)?.len() > LUT_MAX_FILE {
         return Err(too_large());
     }
@@ -308,7 +316,7 @@ pub fn load_lut(path: &str) -> Result<Lut, PluginError> {
     if bytes.len() as u64 > LUT_MAX_FILE {
         return Err(too_large());
     }
-    let text = String::from_utf8(bytes).map_err(|_| failed("the file is not text".into()))?;
+    let text = String::from_utf8(bytes).map_err(|_| failed(message!("the file is not text")))?;
     parse_cube(&text).map_err(failed)
 }
 
@@ -396,7 +404,10 @@ struct Table {
 /// Read the table in `path` and lay it out as the shader reads it.
 fn load_table(path: &str) -> Result<Table, PluginError> {
     let lut = load_lut(path)?;
-    let image = lut.picture().ok_or_else(|| PluginError::Failed(format!("{path}: the table is too large")))?;
+    let image = lut.picture().ok_or_else(|| {
+        let why = message!("the table is too large");
+        PluginError::Message(message!("{file}: {error}", file = path).with("error", why))
+    })?;
     let (above, below) = lut.outside_widths();
     Ok(Table { image, size: lut.size, domain_min: lut.domain_min, domain_max: lut.domain_max, above, below })
 }
@@ -541,7 +552,7 @@ mod tests {
         let lut = parse_cube(&format!("LUT_3D_SIZE 2\nDOMAIN_MAX 0.0000001 1 1\n{body}")).unwrap();
         assert_eq!(lut.domain_max[0], 1e-7);
         for range in ["DOMAIN_MIN -3e38 0 0\nDOMAIN_MAX 3e38 1 1", "DOMAIN_MIN 0 0 0\nDOMAIN_MAX 1e-45 1 1"] {
-            let err = parse_cube(&format!("LUT_3D_SIZE 2\n{range}\n{body}")).unwrap_err();
+            let err = parse_cube(&format!("LUT_3D_SIZE 2\n{range}\n{body}")).unwrap_err().to_string();
             assert!(err.contains("too narrow or too wide"), "{range}: {err}");
         }
     }
@@ -585,16 +596,16 @@ mod tests {
             ("LUT_3D_SIZE 2\nLUT_1D_SIZE 2\n".into(), "line 2: the file holds both"),
         ];
         for (text, want) in cases {
-            let err = parse_cube(&text).unwrap_err();
+            let err = parse_cube(&text).unwrap_err().to_string();
             assert!(err.contains(want), "{text:?}: {err}");
         }
-        let err = parse_cube(&format!("LUT_3D_SIZE 2\n0 0 0\nDOMAIN_MIN 0 0 0\n{eight}")).unwrap_err();
+        let err = parse_cube(&format!("LUT_3D_SIZE 2\n0 0 0\nDOMAIN_MIN 0 0 0\n{eight}")).unwrap_err().to_string();
         assert!(err.contains("line 3: `DOMAIN_MIN` comes after"), "{err}");
         // A line of a million numbers is refused as a line with more than three.
         let long = format!("LUT_3D_SIZE 2\n{}\n", "0 ".repeat(1_000_000));
-        assert!(parse_cube(&long).unwrap_err().contains("line 2: expected three numbers"));
+        assert!(parse_cube(&long).unwrap_err().to_string().contains("line 2: expected three numbers"));
         let long = format!("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0 0\n{eight}");
-        assert!(parse_cube(&long).unwrap_err().contains("line 2: expected three numbers"));
+        assert!(parse_cube(&long).unwrap_err().to_string().contains("line 2: expected three numbers"));
         // A long title is skipped.
         assert!(parse_cube(&format!("TITLE \"{}\"\nLUT_3D_SIZE 2\n{eight}", "word ".repeat(1000))).is_ok());
     }
@@ -1057,7 +1068,7 @@ mod tests {
     fn a_non_finite_first_number_is_refused_with_its_line() {
         let seven = "0 0 0\n".repeat(7);
         for first in ["nan", "NaN", "inf", "-inf", "+Infinity"] {
-            let err = parse_cube(&format!("LUT_3D_SIZE 2\n{first} 0 0\n{seven}0 0 0\n")).unwrap_err();
+            let err = parse_cube(&format!("LUT_3D_SIZE 2\n{first} 0 0\n{seven}0 0 0\n")).unwrap_err().to_string();
             assert!(err.contains(&format!("line 2: `{first}` is not a number")), "{first}: {err}");
         }
     }
@@ -1075,7 +1086,7 @@ mod tests {
         ];
         for (head, want) in cases {
             let text = if head.contains("1D") { format!("{head}0 0 0\n0 0 0\n") } else { format!("{head}{eight}") };
-            let err = parse_cube(&text).unwrap_err();
+            let err = parse_cube(&text).unwrap_err().to_string();
             assert!(err.contains(want), "{head:?}: {err}");
         }
     }
@@ -1083,9 +1094,14 @@ mod tests {
     #[test]
     fn a_range_fault_names_the_line_and_the_channel() {
         let eight = "0 0 0\n".repeat(8);
-        let err = parse_cube(&format!("LUT_3D_SIZE 2\nDOMAIN_MAX 1 0 1\n{eight}")).unwrap_err();
+        let kept = parse_cube(&format!("LUT_3D_SIZE 2\nDOMAIN_MAX 1 0 1\n{eight}")).unwrap_err();
+        // The line, the fault and the channel are messages of their own, so each is translated.
+        let channel = Message::plain("green");
+        let fault = message!("the input range's {channel} maximum ({max}) must be above its minimum ({min})", max = 0, min = 0);
+        assert_eq!(kept, message!("line {line}: {error}", line = 2).with("error", fault.with("channel", channel)));
+        let err = kept.to_string();
         assert!(err.contains("line 2: the input range's green maximum (0) must be above its minimum (0)"), "{err}");
-        let err = parse_cube(&format!("DOMAIN_MIN 0 0 0\nLUT_3D_SIZE 2\nDOMAIN_MAX 1 1 1e-45\n{eight}")).unwrap_err();
+        let err = parse_cube(&format!("DOMAIN_MIN 0 0 0\nLUT_3D_SIZE 2\nDOMAIN_MAX 1 1 1e-45\n{eight}")).unwrap_err().to_string();
         assert!(err.contains("line 3: the blue input range from 0 to 0.000000000000000000000000000000000000000000001 is too"), "{err}");
     }
 

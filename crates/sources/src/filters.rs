@@ -8,6 +8,7 @@ use craft_audio_dsp::{AudioEffect, create_effect};
 use craft_color_transform::{Mat3, SRGB, cct};
 use crossbeam_queue::ArrayQueue;
 use studiocraft_media::audio::{BLOCK_FRAMES, CHANNELS, SAMPLE_RATE};
+use studiocraft_media::message;
 use studiocraft_media::mix::{METER_FLOOR_DB, from_db, to_db};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, PathMode, Settings, SettingsSchema};
 use studiocraft_plugin::{
@@ -195,13 +196,13 @@ impl DspSetting {
 fn checked(s: &Settings, key: &str, default: f64, min: f64, max: f64, int: bool) -> Result<f64, PluginError> {
     let Some(raw) = s.get(key) else { return Ok(default) };
     let Some(v) = raw.as_f64().filter(|v| v.is_finite()) else {
-        return Err(PluginError::Failed(format!("`{key}` must be a number, not {raw}")));
+        return Err(PluginError::Message(message!("`{key}` must be a number, not {value}", key = key, value = raw)));
     };
     if int && v.fract() != 0.0 {
-        return Err(PluginError::Failed(format!("`{key}` must be a whole number, not {v}")));
+        return Err(PluginError::Message(message!("`{key}` must be a whole number, not {value}", key = key, value = v)));
     }
     if !(min..=max).contains(&v) {
-        return Err(PluginError::Failed(format!("`{key}` is {v}; it must be from {min} to {max}")));
+        return Err(PluginError::Message(message!("`{key}` is {value}; it must be from {min} to {max}", key = key, value = v, min = min, max = max)));
     }
     Ok(v)
 }
@@ -215,28 +216,29 @@ fn checked_int(s: &Settings, key: &str, default: i64, min: i64, max: i64) -> Res
 /// one of `options`.
 fn checked_choice<'a>(s: &Settings, key: &str, default: &'a str, options: &[&'a str]) -> Result<&'a str, PluginError> {
     let Some(raw) = s.get(key) else { return Ok(default) };
-    raw.as_str()
-        .and_then(|v| options.iter().find(|o| **o == v).copied())
-        .ok_or_else(|| PluginError::Failed(format!("`{key}` must be one of {}, not {raw}", options.join(", "))))
+    raw.as_str().and_then(|v| options.iter().find(|o| **o == v).copied()).ok_or_else(|| {
+        let options = options.join(", ");
+        PluginError::Message(message!("`{key}` must be one of {options}, not {value}", key = key, options = options, value = raw))
+    })
 }
 
 /// A color setting (`#rrggbb` or `#rrggbbaa`): the default when the key is missing, and an error
 /// when the value is not a color.
 fn checked_color(s: &Settings, key: &str, default: [u8; 4]) -> Result<[u8; 4], PluginError> {
     let Some(raw) = s.get(key) else { return Ok(default) };
-    s.color(key).ok_or_else(|| PluginError::Failed(format!("`{key}` must be a color such as #00ff00, not {raw}")))
+    s.color(key).ok_or_else(|| PluginError::Message(message!("`{key}` must be a color such as #00ff00, not {value}", key = key, value = raw)))
 }
 
 /// A true or false setting: the default when the key is missing, and an error otherwise.
 fn checked_bool(s: &Settings, key: &str, default: bool) -> Result<bool, PluginError> {
     let Some(raw) = s.get(key) else { return Ok(default) };
-    raw.as_bool().ok_or_else(|| PluginError::Failed(format!("`{key}` must be true or false, not {raw}")))
+    raw.as_bool().ok_or_else(|| PluginError::Message(message!("`{key}` must be true or false, not {value}", key = key, value = raw)))
 }
 
 /// A text setting: empty when the key is missing, and an error when the value is not text.
 fn checked_text<'s>(s: &'s Settings, key: &str) -> Result<&'s str, PluginError> {
     let Some(raw) = s.get(key) else { return Ok("") };
-    raw.as_str().ok_or_else(|| PluginError::Failed(format!("`{key}` must be text, not {raw}")))
+    raw.as_str().ok_or_else(|| PluginError::Message(message!("`{key}` must be text, not {value}", key = key, value = raw)))
 }
 
 // The audio processing below splits a block into a left and a right buffer.
@@ -256,7 +258,8 @@ struct DspFilter {
 impl DspFilter {
     /// A filter running `effect`; `metered` gives it a gain-reduction meter.
     fn create(effect: &str, settings: &'static [DspSetting], metered: bool, s: &Settings) -> Result<Box<dyn FilterInstance>, PluginError> {
-        let fx = create_effect(effect, SAMPLE_RATE as f32, CHANNELS).ok_or_else(|| PluginError::Failed(format!("no audio effect `{effect}`")))?;
+        let fx = create_effect(effect, SAMPLE_RATE as f32, CHANNELS)
+            .ok_or_else(|| PluginError::Message(message!("no audio effect `{effect}`", effect = effect)))?;
         let meter = metered.then(FilterMeter::new);
         let mut f = DspFilter { fx, settings, left: vec![0.0; BLOCK_FRAMES], right: vec![0.0; BLOCK_FRAMES], meter };
         f.update(s)?;
@@ -920,8 +923,15 @@ impl MaskInstance {
 /// Read `path` as a mask picture.
 fn load_mask(path: &str) -> Result<EffectImage, PluginError> {
     let (w, h, rgba) = load_picture(Path::new(path))?;
-    EffectImage::new(w, h, rgba)
-        .ok_or_else(|| PluginError::Failed(format!("{path} is {w} x {h} pixels; a mask picture can be at most {MAX_EFFECT_SIDE} pixels a side")))
+    EffectImage::new(w, h, rgba).ok_or_else(|| {
+        PluginError::Message(message!(
+            "{file} is {width} x {height} pixels; a mask picture can be at most {max} pixels a side",
+            file = path,
+            width = w,
+            height = h,
+            max = MAX_EFFECT_SIDE
+        ))
+    })
 }
 
 impl FilterInstance for MaskInstance {
@@ -1044,7 +1054,7 @@ impl<T: Send + 'static> FileLoader<T> {
             // does not take it.
             self.cancel();
             self.shared.running.store(false, Ordering::SeqCst);
-            return Err(PluginError::Failed(format!("{file} cannot be read: no thread could be started ({e})")));
+            return Err(PluginError::Message(message!("{file} cannot be read: no thread could be started ({error})", file = file, error = e)));
         }
         Ok(())
     }
@@ -1095,8 +1105,9 @@ impl<T> LoaderShared<T> {
                 }
                 // A reader that panics fails this read only: the filter hears the file could not
                 // be read, and the thread goes on with the next request.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(&file)))
-                    .unwrap_or_else(|_| Err(PluginError::Failed(format!("{file} could not be read: the reader stopped on an internal error"))));
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(&file))).unwrap_or_else(|_| {
+                    Err(PluginError::Message(message!("{file} could not be read: the reader stopped on an internal error", file = file)))
+                });
                 self.results.force_push((id, result));
                 #[cfg(test)]
                 {

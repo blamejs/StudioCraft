@@ -30,6 +30,8 @@ pub use craft_gpu_device as device;
 use craft_gpu_device::{Candidate, DeviceHealth, Fault};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_gpu_device::{Notice, OpenError, Preference, Request};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 
 pub use compositor::{CAPTURE_SLOTS, CanvasViews, Capture, CaptureRequest, Compositor, RenderShared, Ring, ThumbnailViews, View, unpremultiply};
 pub use nv12::{EncodeTarget, GpuFrame};
@@ -54,6 +56,18 @@ pub enum RenderError {
     Shader { key: String, message: String },
     #[error("the graphics device reported an error: {0}")]
     Device(String),
+}
+
+/// The error as a message the interface translates.
+impl From<RenderError> for Message {
+    fn from(e: RenderError) -> Message {
+        match e {
+            RenderError::NoAdapter(why) => message!("no graphics adapter is available: {error}", error = why),
+            RenderError::NoDevice(why) => message!("the graphics device could not be opened: {error}", error = why),
+            RenderError::Shader { key, message } => message!("a shader failed to compile ({key}): {error}", key = key, error = message),
+            RenderError::Device(why) => message!("the graphics device reported an error: {error}", error = why),
+        }
+    }
 }
 
 /// What [`Gpu::reopen`] opens another device with.
