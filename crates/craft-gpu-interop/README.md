@@ -37,7 +37,7 @@ system calls through `libc`, and PipeWire's buffer queue through the `pipewire` 
 | `publish_import_caps(device)` (`wgpu` feature) | On Linux it records the formats and single-plane DRM format modifiers the compositor's Vulkan device can sample as DMA-BUFs, and the device's UUID; `dmabuf_caps` returns them to the capture side. A device that cannot import any, or a device on another backend, clears them. Elsewhere it does nothing. |
 | `DmabufStream` (Linux) | It is the capture side's record of one screen-cast stream's DMA-BUF buffers. `set_format` takes the negotiated size, format and modifier, `buffers_changed` forgets the buffers when the stream adds or removes one, and `frame(fd, offset, stride)` duplicates a new buffer's descriptor into a free slot of a ring made with `SharedRing::dmabuf` (up to `MAX_BUFFERS`, 16) and returns a `SharedFrame`. A buffer whose offset or stride changes starts a new ring. |
 | `check_dmabuf(vulkan, extensions, caps, device, layout)` | It returns the `Fallback` when a DMA-BUF ring cannot be opened: `UnsupportedBackend`, `MissingExtension`, `OtherAdapter`, or `Modifier` for a format and modifier the device cannot read. |
-| `HeldBuffers` (Linux, `pipewire` feature) | It keeps a screen-cast stream's DMA-BUF buffers from the producer until the GPU has read their frames: `Dequeued::take` takes the stream's newest buffer, `keep(buffer, frame, limit)` keeps it, `release(stream, released)` gives back those whose frames have been read and those whose frames were dropped without a draw, and `forget` drops a buffer the stream removed. It keeps at most `MAX_HELD` (3) buffers and at most the limit the caller gives; a buffer beyond that goes back unread and its frame is not shown. `HoldQueue` is its bookkeeping, without PipeWire. |
+| `HeldBuffers` (Linux, `pipewire` feature) | It keeps a screen-cast stream's DMA-BUF buffers from the producer until the GPU has read their frames: `Dequeued::take` takes the stream's newest buffer, `keep(buffer, frame, limit, drop_untaken)` keeps it and returns the frame to publish, `release(stream, released)` gives back those whose frames have been read and those whose frames were dropped without a draw, and `forget` drops a buffer the stream removed. It keeps at most `MAX_HELD` (3) buffers and at most the limit the caller gives. For a buffer beyond that, `drop_untaken` drops the published frame that nothing has taken yet; when that makes no room either, the buffer and its frame wait, `take_waiting(stream, limit)` returns the frame once a buffer has been read, and `give_back_waiting(stream)` gives the buffer back unread. A newer buffer replaces one that waits. `HoldQueue` is its bookkeeping, without PipeWire. |
 | `SharedFrame::watched(ring, slot, ready)` | It makes a frame whose copies share a record of whether a draw read it. `watch` gives the capture side a `FrameWatch`, whose `dropped_undrawn` reports that every copy is gone and none was drawn; the importer calls `mark_drawn` when it submits a draw. `watched_with` takes a record the caller keeps and reuses it once the earlier frames that used it are gone. `DmabufStream` keeps one record per buffer and makes its frames with `watched_with`. |
 | `SharedRing::release_dmabuf(ready)` (Linux) | The importer records that the GPU has finished every draw up to the frame `ready` of a DMA-BUF ring; `DmabufStream::released` reads it on the capture side, for all of the stream's rings. |
 | `dmabuf_in_memory(len)` (Linux) | It makes a DMA-BUF over `len` bytes of sealed memory through `/dev/udmabuf`, for the bench and tests. |
@@ -83,10 +83,13 @@ duplicate for reading with a timeout of 0 and draws the frame only once the poll
 write is pending, so a late buffer stays waiting while the compositor draws the rest of the scene.
 When the GPU has finished the draw, and every draw submitted before it, the importer records the
 frame's ready value, and the capture side gives that buffer and every earlier one back to the
-stream the next time the stream hands it a buffer. A frame the compositor skips is recorded the
+stream the next time the stream hands it a buffer or it looks for room for a picture that waits. A frame the compositor skips is recorded the
 same way once the draws submitted before it have finished. A buffer whose frame was replaced or
-dropped before any draw read it goes back once the last copy of the frame is gone. Each draw submits a barrier that takes the image from the external queue family in the
-`GENERAL` layout to `SHADER_READ_ONLY_OPTIMAL`, and one that hands it back after.
+dropped before any draw read it goes back once the last copy of the frame is gone. Each draw submits a barrier that takes the image from the producer's queue family in the
+`GENERAL` layout to `SHADER_READ_ONLY_OPTIMAL`, and one that hands it back after. That family is
+`VK_QUEUE_FAMILY_FOREIGN_EXT`, which covers another GPU or driver, on a device opened with
+`VK_EXT_queue_family_foreign`, and `VK_QUEUE_FAMILY_EXTERNAL` on a device opened without it, which
+must not name the foreign one. wgpu 30 does not enable that extension itself.
 
 An export ring runs the same way in the other direction. The compositor copies a frame into a free
 texture and sets the ready fence after the copy: on Direct3D 12 the queue signals it, and on
@@ -111,8 +114,8 @@ semaphore's value from the CPU without waiting, from either side, for as long as
 exists; after that the ring keeps the last value. VA-API takes no fence with a picture, so the
 encoder side encodes a frame only once that value has been reached. The images have two memory
 planes in a DRM format modifier the driver lists for NV12 with transfer writes and exportable
-memory, and dedicated memory of their own. The copies take each image from the external queue
-family and hand it back in the `GENERAL` layout, as on Windows. When the exporter is dropped while
+memory, and dedicated memory of their own. The copies take each image from the encoder's queue
+family and hand it back in the `GENERAL` layout; the family is chosen as for a DMA-BUF ring. When the exporter is dropped while
 a copy still runs, its images and the semaphore are destroyed once the queue has finished the
 work, without waiting.
 

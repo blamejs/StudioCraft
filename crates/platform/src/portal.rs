@@ -23,7 +23,7 @@ use std::sync::{Arc, Weak};
 
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError};
-use craft_gpu_interop::{Dequeued, DmabufCaps, DmabufFormat, DmabufLayout, DmabufStream, HeldBuffers, MOD_LINEAR, SharedRing};
+use craft_gpu_interop::{Dequeued, DmabufCaps, DmabufFormat, DmabufLayout, DmabufStream, HeldBuffers, MOD_LINEAR, SharedFrame, SharedRing};
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
 use futures_util::{FutureExt, StreamExt};
@@ -35,7 +35,7 @@ use studiocraft_media::video::VideoFrame;
 use crate::PlatformError;
 use crate::display::SharedGrab;
 use crate::pw_loop::{init, watch_stop};
-use crate::screen_frames::{FrameSlot, Layout, State, copy_frame};
+use crate::screen_frames::{FrameSlot, Layout, State, WAKE_LEAVE_GPU, copy_frame};
 
 /// What the picker offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +121,8 @@ impl PortalCapture {
     /// buffers are in memory, which [`PortalCapture::grab`] copies, and before the first picture or
     /// once the stream has stopped or failed, which [`PortalCapture::grab`] reports. When the
     /// compositor has refused the last picture's ring, the stream thread is woken once to ask for
-    /// pictures in memory, since a still screen sends no picture that would show it the refusal.
+    /// pictures in memory, since a still screen sends no picture that would show it the refusal. It
+    /// is also woken for a picture it keeps back until the compositor has read another.
     pub fn grab_shared(&mut self) -> SharedGrab {
         match self.slot.take_shared() {
             Some(frame) => {
@@ -133,6 +134,9 @@ impl PortalCapture {
                 if !self.woke && self.last_ring.upgrade().is_some_and(|r| r.fallback().is_some()) {
                     self.slot.wake_stream();
                     self.woke = true;
+                }
+                if !self.woke {
+                    self.slot.wake_waiting();
                 }
                 SharedGrab::Unchanged
             }
@@ -420,8 +424,17 @@ struct StreamData {
     /// The DMA-BUF buffers kept from the producer until the compositor has read their frames. The
     /// stream thread's wake callback shares them ([`read_stream`]).
     held: Rc<RefCell<HeldBuffers>>,
-    /// How many buffers the stream has.
-    buffers: usize,
+    /// How many buffers the stream has, which the wake callback reads too.
+    buffers: Rc<Cell<usize>>,
+}
+
+/// Publish the picture `held` keeps back, once a buffer the GPU has read makes room for it among
+/// the stream's `buffers`, and record in `slot` whether one is still kept back.
+fn show_waiting(held: &mut HeldBuffers, stream: &pw::stream::Stream, slot: &FrameSlot, buffers: usize) {
+    if let Some(frame) = held.take_waiting(stream, buffers.saturating_sub(1)) {
+        slot.publish_shared(frame);
+    }
+    slot.set_waiting(held.is_waiting());
 }
 
 impl StreamData {
@@ -431,16 +444,33 @@ impl StreamData {
         self.held.try_borrow_mut().ok()
     }
 
+    /// Publish `frame`, the stream's newest picture, whose `buffer` stays the capture's until the
+    /// GPU has read it. The capture publishes from all but one of the stream's buffers at most, so
+    /// the producer has one to write into. Without room, a picture not taken yet gives way to this one. When every kept
+    /// buffer is being read, this one is kept too and its picture is published once one of them has
+    /// been read, so the last picture before the screen goes still is shown.
+    fn show(&self, buffer: Dequeued<'_>, frame: SharedFrame) {
+        let Some(mut held) = self.held() else { return };
+        let limit = self.buffers.get().saturating_sub(1);
+        if let Some(frame) = held.keep(buffer, frame, limit, || drop(self.slot.take_shared())) {
+            self.slot.publish_shared(frame);
+        }
+        self.slot.set_waiting(held.is_waiting());
+    }
+
     /// Stop offering DMA-BUFs and ask for the memory formats only, once. Buffers of the old format
     /// that arrive before the new one are dropped. A kept buffer whose frame no draw holds goes back
-    /// now; one the GPU is still reading goes back once that draw has finished.
+    /// now, as does one whose picture waits; one the GPU is still reading goes back once that draw
+    /// has finished.
     fn leave_gpu(&mut self, stream: &pw::stream::Stream) {
         self.dmabuf.set_format(None);
         self.slot.set_on_gpu(false);
         let released = self.dmabuf.released();
         if let Some(mut held) = self.held() {
+            held.give_back_waiting(stream);
             held.release(stream, released);
         }
+        self.slot.set_waiting(false);
         if self.caps.take().is_some()
             && let Ok(param) = format_param()
         {
@@ -450,8 +480,9 @@ impl StreamData {
 }
 
 /// Read the portal's PipeWire stream `node` through `fd` until the `stop` pipe closes or the stream
-/// ends. A byte on `wake` asks for pictures in memory ([`FrameSlot::wake_stream`]). Returns whether
-/// the stream failed or lost its server connection.
+/// ends. A byte on `wake` asks for pictures in memory ([`FrameSlot::wake_stream`]) or for the picture
+/// kept back ([`FrameSlot::wake_waiting`]). Returns whether the stream failed or lost its server
+/// connection.
 fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, wake: PipeReader) -> Result<bool, pw::Error> {
     init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -468,6 +499,7 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
     let caps = if slot.gpu_requested() { craft_gpu_interop::dmabuf_caps() } else { None };
     let params = offered_params(caps.as_deref()).map_err(|_| pw::Error::CreationFailed)?;
     let held = Rc::new(RefCell::new(HeldBuffers::new()));
+    let buffers = Rc::new(Cell::new(0usize));
     let data = StreamData {
         slot: Arc::clone(slot),
         layout: None,
@@ -477,7 +509,7 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
         caps,
         dmabuf: DmabufStream::new(),
         held: Rc::clone(&held),
-        buffers: 0,
+        buffers: Rc::clone(&buffers),
     };
     let _listener = stream
         .add_local_listener_with_user_data(data)
@@ -514,7 +546,7 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
             }
         })
         .add_buffer(|_, data, _| {
-            data.buffers = data.buffers.saturating_add(1);
+            data.buffers.set(data.buffers.get().saturating_add(1));
             data.dmabuf.buffers_changed();
         })
         .remove_buffer(|_, data, buffer| {
@@ -523,7 +555,7 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
             if let Some(mut held) = data.held() {
                 held.forget(buffer as usize);
             }
-            data.buffers = data.buffers.saturating_sub(1);
+            data.buffers.set(data.buffers.get().saturating_sub(1));
             data.dmabuf.buffers_changed();
         })
         .state_changed({
@@ -552,12 +584,13 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
         })
         .process(|stream, data| {
             // The buffers whose frames the GPU has read, or whose frames were dropped undrawn, go
-            // back to the producer.
+            // back to the producer, and a picture that waited for one of them is published.
             let released = data.dmabuf.released();
             if let Some(mut held) = data.held() {
                 held.release(stream, released);
+                show_waiting(&mut held, stream, &data.slot, data.buffers.get());
             }
-            if data.dmabuf.active() && data.buffers < 2 {
+            if data.dmabuf.active() && data.buffers.get() < 2 {
                 // A buffer kept while the GPU reads it would leave the producer none to write.
                 data.leave_gpu(stream);
             }
@@ -573,28 +606,19 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
                 // A buffer whose chunk holds no whole picture goes back unread and is not shown, as
                 // in memory. Producers send an empty chunk when the picture did not change.
                 let modifier = data.dmabuf.layout().map_or(MOD_LINEAR, |l| l.modifier);
-                if !dmabuf_chunk_holds_picture(plane.size, plane.stride, data.width, data.height, modifier) {
+                let (start, size) = dmabuf_chunk(plane.mapoffset, plane.maxsize, plane.offset, plane.size);
+                if !dmabuf_chunk_holds_picture(size, plane.stride, data.width, data.height, modifier) {
                     return;
                 }
                 // The descriptor is duplicated into the ring while the buffer is dequeued; the
-                // compositor waits for the producer's writes on the duplicate. The chunk's offset
-                // counts from where the buffer's data starts in the descriptor.
-                let start = plane.mapoffset.checked_add(plane.offset);
+                // compositor waits for the producer's writes on the duplicate.
                 let shared = match (data.dmabuf.refused(), i32::try_from(plane.fd), u32::try_from(plane.stride), start) {
                     (Some(reason), ..) => Err(reason),
                     (None, Ok(fd), Ok(stride), Some(start)) => data.dmabuf.frame(fd, start, stride),
                     _ => Err(craft_gpu_interop::Fallback::ImportFailed),
                 };
                 match shared {
-                    Ok(Some(frame)) => {
-                        // The buffer stays the capture's until the GPU has read its frame, and the
-                        // producer keeps at least one buffer to write into. A buffer that cannot be
-                        // kept goes back unread, and its frame is not shown.
-                        let limit = data.buffers.saturating_sub(1);
-                        if data.held().is_some_and(|mut held| held.keep(buffer, &frame, limit)) {
-                            data.slot.publish_shared(frame);
-                        }
-                    }
+                    Ok(Some(frame)) => data.show(buffer, frame),
                     // A DMA-BUF the capture cannot use: one it was refused, one it cannot read, or
                     // one in a format it did not take as a DMA-BUF format.
                     Ok(None) | Err(_) => {
@@ -630,19 +654,30 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
     )?;
     let _stop = watch_stop(&mainloop, stop, stopping);
     // The source thread saw the compositor refuse the stream's ring: the stream asks for memory
-    // formats without waiting for its next picture. The slot keeps the pipe's other end open.
+    // formats without waiting for its next picture. Or it found a picture kept back: the stream
+    // publishes it once a buffer has been read. The slot keeps the pipe's other end open.
     let _wake = mainloop.loop_().add_io(wake, IoFlags::IN, {
         let (slot, stream) = (Arc::clone(slot), stream.downgrade());
         move |pipe: &mut PipeReader| {
-            let _ = pipe.read(&mut [0; 16]);
+            let mut asked = [0; 16];
+            let _ = pipe.read(&mut asked);
             if slot.on_gpu()
                 && let Some(stream) = stream.upgrade()
             {
+                if !asked.contains(&WAKE_LEAVE_GPU) {
+                    if let Ok(mut held) = held.try_borrow_mut() {
+                        show_waiting(&mut held, &stream, &slot, buffers.get());
+                    }
+                    return;
+                }
                 slot.set_on_gpu(false);
+                slot.set_waiting(false);
                 // The frame not taken yet is gone, so its buffer, and any other buffer whose frame
-                // was dropped undrawn, goes back now. A value of 0 gives back no buffer the GPU may
-                // still be reading; those go back with the next picture's callback.
+                // was dropped undrawn, goes back now, as does one whose picture waits. A value of 0
+                // gives back no buffer the GPU may still be reading; those go back with the next
+                // picture's callback.
                 if let Ok(mut held) = held.try_borrow_mut() {
+                    held.give_back_waiting(&stream);
                     held.release(&stream, 0);
                 }
                 if let Ok(param) = format_param() {
@@ -653,6 +688,17 @@ fn read_stream(node: u32, fd: OwnedFd, slot: &Arc<FrameSlot>, stop: PipeReader, 
     });
     mainloop.run();
     Ok(failed.get())
+}
+
+/// Where a DMA-BUF chunk's picture starts in the buffer's descriptor, `None` past `u32::MAX`, and how
+/// many bytes of it are valid. The buffer's data starts at `mapoffset` and is `maxsize` bytes long
+/// at most, so the chunk's `offset` is taken modulo `maxsize`
+/// (<https://docs.pipewire.org/structspa__chunk.html>) and its `size` is cut to the bytes from there
+/// to the end, as [`copy_frame`] does in memory. A producer that gives no `maxsize` (0) has both
+/// taken as they are.
+fn dmabuf_chunk(mapoffset: u32, maxsize: u32, offset: u32, size: u32) -> (Option<u32>, u32) {
+    let Some(offset) = offset.checked_rem(maxsize) else { return (mapoffset.checked_add(offset), size) };
+    (mapoffset.checked_add(offset), size.min(maxsize.saturating_sub(offset)))
 }
 
 /// Whether a DMA-BUF chunk of `size` bytes holds a `width` x `height` picture with rows `stride`
@@ -672,6 +718,7 @@ fn dmabuf_chunk_holds_picture(size: u32, stride: i32, width: u32, height: u32, m
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen_frames::WAKE_WAITING;
 
     #[test]
     fn the_stream_takes_four_byte_formats_only() {
@@ -723,6 +770,44 @@ mod tests {
         let mut got = Vec::new();
         woken.read_to_end(&mut got).unwrap();
         assert_eq!(got, [1], "the stream thread was woken once");
+    }
+
+    #[test]
+    fn a_picture_kept_back_wakes_the_stream_thread_while_the_screen_is_still() {
+        let (cancel, _rx) = oneshot::channel();
+        let mut cap = capture_with(cancel);
+        let (mut woken, wake) = std::io::pipe().unwrap();
+        cap.slot.set_wake(wake);
+        cap.slot.set_on_gpu(true);
+        let ring = SharedRing::detached(4, 4);
+        cap.slot.publish_shared(SharedFrame::new(Arc::clone(&ring), 0, 1).unwrap());
+        assert!(matches!(cap.grab_shared(), SharedGrab::Frame(_)));
+        assert!(matches!(cap.grab_shared(), SharedGrab::Unchanged), "nothing is kept back yet");
+        cap.slot.set_waiting(true);
+        assert!(matches!(cap.grab_shared(), SharedGrab::Unchanged));
+        assert!(matches!(cap.grab_shared(), SharedGrab::Unchanged), "the stream thread has not looked yet");
+        // It looked, and no buffer had been read.
+        cap.slot.set_waiting(true);
+        assert!(matches!(cap.grab_shared(), SharedGrab::Unchanged));
+        // A refused ring has the stream leave the GPU, which gives the kept picture back.
+        cap.slot.set_waiting(true);
+        ring.refuse(craft_gpu_interop::Fallback::ImportFailed);
+        assert!(matches!(cap.grab_shared(), SharedGrab::Unchanged));
+        drop(cap);
+        let mut got = Vec::new();
+        woken.read_to_end(&mut got).unwrap();
+        assert_eq!(got, [WAKE_WAITING, WAKE_WAITING, WAKE_LEAVE_GPU]);
+    }
+
+    #[test]
+    fn a_dmabuf_chunk_is_placed_modulo_the_buffers_size_and_cut_to_its_end() {
+        assert_eq!(dmabuf_chunk(4096, 1000, 40, 960), (Some(4136), 960));
+        assert_eq!(dmabuf_chunk(4096, 1000, 2040, 960), (Some(4136), 960), "an offset past the end wraps");
+        assert_eq!(dmabuf_chunk(0, 1000, 1000, 1001), (Some(0), 1000));
+        assert_eq!(dmabuf_chunk(0, 1000, 1040, 1000), (Some(40), 960), "nothing past the end counts");
+        assert_eq!(dmabuf_chunk(8, 0, 40, 960), (Some(48), 960), "no size given");
+        assert_eq!(dmabuf_chunk(u32::MAX, 0, 1, 960), (None, 960));
+        assert_eq!(dmabuf_chunk(1, u32::MAX, u32::MAX, 960), (Some(1), 960), "the offset wraps before the sum");
     }
 
     #[test]

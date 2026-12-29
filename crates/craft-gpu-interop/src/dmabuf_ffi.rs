@@ -8,8 +8,8 @@
 //! modifier the device can share, whose memory is exported as DMA-BUFs for a hardware encoder. A
 //! submission after each copy into an image signals a timeline semaphore with the frame's value,
 //! which the encoder side reads without waiting ([`crate::ExportRing::ready`]). Each copy takes the
-//! image from the external queue family, its old contents discarded, and hands it back in
-//! `GENERAL`.
+//! image from the encoder's queue family ([`outside_family`]), its old contents discarded, and hands
+//! it back in `GENERAL`.
 
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
@@ -105,8 +105,21 @@ pub(crate) fn dmabuf_in_memory(len: u64) -> std::io::Result<OwnedFd> {
 pub(crate) use export::{Exported, export, export_backend};
 #[cfg(all(feature = "wgpu", test))]
 pub(crate) use export::{export_barriers, padding_regions};
+#[cfg(all(feature = "wgpu", test))]
+pub(crate) use vulkan::import_barrier;
 #[cfg(feature = "wgpu")]
 pub(crate) use vulkan::{Imported, caps, open};
+
+/// The queue family that stands for the other side of a DMA-BUF, on a device opened with
+/// `extensions`. The desktop or a VA-API driver can use another GPU or another driver than the
+/// device, which `VK_QUEUE_FAMILY_FOREIGN_EXT` covers and `VK_QUEUE_FAMILY_EXTERNAL` does not
+/// (<https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_queue_family_foreign.html>).
+/// A device opened without `VK_EXT_queue_family_foreign` must not name the foreign family
+/// (VUID-VkImageMemoryBarrier-srcQueueFamilyIndex-09099), so it gets the external one.
+#[cfg(feature = "wgpu")]
+pub(crate) fn outside_family(extensions: &[&std::ffi::CStr]) -> u32 {
+    if extensions.contains(&ash::ext::queue_family_foreign::NAME) { ash::vk::QUEUE_FAMILY_FOREIGN_EXT } else { ash::vk::QUEUE_FAMILY_EXTERNAL }
+}
 
 #[cfg(feature = "wgpu")]
 mod vulkan {
@@ -204,6 +217,8 @@ mod vulkan {
     pub(crate) struct Imported {
         device: ash::Device,
         family: u32,
+        /// The producer's queue family in the barriers ([`super::outside_family`]).
+        outside: u32,
         pub(crate) textures: Vec<Option<wgpu::Texture>>,
         images: Vec<Option<vk::Image>>,
     }
@@ -218,7 +233,8 @@ mod vulkan {
         let Some(slots) = ring.dmabuf.as_deref() else { return Err(Fallback::ImportFailed) };
         check_dmabuf(true, caps.is_some(), caps.as_ref(), slots.device, slots.layout)?;
         // SAFETY: the guard is only used to clone the device's function table, read its queue
-        // family and query its import limits, and it is dropped before the function returns.
+        // family and extensions and query its import limits, and it is dropped before the function
+        // returns.
         let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else { return Err(Fallback::UnsupportedBackend) };
         // The driver is handed only a picture no larger than it can import in the ring's modifier.
         let vk_format = if slots.layout.format.blue_first() { vk::Format::B8G8R8A8_UNORM } else { vk::Format::R8G8B8A8_UNORM };
@@ -227,7 +243,41 @@ mod vulkan {
             return Err(Fallback::ImportFailed);
         }
         let n = slots.planes.len();
-        Ok(Imported { device: hal.raw_device().clone(), family: hal.queue_family_index(), textures: vec![None; n], images: vec![None; n] })
+        Ok(Imported {
+            device: hal.raw_device().clone(),
+            family: hal.queue_family_index(),
+            outside: super::outside_family(hal.enabled_device_extensions()),
+            textures: vec![None; n],
+            images: vec![None; n],
+        })
+    }
+
+    /// The barrier around a draw that reads `image`: with `acquire` it takes the image from the
+    /// producer's queue family `outside` to `family` before the draw, else it hands it back after.
+    pub(crate) fn import_barrier(image: vk::Image, family: u32, outside: u32, acquire: bool) -> vk::ImageMemoryBarrier<'static> {
+        let (from, to) = if acquire { (outside, family) } else { (family, outside) };
+        let (src_access, dst_access) =
+            if acquire { (vk::AccessFlags::empty(), vk::AccessFlags::SHADER_READ) } else { (vk::AccessFlags::SHADER_READ, vk::AccessFlags::empty()) };
+        let (old_layout, new_layout) = if acquire {
+            (vk::ImageLayout::GENERAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        } else {
+            (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::GENERAL)
+        };
+        vk::ImageMemoryBarrier::default()
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)
+            .old_layout(old_layout)
+            .new_layout(new_layout)
+            .src_queue_family_index(from)
+            .dst_queue_family_index(to)
+            .image(image)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
     }
 
     impl Imported {
@@ -307,37 +357,12 @@ mod vulkan {
 
         fn barrier(&self, wgpu_device: &wgpu::Device, slot: usize, acquire: bool) -> Option<wgpu::CommandBuffer> {
             let image = (*self.images.get(slot)?)?;
-            let (from, to) = if acquire { (vk::QUEUE_FAMILY_EXTERNAL, self.family) } else { (self.family, vk::QUEUE_FAMILY_EXTERNAL) };
-            let (src_access, dst_access) = if acquire {
-                (vk::AccessFlags::empty(), vk::AccessFlags::SHADER_READ)
-            } else {
-                (vk::AccessFlags::SHADER_READ, vk::AccessFlags::empty())
-            };
             let (src_stage, dst_stage) = if acquire {
                 (vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::FRAGMENT_SHADER)
             } else {
                 (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::PipelineStageFlags::BOTTOM_OF_PIPE)
             };
-            let (old_layout, new_layout) = if acquire {
-                (vk::ImageLayout::GENERAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            } else {
-                (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::GENERAL)
-            };
-            let barrier = vk::ImageMemoryBarrier::default()
-                .src_access_mask(src_access)
-                .dst_access_mask(dst_access)
-                .old_layout(old_layout)
-                .new_layout(new_layout)
-                .src_queue_family_index(from)
-                .dst_queue_family_index(to)
-                .image(image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                });
+            let barrier = import_barrier(image, self.family, self.outside, acquire);
             let device = &self.device;
             let mut encoder = wgpu_device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("screen-cast buffer ownership") });
             // SAFETY: the encoder belongs to `wgpu_device` and records nothing but the barrier; the
@@ -609,6 +634,8 @@ mod export {
     pub(crate) struct Exported {
         images: Vec<Image>,
         family: u32,
+        /// The encoder's queue family in the barriers ([`super::outside_family`]).
+        outside: u32,
         /// The ring's size; the images are that size rounded up to whole 16 x 16 blocks.
         size: (u32, u32),
         /// The copies that fill each plane's padding ([`padding_regions`]), made once when the ring
@@ -627,13 +654,14 @@ mod export {
     /// Make an export ring of `width` x `height` DMA-BUFs on `device`, whose queue is `queue`.
     pub(crate) fn export(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) -> Result<(Arc<ExportRing>, Exported), Fallback> {
         let Some((adapter, timeline, dmabuf)) = export_backend(device) else { return Err(Fallback::UnsupportedBackend) };
-        let (instance, physical, vk_device, family) = {
+        let (instance, physical, vk_device, family, outside) = {
             // SAFETY: the guard is only used to clone the instance's and the device's function tables
-            // and read the physical device and queue family, and it is dropped before any other wgpu
-            // call on this device. The clones are used only while `wgpu_device`, kept in `Exported`,
-            // keeps the device.
+            // and read the physical device, queue family and extensions, and it is dropped before any
+            // other wgpu call on this device. The clones are used only while `wgpu_device`, kept in
+            // `Exported`, keeps the device.
             let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else { return Err(Fallback::UnsupportedBackend) };
-            (hal.shared_instance().raw_instance().clone(), hal.raw_physical_device(), hal.raw_device().clone(), hal.queue_family_index())
+            let outside = super::outside_family(hal.enabled_device_extensions());
+            (hal.shared_instance().raw_instance().clone(), hal.raw_physical_device(), hal.raw_device().clone(), hal.queue_family_index(), outside)
         };
         // The semaphore and the images are made on `device` and used by `queue`'s submissions, so the
         // queue must be one of that device.
@@ -676,6 +704,7 @@ mod export {
             Exported {
                 images,
                 family,
+                outside,
                 size: (width, height),
                 luma_padding,
                 chroma_padding,
@@ -752,16 +781,16 @@ mod export {
     }
 
     /// The barriers around the copies into the NV12 image `image`: the first takes it from the
-    /// external queue family to `family`, its old contents discarded, and the second hands it back in
-    /// `GENERAL`. The image is not disjoint, so the barriers name the color aspect, which covers both
+    /// encoder's queue family `outside` to `family`, its old contents discarded, and the second hands
+    /// it back in `GENERAL`. The image is not disjoint, so the barriers name the color aspect, which covers both
     /// planes (VUID-VkImageMemoryBarrier-image-09242); only the copies name a plane.
-    pub(crate) fn export_barriers(image: vk::Image, family: u32) -> [vk::ImageMemoryBarrier<'static>; 2] {
+    pub(crate) fn export_barriers(image: vk::Image, family: u32, outside: u32) -> [vk::ImageMemoryBarrier<'static>; 2] {
         let acquire = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::empty())
             .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
             .old_layout(vk::ImageLayout::UNDEFINED)
             .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+            .src_queue_family_index(outside)
             .dst_queue_family_index(family)
             .image(image)
             .subresource_range(range(vk::ImageAspectFlags::COLOR));
@@ -771,7 +800,7 @@ mod export {
             .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
             .new_layout(vk::ImageLayout::GENERAL)
             .src_queue_family_index(family)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+            .dst_queue_family_index(outside)
             .image(image)
             .subresource_range(range(vk::ImageAspectFlags::COLOR));
         [acquire, hand_back]
@@ -808,7 +837,7 @@ mod export {
             // SAFETY: the guards are only used to read the image handles, which stay owned by wgpu.
             let raw = |t: &wgpu::Texture| unsafe { t.as_hal::<wgpu::hal::api::Vulkan>().map(|h| h.raw_handle()) };
             let (Some(luma_image), Some(chroma_image)) = (raw(luma), raw(chroma)) else { return Err(Fallback::UnsupportedBackend) };
-            let [acquire, hand_back] = export_barriers(dst, self.family);
+            let [acquire, hand_back] = export_barriers(dst, self.family, self.outside);
             let layers = |aspect| vk::ImageSubresourceLayers { aspect_mask: aspect, mip_level: 0, base_array_layer: 0, layer_count: 1 };
             let region = |aspect, texture: &wgpu::Texture| vk::ImageCopy {
                 src_subresource: layers(vk::ImageAspectFlags::COLOR),

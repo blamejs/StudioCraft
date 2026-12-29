@@ -52,6 +52,7 @@ pub(crate) fn plane(buffer: &Raw) -> Option<HeldPlane> {
             dmabuf: data.type_ == spa::sys::SPA_DATA_DmaBuf,
             fd: data.fd,
             mapoffset: data.mapoffset,
+            maxsize: data.maxsize,
             offset: chunk.offset,
             size: chunk.size,
             stride: chunk.stride,

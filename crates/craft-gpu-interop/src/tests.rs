@@ -339,6 +339,60 @@ fn kept_buffers_go_back_only_once_their_frames_are_read_and_a_buffer_past_the_li
 }
 
 #[test]
+fn the_newest_picture_replaces_one_not_taken_or_waits_for_room_instead_of_being_lost() {
+    let ring = SharedRing::detached(4, 4);
+    let frame = |ready| SharedFrame::watched(std::sync::Arc::clone(&ring), 0, ready).unwrap();
+    let ready = |f: Option<SharedFrame>| f.map(|f| f.ready());
+    let mut held = HoldQueue::new();
+    let mut back = Vec::new();
+    // Frame 1 is being drawn; frame 2 is published and nothing has taken it.
+    let first = held.keep_newest('a', frame(1), 2, || panic!("there is room"), |b| back.push(b)).unwrap();
+    first.mark_drawn();
+    drop(first);
+    let mut untaken = held.keep_newest('b', frame(2), 2, || panic!("there is room"), |b| back.push(b));
+    // Frame 3 finds no room: the one not taken yet gives way to it.
+    let third = held.keep_newest('c', frame(3), 2, || drop(untaken.take()), |b| back.push(b)).unwrap();
+    assert_eq!((third.ready(), back.as_slice()), (3, ['b'].as_slice()));
+    // Frame 3 is taken too, so frame 4 waits, and frame 5 replaces it.
+    assert!(held.keep_newest('d', frame(4), 2, || (), |b| back.push(b)).is_none());
+    assert_eq!(held.waiting().map(|f| f.ready()), Some(4));
+    assert!(held.keep_newest('e', frame(5), 2, || (), |b| back.push(b)).is_none());
+    assert_eq!((held.waiting().map(|f| f.ready()), back.as_slice()), (Some(5), ['b', 'd'].as_slice()));
+    assert_eq!(ready(held.admit(2)), None, "both kept buffers are still being read");
+    // The GPU has read frame 1: the waiting picture is published, though the screen sent no other.
+    held.release(1, |(b, _)| back.push(b));
+    assert_eq!(ready(held.admit(2)), Some(5));
+    assert!(held.waiting().is_none());
+    assert_eq!(ready(held.admit(3)), None, "a picture is published once");
+    held.release(5, |(b, _)| back.push(b));
+    assert_eq!(back, ['b', 'd', 'a', 'c', 'e']);
+}
+
+#[test]
+fn a_waiting_buffer_is_forgotten_or_given_back_with_its_frame() {
+    let ring = SharedRing::detached(4, 4);
+    let frame = |ready| SharedFrame::watched(std::sync::Arc::clone(&ring), 0, ready).unwrap();
+    let mut held = HoldQueue::new();
+    let mut back = Vec::new();
+    // A limit of 0 has room for nothing.
+    assert!(held.keep_newest('a', frame(1), 0, || (), |b| back.push(b)).is_none());
+    assert!(held.forget(|(b, _)| *b == 'a'), "the stream removed it");
+    assert!(held.waiting().is_none() && back.is_empty());
+    assert!(held.keep_newest('b', frame(2), 0, || (), |b| back.push(b)).is_none());
+    held.give_back_waiting(|(b, _)| back.push(b));
+    assert!(held.waiting().is_none());
+    assert!(held.keep_newest('c', frame(3), 1, || (), |b| back.push(b)).is_some());
+    assert!(held.keep_newest('d', frame(4), 0, || (), |b| back.push(b)).is_none());
+    held.release_all(|(b, _)| back.push(b));
+    assert!(held.is_empty() && held.waiting().is_none());
+    // A frame without a watch could never be given back, so its buffer goes back at once.
+    let plain = SharedFrame::new(std::sync::Arc::clone(&ring), 0, 5).unwrap();
+    assert!(held.keep_newest('e', plain, 1, || (), |b| back.push(b)).is_none());
+    assert!(held.is_empty() && held.waiting().is_none());
+    assert_eq!(back, ['b', 'c', 'd', 'e']);
+}
+
+#[test]
 fn kept_buffers_whose_frames_were_dropped_undrawn_go_back_without_a_read() {
     // A frame replaced before the compositor drew it, or dropped when the capture left the GPU, is
     // never recorded as read, so its buffer goes back once every copy of it is gone.
@@ -1958,15 +2012,38 @@ mod gpu {
     #[test]
     fn the_linux_export_ownership_barriers_name_the_color_aspect_of_the_whole_image() {
         use ash::vk;
-        let [acquire, hand_back] = crate::dmabuf_ffi::export_barriers(vk::Image::null(), 3);
-        for barrier in [acquire, hand_back] {
-            assert_eq!(barrier.subresource_range.aspect_mask, vk::ImageAspectFlags::COLOR);
-            assert_eq!((barrier.subresource_range.level_count, barrier.subresource_range.layer_count), (1, 1));
+        for outside in [vk::QUEUE_FAMILY_EXTERNAL, vk::QUEUE_FAMILY_FOREIGN_EXT] {
+            let [acquire, hand_back] = crate::dmabuf_ffi::export_barriers(vk::Image::null(), 3, outside);
+            for barrier in [acquire, hand_back] {
+                assert_eq!(barrier.subresource_range.aspect_mask, vk::ImageAspectFlags::COLOR);
+                assert_eq!((barrier.subresource_range.level_count, barrier.subresource_range.layer_count), (1, 1));
+            }
+            assert_eq!((acquire.src_queue_family_index, acquire.dst_queue_family_index), (outside, 3));
+            assert_eq!((acquire.old_layout, acquire.new_layout), (vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL));
+            assert_eq!((hand_back.src_queue_family_index, hand_back.dst_queue_family_index), (3, outside));
+            assert_eq!((hand_back.old_layout, hand_back.new_layout), (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::GENERAL));
         }
-        assert_eq!((acquire.src_queue_family_index, acquire.dst_queue_family_index), (vk::QUEUE_FAMILY_EXTERNAL, 3));
-        assert_eq!((acquire.old_layout, acquire.new_layout), (vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL));
-        assert_eq!((hand_back.src_queue_family_index, hand_back.dst_queue_family_index), (3, vk::QUEUE_FAMILY_EXTERNAL));
-        assert_eq!((hand_back.old_layout, hand_back.new_layout), (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::GENERAL));
+    }
+
+    /// The other side of a DMA-BUF is the foreign queue family on a device opened with its
+    /// extension, and the external one on a device that must not name the foreign one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dmabuf_is_passed_to_the_foreign_queue_family_where_the_device_has_it() {
+        use crate::dmabuf_ffi::{import_barrier, outside_family};
+        use ash::vk;
+        let dmabuf = ash::ext::external_memory_dma_buf::NAME;
+        assert_eq!(outside_family(&[dmabuf, ash::ext::queue_family_foreign::NAME]), vk::QUEUE_FAMILY_FOREIGN_EXT);
+        assert_eq!(outside_family(&[dmabuf]), vk::QUEUE_FAMILY_EXTERNAL);
+        let outside = vk::QUEUE_FAMILY_FOREIGN_EXT;
+        let acquire = import_barrier(vk::Image::null(), 3, outside, true);
+        assert_eq!((acquire.src_queue_family_index, acquire.dst_queue_family_index), (outside, 3));
+        assert_eq!((acquire.old_layout, acquire.new_layout), (vk::ImageLayout::GENERAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL));
+        assert_eq!((acquire.src_access_mask, acquire.dst_access_mask), (vk::AccessFlags::empty(), vk::AccessFlags::SHADER_READ));
+        let hand_back = import_barrier(vk::Image::null(), 3, outside, false);
+        assert_eq!((hand_back.src_queue_family_index, hand_back.dst_queue_family_index), (3, outside));
+        assert_eq!((hand_back.old_layout, hand_back.new_layout), (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::GENERAL));
+        assert_eq!((hand_back.src_access_mask, hand_back.dst_access_mask), (vk::AccessFlags::SHADER_READ, vk::AccessFlags::empty()));
     }
 
     /// On a Windows device that can share textures, the export ring opens and a frame's planes are

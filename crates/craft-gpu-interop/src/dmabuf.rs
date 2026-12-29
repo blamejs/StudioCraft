@@ -4,19 +4,19 @@
 //!
 //! The capture side duplicates each buffer's descriptor the first time the stream hands the buffer
 //! over and puts it in a slot of a [`SharedRing`] made with [`SharedRing::dmabuf`]. A frame names
-//! the slot. The stream gets its buffer back as soon as the descriptor is duplicated. The compositor
-//! draws a frame only once the buffer has no pending write: [`DmabufPlane::ready`] polls the
-//! descriptor, which the kernel makes readable once the producer's writes are done (implicit
-//! synchronization), and never waits.
+//! the slot. The stream gets its buffer back once the compositor has read the frame ([`HoldQueue`]).
+//! The compositor draws a frame only once the buffer has no pending write: [`DmabufPlane::ready`]
+//! polls the descriptor, which the kernel makes readable once the producer's writes are done
+//! (implicit synchronization), and never waits.
 
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 
 use crate::fallback::Fallback;
-use crate::ring::AdapterId;
 #[cfg(target_os = "linux")]
-use crate::ring::{SharedFrame, SharedRing};
+use crate::ring::SharedRing;
+use crate::ring::{AdapterId, FrameWatch, SharedFrame};
 
 /// Buffers one stream format can have in a ring. A stream that hands over more starts a new ring.
 pub const MAX_BUFFERS: usize = 16;
@@ -219,15 +219,51 @@ pub const MAX_HELD: usize = 3;
 /// The buffers a stream keeps from its producer until the compositor has read them, oldest first,
 /// each with the ready value of its frame. Ready values grow with every frame, and the compositor's
 /// queue finishes its draws in order, so a buffer is free once the GPU has finished reading its
-/// frame or any later one. It never allocates after it is made.
+/// frame or any later one. The newest item can wait outside the queue, with its frame, until there
+/// is room for it ([`HoldQueue::keep_newest`]). It never allocates after it is made.
 #[derive(Debug)]
 pub struct HoldQueue<T> {
     items: std::collections::VecDeque<(T, u64)>,
+    waiting: Option<(T, SharedFrame)>,
 }
 
 impl<T> Default for HoldQueue<T> {
     fn default() -> Self {
-        HoldQueue { items: std::collections::VecDeque::with_capacity(MAX_HELD + 1) }
+        HoldQueue { items: std::collections::VecDeque::with_capacity(MAX_HELD + 1), waiting: None }
+    }
+}
+
+impl<B> HoldQueue<(B, FrameWatch)> {
+    /// Keep `item` for its frame, the newest one, and return the frame to publish. When there is no
+    /// room, `drop_untaken` drops the frame published before that nothing has taken yet, and the
+    /// items whose frames are gone undrawn go back. When there is still no room, `item` and the
+    /// frame wait for [`HoldQueue::admit`] and `None` is returned, so the last picture before the
+    /// screen goes still is not lost. An older item that waits goes back, and so does an `item`
+    /// whose frame has no watch ([`SharedFrame::watched`]).
+    pub fn keep_newest(
+        &mut self,
+        item: B,
+        frame: SharedFrame,
+        limit: usize,
+        drop_untaken: impl FnOnce(),
+        mut give_back: impl FnMut(B),
+    ) -> Option<SharedFrame> {
+        let Some(watch) = frame.watch() else {
+            give_back(item);
+            return None;
+        };
+        self.give_back_waiting(|(b, _)| give_back(b));
+        if self.is_full(limit) {
+            drop_untaken();
+            self.release_unread(|(_, watch)| watch.dropped_undrawn(), |(b, _)| give_back(b));
+        }
+        match self.keep((item, watch), frame.ready(), limit) {
+            Ok(()) => Some(frame),
+            Err(item) => {
+                self.waiting = Some((item, frame));
+                None
+            }
+        }
     }
 }
 
@@ -236,19 +272,47 @@ impl<T> HoldQueue<T> {
         HoldQueue::default()
     }
 
+    /// How many items are kept, without one that waits.
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    /// Whether no item is kept; one may still wait.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    fn is_full(&self, limit: usize) -> bool {
+        self.items.len() >= limit.min(MAX_HELD)
+    }
+
+    /// The frame that waits for room, if any.
+    pub fn waiting(&self) -> Option<&SharedFrame> {
+        self.waiting.as_ref().map(|(_, frame)| frame)
+    }
+
+    /// Keep the item that waits, when there is room for it now, and return its frame to publish.
+    pub fn admit(&mut self, limit: usize) -> Option<SharedFrame> {
+        if self.is_full(limit) {
+            return None;
+        }
+        let (item, frame) = self.waiting.take()?;
+        self.items.push_back((item, frame.ready()));
+        Some(frame)
+    }
+
+    /// Give back the item that waits, and drop its frame.
+    pub fn give_back_waiting(&mut self, give_back: impl FnOnce(T)) {
+        if let Some((item, _)) = self.waiting.take() {
+            give_back(item);
+        }
     }
 
     /// Keep `item` for the frame `ready`, when fewer than `limit` items, and fewer than
     /// [`MAX_HELD`], are kept. Otherwise `item` comes back as the error: the kept items stay until
     /// the compositor has read their frames, and the caller gives `item` back unread.
     pub fn keep(&mut self, item: T, ready: u64, limit: usize) -> Result<(), T> {
-        if self.items.len() >= limit.min(MAX_HELD) {
+        if self.is_full(limit) {
             return Err(item);
         }
         self.items.push_back((item, ready));
@@ -280,17 +344,22 @@ impl<T> HoldQueue<T> {
         }
     }
 
-    /// Forget the first item that `matches`, without giving it back. Returns whether one did.
+    /// Forget the first item that `matches`, kept or waiting, without giving it back. Returns
+    /// whether one did.
     pub fn forget(&mut self, matches: impl Fn(&T) -> bool) -> bool {
+        if self.waiting.take_if(|(item, _)| matches(item)).is_some() {
+            return true;
+        }
         match self.items.iter().position(|(item, _)| matches(item)) {
             Some(i) => self.items.remove(i).is_some(),
             None => false,
         }
     }
 
-    /// Give back every item, oldest first.
+    /// Give back every item, oldest first, and the one that waits last.
     pub fn release_all(&mut self, give_back: impl FnMut(T)) {
-        self.items.drain(..).map(|(item, _)| item).for_each(give_back);
+        let waiting = self.waiting.take().map(|(item, _)| item);
+        self.items.drain(..).map(|(item, _)| item).chain(waiting).for_each(give_back);
     }
 }
 

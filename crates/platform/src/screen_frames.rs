@@ -102,9 +102,20 @@ pub struct FrameSlot {
     share: AtomicBool,
     /// Whether the stream's buffers are on the GPU now.
     on_gpu: AtomicBool,
-    /// The pipe that wakes the stream thread's loop to leave the GPU ([`FrameSlot::wake_stream`]).
+    /// Whether the stream thread keeps a picture back until one of its buffers has been read.
+    waiting: AtomicBool,
+    /// The pipe that wakes the stream thread's loop to leave the GPU ([`FrameSlot::wake_stream`])
+    /// or to publish the picture kept back ([`FrameSlot::wake_waiting`]).
     wake: OnceLock<PipeWriter>,
 }
+
+/// The byte that asks the stream thread to leave the GPU.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WAKE_LEAVE_GPU: u8 = 1;
+
+/// The byte that asks the stream thread to publish the picture it keeps back.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WAKE_WAITING: u8 = 2;
 
 /// Frames a capture keeps for reuse besides the newest one and the one on screen.
 pub const SPARE_FRAMES: usize = 2;
@@ -118,6 +129,7 @@ impl Default for FrameSlot {
             shared: ArrayQueue::new(1),
             share: AtomicBool::new(false),
             on_gpu: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             wake: OnceLock::new(),
         }
     }
@@ -221,7 +233,23 @@ impl FrameSlot {
     /// screen does not send. It writes one byte, which the stream thread reads when it wakes.
     pub fn wake_stream(&self) {
         if let Some(mut wake) = self.wake.get() {
-            let _ = wake.write(&[1]);
+            let _ = wake.write(&[WAKE_LEAVE_GPU]);
+        }
+    }
+
+    /// Record whether the stream thread keeps a picture back.
+    pub fn set_waiting(&self, waiting: bool) {
+        self.waiting.store(waiting, Ordering::Release);
+    }
+
+    /// Ask the stream thread to publish the picture it keeps back, if it keeps one: a still screen
+    /// sends no picture that would make it look for a buffer that has been read. It writes one
+    /// byte, and no other until the stream thread has looked and still keeps the picture.
+    pub fn wake_waiting(&self) {
+        if self.waiting.swap(false, Ordering::AcqRel)
+            && let Some(mut wake) = self.wake.get()
+        {
+            let _ = wake.write(&[WAKE_WAITING]);
         }
     }
 }
