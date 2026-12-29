@@ -437,6 +437,29 @@ fn records_a_playable_file_with_video_and_audio() {
 }
 
 #[test]
+fn an_ffmpeg_recording_is_running_once_audio_is_written_to_its_pipe() {
+    // Machines without ffmpeg pass without checking.
+    let Ok(program) = ffmpeg::locate("") else { return };
+    let dir = temp_dir("record-status");
+    let file = dir.join("take.mkv");
+    let mut out = Recording.start(&Settings::new().with("path", file.to_string_lossy().as_ref()), job(program, RateControl::Quality(23))).unwrap();
+    // Nothing is queued, so ffmpeg waits for its input.
+    assert_eq!(out.status(), OutputStatus::Starting);
+    // Some ffmpeg versions read no audio before the video ends. A block this short fits in the pipe unread.
+    let mut block = block_pool().take();
+    block.samples.clear();
+    block.samples.resize(32, 0.0);
+    block.pts = Tick(0);
+    out.audio().push(block);
+    let running = guard_feed(|cancelled| wait_until(out.as_ref(), cancelled, || out.status() == OutputStatus::Running));
+    finish_feed_on_error(out.as_mut(), running);
+    // ffmpeg may report that it got no picture.
+    let _ = out.stop();
+    assert!(!matches!(out.status(), OutputStatus::Starting | OutputStatus::Running), "{:?}", out.status());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_built_in_recording_plays_in_ffmpeg() {
     // An independent player reads the file the built-in encoders write; machines without ffmpeg
     // pass without checking.
