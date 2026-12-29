@@ -1687,6 +1687,39 @@ fn the_output_bar_runs_the_output_commands() {
 }
 
 #[test]
+fn the_transition_buttons_need_another_scene_in_the_preview() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1280.0, 800.0);
+    let program = a.studio().collection().program_scene;
+    let other = run(&mut a, &ctx, "scene.add", json!({})).unwrap()["scene"].clone();
+    run(&mut a, &ctx, "scene.select", json!({"scene": program})).unwrap();
+    let listed = |a: &StudioApp| {
+        let list = a.command_list(Some("studio.transition"));
+        list.iter().map(|c| (c["id"].clone(), c["enabled"].clone())).collect::<Vec<_>>()
+    };
+    let is = |on: bool| vec![(json!("studio.transition"), json!(on))];
+    // The buttons between the two views that Tab reaches: a gray button does not take the focus.
+    let reached = |a: &mut StudioApp| -> Vec<&'static str> {
+        frame_texts(a, &ctx, vec![]);
+        let shown = frame_texts(a, &ctx, vec![]);
+        let stops = tab_through(a, &ctx, size);
+        let middle = egui::Rect::from_center_size(egui::pos2(640.0, 300.0), egui::vec2(110.0, 500.0));
+        ["Transition", "Cut", "Fade"].into_iter().filter(|t| stops.iter().any(|r| r.rect.contains(text_in(&shown, middle, t).center()))).collect()
+    };
+    assert_eq!(listed(&a), is(false), "studio mode is off");
+    run(&mut a, &ctx, "studio.toggle", json!({})).unwrap();
+    assert_eq!(listed(&a), is(false), "both views show the same scene");
+    assert_eq!(reached(&mut a), Vec::<&str>::new());
+    run(&mut a, &ctx, "scene.select", json!({"scene": other})).unwrap();
+    assert_eq!(listed(&a), is(true));
+    assert_eq!(reached(&mut a), ["Transition", "Cut", "Fade"]);
+    run(&mut a, &ctx, "studio.transition", json!({"kind": "cut"})).unwrap();
+    assert_eq!(listed(&a), is(false), "the program shows the preview's scene");
+}
+
+#[test]
 fn selection_commands_need_a_selection() {
     let mut a = app();
     let ctx = egui::Context::default();

@@ -237,7 +237,8 @@ or Ease in and out.
 ### Studio mode
 
 In studio mode you edit a preview scene beside the program scene. You then send the preview to
-the program with the chosen transition, or with a quick cut or fade.
+the program with the chosen transition, or with a quick cut or fade. The Transition, Cut and Fade
+buttons are gray while the preview and the program show the same scene.
 
 ## Audio
 

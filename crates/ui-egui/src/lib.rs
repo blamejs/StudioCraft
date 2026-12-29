@@ -1851,8 +1851,9 @@ impl StudioApp {
             ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
         col.add_space(middle.height() * 0.35);
         let w = col.available_width();
+        let can = self.studio.engine().can_transition();
         if col
-            .add(egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
+            .add_enabled(can, egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
             .on_hover_text(tl!("Send the preview to the program"))
             .clicked()
         {
@@ -1861,10 +1862,10 @@ impl StudioApp {
         col.add_space(6.0);
         col.horizontal(|ui| {
             let half = (w - ui.spacing().item_spacing.x) / 2.0;
-            if ui.add(egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
+            if ui.add_enabled(can, egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
                 acts.push(Act::run("studio.transition", json!({"kind": "cut"})));
             }
-            if ui.add(egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
+            if ui.add_enabled(can, egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
                 acts.push(Act::run("studio.transition", json!({"kind": "fade", "ms": 300})));
             }
         });

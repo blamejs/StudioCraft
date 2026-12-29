@@ -75,6 +75,7 @@ impl StudioApp {
             "view.status_bar" => on(p.status_bar),
             "view.lock_preview" => on(p.lock_preview),
             "view.fullscreen" => on(self.fullscreen),
+            "studio.transition" => ItemState { enabled: engine.can_transition(), checked: None },
             "studio.toggle" => on(engine.studio_mode()),
             "replay.toggle" => on(self.studio.output(OutputKind::Replay).is_some_and(|s| s.active)),
             "replay.save" => ItemState { enabled: self.studio.output(OutputKind::Replay).is_some_and(|s| s.active), checked: None },
