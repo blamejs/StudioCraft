@@ -184,6 +184,9 @@ first, in a different format. The camera stays in that format while any source s
 source shows the picture in that format. Set this source to the format the camera is open in, or
 remove every source of that camera and add them again with the format you want.
 
+**"the camera does not offer", followed by a format.** The camera no longer lists the format saved
+in this source. Choose a listed format, or Default, in the source's Properties window.
+
 **"the camera is still closing".** A capture of the same camera is still ending. The source tries
 again on its own.
 

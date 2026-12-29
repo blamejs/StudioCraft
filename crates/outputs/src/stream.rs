@@ -83,7 +83,7 @@ use craft_closed_captions::{Config as CaptionConfig, MAX_PAIRS_PER_FRAME, RollUp
 use craft_flv::{Body, MAX_COMPOSITION_TIME, MIN_COMPOSITION_TIME, Metadata};
 use craft_media::matroska::TrackSpec;
 use craft_packet::{
-    Control, Fanout, Info, Kind, MAX_RING_BYTES, MAX_SUBSCRIBERS, PacketPool, Receiver, RecvError, RingConfig, SharedPacket, StreamRates,
+    ConfigError, Control, Fanout, Info, Kind, MAX_RING_BYTES, MAX_SUBSCRIBERS, PacketPool, Receiver, RecvError, RingConfig, SharedPacket, StreamRates,
 };
 use craft_rtmp::{Config, Publisher};
 use studiocraft_encode::h264::RECORDING_KEYFRAME_S;
@@ -402,16 +402,19 @@ impl Headers {
         let (avcc, asc) = (private(Track::Video as usize), private(Track::Audio as usize));
         Body::AvcSequenceHeader(&avcc)
             .check()
-            .map_err(|e| PluginError::Message(message!("the video encoder's configuration cannot be streamed: {error}", error = e)))?;
+            .map_err(|e| message!("the video encoder's configuration cannot be streamed: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         Body::AacSequenceHeader(&asc)
             .check()
-            .map_err(|e| PluginError::Message(message!("the audio encoder's configuration cannot be streamed: {error}", error = e)))?;
+            .map_err(|e| message!("the audio encoder's configuration cannot be streamed: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         let v = job.video;
         let fps = f64::from(v.fps_num) / f64::from(v.fps_den.max(1));
         let mut script = Vec::new();
         Metadata::h264_aac(v.width, v.height, fps, kbps, job.audio_bitrate_kbps, SAMPLE_RATE, true)
             .encode(&mut script)
-            .map_err(|e| PluginError::Message(message!("the stream's metadata could not be written: {error}", error = e)))?;
+            .map_err(|e| message!("the stream's metadata could not be written: {error}").with("error", Message::plain(e.to_string())))
+            .map_err(PluginError::Message)?;
         Ok(Headers { script, avcc, asc })
     }
 }
@@ -1208,11 +1211,70 @@ fn is_publish_refusal(e: &craft_rtmp::Error) -> bool {
     matches!(e, craft_rtmp::Error::Rejected { command: "publish", .. })
 }
 
+/// `e` as a message that reads as `e` does in English. A fixed reason and the name of a step are
+/// messages of their own; the text of the system, the TLS library or the server is a value, shown
+/// as it was given.
+fn rtmp_error(e: &craft_rtmp::Error) -> Message {
+    use craft_rtmp::Error as E;
+    match e {
+        E::BadUrl(why) => message!("the server URL is not valid: {error}").with("error", Message::plain(*why)),
+        E::BadKey(why) => message!("the stream key is not valid: {error}").with("error", Message::plain(*why)),
+        E::BadConfig(why) | E::BadInput(why) => Message::plain(*why),
+        E::Resolve(e) => message!("the server's name did not resolve: {error}", error = e),
+        E::Connect(tried) => {
+            let last = match tried.last() {
+                Some((_, e)) => message!("could not connect to the server: {error}", error = e),
+                None => message!("could not connect to the server: the name resolved to no address"),
+            };
+            match tried.len() {
+                0 | 1 => last,
+                2 => message!("{error}; 1 other address also failed").with("error", last),
+                n => message!("{error}; {count} other addresses also failed", count = n - 1).with("error", last),
+            }
+        }
+        E::Tls(t) => message!("TLS: {error}", error = t.message),
+        E::Io(e) => message!("the connection failed: {error}", error = e),
+        E::Stalled(d) => message!("the server accepted no data for {seconds} s", seconds = format!("{:.1}", d.as_secs_f64())),
+        E::Timeout(step) => message!("the server did not finish {step} in time").with("step", Message::plain(*step)),
+        E::Closed => message!("the server closed the connection"),
+        E::Protocol(why) => message!("the server broke the RTMP protocol: {error}").with("error", Message::plain(*why)),
+        E::Rejected { command, code, description } => {
+            let said: Vec<&str> = [code.as_str(), description.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            let refused = if said.is_empty() {
+                message!("the server refused {command}")
+            } else {
+                message!("the server refused {command}: {error}", error = said.join(": "))
+            };
+            refused.with("command", Message::plain(*command))
+        }
+        E::Broken => message!("an earlier send failed, so the connection is closed"),
+    }
+}
+
+/// `e` as a message that reads as `e` does in English. The errors about a size are ones no stream
+/// can cause, since the app sets those sizes, and keep their English text.
+fn packet_error(e: ConfigError) -> Message {
+    match e {
+        ConfigError::OutOfMemory => message!("there is not enough memory for the packet pool or ring"),
+        ConfigError::TooManySubscribers => message!("a fan-out has at most {most} subscribers", most = MAX_SUBSCRIBERS),
+        e => Message::plain(e.to_string()),
+    }
+}
+
+/// `e` as a message that reads as `e` does in English.
+fn caption_error(e: craft_closed_captions::Error) -> Message {
+    use craft_closed_captions::Error as E;
+    match e {
+        E::Rows(rows) => message!("roll-up captions use 2, 3 or 4 rows, not {rows}", rows = rows),
+        E::FrameRate { num, den } => message!("the frame rate {num}/{den} is not valid", num = num, den = den),
+    }
+}
+
 /// The failure `e` describes. `live` is whether the connection had been made and the stream's
 /// headers had started to go out, which makes a closed, reset or stalled connection a lost one.
 pub(crate) fn failure(e: &craft_rtmp::Error, live: bool) -> Failure {
     use craft_rtmp::{Error as E, TlsKind};
-    let detail = e.to_string();
+    let detail = rtmp_error(e);
     let cause = match e {
         E::BadUrl(_) => Cause::BadAddress,
         E::BadKey(_) => Cause::BadKey,
@@ -1233,7 +1295,7 @@ pub(crate) fn failure(e: &craft_rtmp::Error, live: bool) -> Failure {
             } else {
                 Cause::Other
             };
-            return Failure { cause, detail: detail.into(), addresses };
+            return Failure { cause, detail, addresses };
         }
         E::Tls(t) => match t.kind {
             TlsKind::UntrustedCertificate => Cause::CertificateUntrusted,
@@ -1831,7 +1893,9 @@ fn run(hub: &Arc<Hub>, d: &Arc<Dest>) {
         let started = Instant::now();
         let end = match feed.control.subscribe(feed.ring) {
             Ok(mut rx) => send_all(d, &feed, &mut publisher, &mut rx),
-            Err(e) => End::Failed(Failure::new(Cause::Other, message!("no room for the destination's packets: {error}", error = e))),
+            Err(e) => {
+                End::Failed(Failure::new(Cause::Other, message!("no room for the destination's packets: {error}").with("error", packet_error(e))))
+            }
         };
         drop(feed);
         // The connection ends whichever way sending ended; a lost one may not take the close.
@@ -2000,7 +2064,7 @@ impl Captions {
     fn new(feed: Arc<Fifo<String>>, taps: Option<Arc<CaptionTaps>>, fps_num: u32, fps_den: u32) -> Result<Captions, PluginError> {
         while feed.pop().is_some() {}
         let roll = RollUp::new(fps_num, fps_den, CaptionConfig::default())
-            .map_err(|e| PluginError::Message(message!("closed captions: {error}", error = e)))?;
+            .map_err(|e| PluginError::Message(message!("closed captions: {error}").with("error", caption_error(e))))?;
         Ok(Captions { feed, taps, roll, pairs: Vec::with_capacity(MAX_PAIRS_PER_FRAME), nal: Vec::new() })
     }
 
@@ -2196,9 +2260,9 @@ fn open_encoder(
     let mut ring = RingConfig::for_stream(&rates, RING_SECONDS);
     // At the highest bitrates the ring holds fewer seconds.
     ring.bytes = ring.bytes.min(MAX_RING_BYTES);
-    ring.check().map_err(|e| PluginError::Message(message!("the stream's packets do not fit in memory: {error}", error = e)))?;
-    let pool =
-        PacketPool::new(POOL_PACKETS, 0).map_err(|e| PluginError::Message(message!("no memory for the stream's packets: {error}", error = e)))?;
+    ring.check().map_err(|e| PluginError::Message(message!("the stream's packets do not fit in memory: {error}").with("error", packet_error(e))))?;
+    let pool = PacketPool::new(POOL_PACKETS, 0)
+        .map_err(|e| PluginError::Message(message!("no memory for the stream's packets: {error}").with("error", packet_error(e))))?;
     let fanout = Fanout::new();
     let control = fanout.control();
     let mut headers = None;
@@ -2211,7 +2275,8 @@ fn open_encoder(
     let open = |tracks: Vec<TrackSpec>| -> Result<Box<dyn Sink>, PluginError> {
         headers = Some(Headers::new(job, kbps, &tracks)?);
         if copy {
-            let rx = fanout.subscribe(ring).map_err(|e| message!("the copy of the stream could not be started: {error}", error = e));
+            let rx =
+                fanout.subscribe(ring).map_err(|e| message!("the copy of the stream could not be started: {error}").with("error", packet_error(e)));
             copy_feed = Some((tracks, rx));
         }
         Ok(Box::new(Publish { fanout, pool, refused: sink_refused, video_gap: false, captions }))
@@ -2633,7 +2698,7 @@ fn check_targets(targets: &[Target]) -> Result<(), PluginError> {
         if t.enabled
             && let Err(e) = t.config()
         {
-            return Err(PluginError::Message(destination_error(&t.id, e.to_string())));
+            return Err(PluginError::Message(destination_error(&t.id, rtmp_error(&e))));
         }
     }
     if !targets.iter().any(|t| t.enabled) {
@@ -2815,7 +2880,7 @@ impl OutputInstance for Streaming {
         if self.stopped || self.hub.control.is_ended() {
             return Err(PluginError::Failed("the stream is ending".into()));
         }
-        let bad = |e: craft_rtmp::Error| PluginError::Message(destination_error(id, e.to_string()));
+        let bad = |e: craft_rtmp::Error| PluginError::Message(destination_error(id, rtmp_error(&e)));
         match key {
             Some(key) => d.with_key(key).config().map_err(bad)?,
             None => d.config().map_err(bad)?,
@@ -2850,7 +2915,7 @@ impl OutputInstance for Streaming {
         }
         let target =
             Target { id: id.to_string(), server: setup.server.clone(), key: setup.key.clone(), enabled: true, encoder: setup.encoder.clone() };
-        target.config().map_err(|e| PluginError::Message(destination_error(id, e.to_string())))?;
+        target.config().map_err(|e| PluginError::Message(destination_error(id, rtmp_error(&e))))?;
         let service = studiocraft_model::services::service(&setup.service);
         // One asked to stop whose thread has not ended still holds its subscription, and starts
         // again with `setup`.

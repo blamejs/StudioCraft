@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -1674,23 +1673,38 @@ fn a_capture_tried_again_after_a_timeout_waits_for_the_request_it_gave_up() {
         assert_eq!(zero(), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     }
     assert_eq!(shared.captures.len(), studiocraft_render::CAPTURE_SLOTS, "the try that finds the queue full adds nothing");
-    let asked_again = AtomicBool::new(false);
+    // Give each queued request a channel that holds nothing, so a send that does not wait succeeds
+    // only while the call is blocked waiting for that request.
+    given_up.lock().unwrap().clear();
+    let mut waits = Vec::new();
+    for _ in 0..studiocraft_render::CAPTURE_SLOTS {
+        let mut request = shared.captures.pop().unwrap();
+        let (done, pending) = std::sync::mpsc::sync_channel(0);
+        request.done = Some(done.clone());
+        assert!(shared.captures.push(request).is_ok());
+        given_up.lock().unwrap().push(pending);
+        waits.push(done);
+    }
     let got = std::thread::scope(|scope| {
-        let frame_thread = scope.spawn(|| {
-            // Every request is taken and answered, so the waiting call always returns.
-            let mut taken = 0;
-            while !asked_again.load(Ordering::Acquire) {
-                if let Some(request) = shared.captures.pop() {
-                    taken += 1;
-                    let _ = request.reply.send(Ok(still(taken)));
-                }
-                std::thread::yield_now();
+        let again = scope.spawn(|| capture::ask(&shared, &given_up, View::Program, Duration::MAX));
+        // No request is taken before the call waits for the full queue.
+        while !waits.iter().any(|done| done.try_send(()).is_ok()) {
+            assert!(!again.is_finished(), "the call did not wait for a request it gave up");
+            std::thread::yield_now();
+        }
+        // The queued requests now hold the only senders. The send above ended the wait for one of
+        // them, and the call waits for the other until it is taken.
+        drop(waits);
+        // Every request is taken and answered, so the waiting call always returns.
+        let mut taken = 0;
+        while !again.is_finished() {
+            if let Some(request) = shared.captures.pop() {
+                taken += 1;
+                let _ = request.reply.send(Ok(still(taken)));
             }
-        });
-        let got = capture::ask(&shared, &given_up, View::Program, Duration::MAX);
-        asked_again.store(true, Ordering::Release);
-        frame_thread.join().unwrap();
-        got
+            std::thread::yield_now();
+        }
+        again.join().unwrap()
     });
     // The frame thread takes requests in order, so the third one taken is the call's own.
     assert_eq!(got, Ok(still(3)), "the picture comes from a request made after an earlier one was taken");
@@ -1712,6 +1726,22 @@ fn a_request_given_up_keeps_no_picture_and_is_dropped_once_taken() {
     assert_eq!(capture::ask(&shared, &given_up, View::Preview, Duration::ZERO), Err(StudioError::CaptureTimeout(Duration::ZERO)));
     assert_eq!(shared.captures.len(), 1);
     assert_eq!(given_up.lock().unwrap().len(), 1, "the request taken is dropped and only the new one is kept");
+}
+
+#[test]
+fn a_request_has_a_waiter_until_its_picture_can_no_longer_be_taken() {
+    let shared = Arc::new(RenderShared::default());
+    let given_up = Mutex::new(Vec::new());
+    let tries = capture::Tries::new();
+    let timed_out = Err(StudioError::CaptureTimeout(Duration::ZERO));
+    let waiters = |request: &studiocraft_render::CaptureRequest| request.waiter.as_ref().map(std::sync::Weak::strong_count);
+    assert_eq!(capture::ask(&shared, &given_up, View::Program, Duration::ZERO), timed_out);
+    assert_eq!(waiters(&shared.captures.pop().unwrap()), Some(0), "a capture that is not a try gives its picture up");
+    assert_eq!(capture::ask_again(&shared, &given_up, View::Program, Duration::ZERO, &tries), timed_out);
+    let asked = shared.captures.pop().unwrap();
+    assert_eq!(waiters(&asked), Some(1), "the series can still take the picture");
+    drop(tries);
+    assert_eq!(waiters(&asked), Some(0), "dropping the series gives its pictures up");
 }
 
 #[test]

@@ -1280,6 +1280,73 @@ fn causes_follow_the_error_kinds() {
     assert_eq!(ids.len(), Cause::ALL.len());
 }
 
+/// A connection's error reads in English as it does without translation, its fixed reason or step
+/// is a message of its own, and the text of the system, the TLS library or the server is a value.
+#[test]
+fn a_connection_error_keeps_its_reason_apart() {
+    use craft_rtmp::{Error as E, TlsFailure, TlsKind};
+    use studiocraft_media::message::Value;
+    use studiocraft_plugin::Message;
+    let at = SocketAddr::from(([192, 0, 2, 1], 1935));
+    let connect = |n: usize| E::Connect((0..n).map(|_| (at, io::Error::other("no answer"))).collect());
+    let rejected = |code: &str, description: &str| E::Rejected { command: "publish", code: code.into(), description: description.into() };
+    let own = |text: &str| Value::Message(Message::plain(text));
+    let given = |text: &str| Value::Text(text.into());
+    let cases = [
+        (E::BadUrl("the host is empty"), vec![("error", own("the host is empty"))]),
+        (E::BadKey("it is empty"), vec![("error", own("it is empty"))]),
+        (E::BadConfig("a setting"), vec![]),
+        (E::BadInput("a message"), vec![]),
+        (E::Resolve(io::Error::other("no such host")), vec![("error", given("no such host"))]),
+        (connect(0), vec![]),
+        (connect(1), vec![("error", given("no answer"))]),
+        (E::Tls(TlsFailure { kind: TlsKind::Other, message: "bad record".into() }), vec![("error", given("bad record"))]),
+        (E::Io(io::Error::other("reset")), vec![("error", given("reset"))]),
+        (E::Stalled(Duration::from_millis(5250)), vec![("seconds", given("5.2"))]),
+        (E::Timeout("the TLS handshake"), vec![("step", own("the TLS handshake"))]),
+        (E::Closed, vec![]),
+        (E::Protocol("the server set a chunk size of 0"), vec![("error", own("the server set a chunk size of 0"))]),
+        (rejected("", ""), vec![("command", own("publish"))]),
+        (rejected("NetStream.Publish.BadName", ""), vec![("error", given("NetStream.Publish.BadName")), ("command", own("publish"))]),
+        (rejected("", "{command} is taken"), vec![("error", given("{command} is taken")), ("command", own("publish"))]),
+        (rejected("Bad", "taken"), vec![("error", given("Bad: taken")), ("command", own("publish"))]),
+        (E::Broken, vec![]),
+    ];
+    for (e, args) in cases {
+        let m = rtmp_error(&e);
+        assert_eq!(m.to_string(), e.to_string());
+        assert_eq!(m.args(), args, "{m:?}");
+        assert_eq!(failure(&e, false).detail, m);
+    }
+    // The other addresses are counted around the last one's error.
+    for n in [2, 3] {
+        let m = rtmp_error(&connect(n));
+        assert_eq!(m.to_string(), connect(n).to_string());
+        assert!(m.args().contains(&("error", Value::Message(rtmp_error(&connect(1))))), "{m:?}");
+    }
+    // A destination whose address is not valid keeps the reason too.
+    let Err(PluginError::Message(m)) = check_targets(&[target("a", "http://x/live", "k")]) else { panic!("an error expected") };
+    let why = rtmp_error(&E::BadUrl("only rtmp:// and rtmps:// are supported"));
+    assert_eq!(m.args(), [("id", given("a")), ("error", Value::Message(why))]);
+}
+
+/// The errors of the packet memory and of closed captions read in English as they do without
+/// translation, with their numbers apart.
+#[test]
+fn a_packet_or_caption_error_keeps_its_numbers_apart() {
+    use craft_closed_captions::Error as Captions;
+    for e in [ConfigError::OutOfMemory, ConfigError::TooManySubscribers, ConfigError::TooManyRingBytes(9)] {
+        assert_eq!(packet_error(e).to_string(), e.to_string());
+    }
+    assert_eq!(packet_error(ConfigError::TooManySubscribers).args().len(), 1);
+    for e in [Captions::Rows(7), Captions::FrameRate { num: 0, den: 1 }] {
+        let english = e.to_string();
+        let m = caption_error(e);
+        assert_eq!(m.to_string(), english);
+        assert!(!m.args().is_empty(), "{m:?}");
+    }
+}
+
 #[test]
 fn the_stream_fails_when_every_destination_fails() {
     let job = job(RateControl::Bitrate { kbps: 400, keyframe_s: 1 });
@@ -2822,8 +2889,10 @@ fn a_copy_that_cannot_be_written_stops_alone() {
     // The copy fails on its own thread, which records why and then ends.
     until_the_copy_ended(out.copy.as_ref().unwrap());
     let state = out.stream_copy().unwrap();
-    let failure = state.failure.map(|f| f.to_string()).unwrap_or_default();
-    assert!(failure.contains("could not be written") && failure.contains("read-only"), "{failure}");
+    let failure = state.failure.unwrap();
+    // The reason is a message of its own, so one of the app's reasons is translated.
+    let why = studiocraft_media::message::Value::Message("the folder is read-only".into());
+    assert!(failure.to_string().contains("could not be written") && failure.args().contains(&("error", why)), "{failure:?}");
     assert!(!state.finished);
     assert_eq!(until(&out, "a", |_| true).status, DestinationStatus::Live);
     drop(feed);
