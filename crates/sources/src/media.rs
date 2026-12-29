@@ -1181,7 +1181,7 @@ mod tests {
         assert!(started.is_ok(), "{started:?}");
         assert_eq!(player, (true, 0), "a player thread and no ffmpeg");
         assert!(produced.is_ok(), "{produced:?}");
-        assert!(matches!(&needs_ffmpeg, Err(PluginError::Unavailable(e)) if e.contains("was not found")), "{needs_ffmpeg:?}");
+        assert!(matches!(&needs_ffmpeg, Err(PluginError::Unavailable(e)) if e.to_string().contains("was not found")), "{needs_ffmpeg:?}");
     }
 
     #[test]
@@ -1229,7 +1229,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(opened, Ok(true), "the player leaves the file to ffmpeg");
         assert!(started.is_ok(), "the first stream at the start of the file is Vorbis: {started:?}");
-        assert!(matches!(&produced, Err(PluginError::Unavailable(e)) if e.contains("was not found")), "{produced:?}");
+        assert!(matches!(&produced, Err(PluginError::Unavailable(e)) if e.to_string().contains("was not found")), "{produced:?}");
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub type FfmpegSetting = Arc<RwLock<String>>;
 fn unavailable(e: PlatformError) -> PluginError {
     match e {
         PlatformError::Message(m) => PluginError::Message(m),
-        e => PluginError::Unavailable(e.to_string()),
+        e => PluginError::Unavailable(e.into()),
     }
 }
 

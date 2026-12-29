@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use studiocraft_media::Tick;
 use studiocraft_media::audio::PooledBlock;
+use studiocraft_media::message;
 use studiocraft_media::queue::Fifo;
 use studiocraft_media::stats::EncoderStats;
 use studiocraft_media::video::{PixelFormat, PooledFrame};
 use studiocraft_model::Settings;
 
 use crate::encoder::{Encoder, RateControl};
-use crate::{Plugin, PluginError};
+use crate::{Message, Plugin, PluginError};
 
 /// Frames an output receives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +76,8 @@ pub enum OutputStatus {
     Running,
     /// Stopped by request; the file or stream ended cleanly.
     Stopped,
-    Failed(String),
+    /// Why it failed; the interface translates it.
+    Failed(Message),
 }
 
 /// A running output. The compositor pushes frames into [`OutputInstance::video`] and the mixer
@@ -134,7 +136,7 @@ pub trait OutputInstance: Send {
     /// that is already sending does nothing, and it keeps its key.
     fn start_destination(&self, id: &str, key: Option<&str>) -> Result<(), PluginError> {
         let _ = key;
-        Err(PluginError::Unavailable(format!("this output has no destination `{id}`")))
+        Err(PluginError::Unavailable(message!("this output has no destination `{id}`", id = id)))
     }
     /// Start sending to the destination `setup.id` of a running stream, at its server and with
     /// its key as `setup` gives them now. A destination the stream was not started with is added
@@ -142,7 +144,7 @@ pub trait OutputInstance: Send {
     /// server, key and service of `setup` first. Starting one that is already sending does
     /// nothing, and it keeps its server and key. Returns whether the destination took `setup`.
     fn start_destination_as(&self, setup: &DestinationSetup) -> Result<bool, PluginError> {
-        Err(PluginError::Unavailable(format!("this output has no destination `{}`", setup.id)))
+        Err(PluginError::Unavailable(message!("this output has no destination `{id}`", id = setup.id)))
     }
     /// Whether the destination `id` of a running stream sends or tries to and was not asked to
     /// stop, so a start of it would keep its server and key.
@@ -152,14 +154,14 @@ pub trait OutputInstance: Send {
     }
     /// Stop sending to the destination `id` of a running stream; the others go on.
     fn stop_destination(&self, id: &str) -> Result<(), PluginError> {
-        Err(PluginError::Unavailable(format!("this output has no destination `{id}`")))
+        Err(PluginError::Unavailable(message!("this output has no destination `{id}`", id = id)))
     }
     /// Start the next try of the destination `id` of a running stream at once, when it waits to
     /// try again or waits for the network. The try counts toward its failed tries in a row as a
     /// try at the usual time does. Returns whether it was waiting; one that is connecting, live,
     /// trying, stopped or failed is left as it is.
     fn retry_destination(&self, id: &str) -> Result<bool, PluginError> {
-        Err(PluginError::Unavailable(format!("this output has no destination `{id}`")))
+        Err(PluginError::Unavailable(message!("this output has no destination `{id}`", id = id)))
     }
     /// The file a stream writes a copy of what it sends to, when it was started with one; `None`
     /// for other outputs.
@@ -217,7 +219,7 @@ pub struct StreamCopyState {
     /// Whether the file was finished after the stream ended.
     pub finished: bool,
     /// Why the copy stopped, when it did; the stream goes on without it.
-    pub failure: Option<String>,
+    pub failure: Option<Message>,
 }
 
 /// How many destinations of a stream are live and how many wait to try again.
@@ -251,8 +253,8 @@ pub enum DestinationStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub cause: Cause,
-    /// The error as the connection reported it, in English, without the stream key.
-    pub detail: String,
+    /// The error without the stream key; the connection's own text in it is in English.
+    pub detail: Message,
     /// When no address accepted the connection: each address tried, in order, with its outcome;
     /// at most four. Empty otherwise.
     pub addresses: Vec<AddressOutcome>,
@@ -260,7 +262,7 @@ pub struct Failure {
 
 impl Failure {
     /// A failure of `cause` with no addresses.
-    pub fn new(cause: Cause, detail: impl Into<String>) -> Failure {
+    pub fn new(cause: Cause, detail: impl Into<Message>) -> Failure {
         Failure { cause, detail: detail.into(), addresses: Vec::new() }
     }
 }
