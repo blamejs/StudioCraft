@@ -38,6 +38,8 @@ pub mod shell;
 pub mod virtual_camera;
 pub mod window;
 
+use studiocraft_media::message::Message;
+
 /// Why an operating-system service failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PlatformError {
@@ -61,6 +63,19 @@ pub enum PlatformError {
     /// The device is still busy with earlier requests. The same request can succeed later.
     #[error("the audio device is busy")]
     Busy,
+    /// A failure whose text carries a value, such as a camera's name or the system's reason.
+    #[error("{0}")]
+    Message(Message),
+}
+
+/// The error as a message the interface translates.
+impl From<PlatformError> for Message {
+    fn from(e: PlatformError) -> Message {
+        match e {
+            PlatformError::Message(m) => m,
+            e => Message::plain(e.to_string()),
+        }
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
