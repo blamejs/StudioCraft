@@ -17,8 +17,9 @@
 use craft_gpu_interop::{ExportFrame, ExportRing, Fallback, Feed};
 use craft_hwenc_native::Codec as NativeCodec;
 use craft_hwenc_native::vaapi::{Config, Encoder as Core, Error, PrimeFrame};
+use studiocraft_media::message;
 use studiocraft_model::{Settings, SettingsSchema};
-use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, Packet, Plugin, PluginError, VideoParams, VideoSession};
+use studiocraft_plugin::{Availability, Codec, Encoder, EncoderEnv, Message, Packet, Plugin, PluginError, VideoParams, VideoSession};
 
 use crate::hardware::{self, Hardware, SessionError, Tested, Tests, packets};
 
@@ -49,8 +50,8 @@ impl VaApi {
     pub fn try_session(&self, params: &VideoParams) -> Result<VaSession, SessionError> {
         let cfg = hardware::config(self.codec, params, "VA-API (built in)").map_err(SessionError::Other)?;
         let core = Core::new(&cfg).map_err(|e| match e {
-            Error::Busy(why) => SessionError::Busy(format!("{} has no free encoding session: {why}", self.name())),
-            e => SessionError::Other(self.error(e)),
+            Error::Busy(why) => SessionError::Busy(hardware::no_free_session(self.name(), why)),
+            e => SessionError::Other(hardware::not_opened(self.name(), e)),
         })?;
         LAST_TEST.opened(self.codec);
         Ok(VaSession { core, name: self.name(), shared: None })
@@ -72,36 +73,29 @@ impl VaApi {
 
     fn open_on(&self, params: &VideoParams, ring: &std::sync::Arc<ExportRing>) -> Result<VaSession, PluginError> {
         if (ring.width(), ring.height()) != (params.width, params.height) {
-            return Err(PluginError::Unavailable(format!(
-                "{} takes frames of {}x{}; the graphics ring holds {}x{}",
-                self.name(),
-                params.width,
-                params.height,
-                ring.width(),
-                ring.height()
-            )));
+            let m = message!(
+                "{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}",
+                width = params.width,
+                height = params.height,
+                ring_width = ring.width(),
+                ring_height = ring.height()
+            );
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))));
         }
         #[cfg(target_os = "linux")]
         {
             let (Some(dev), Some(_)) = (ring.render_node(), ring.buffer(0)) else {
-                return Err(PluginError::Unavailable(format!("{} cannot open the graphics ring's buffers", self.name())));
+                let m = message!("{encoder} cannot open the graphics ring's buffers");
+                return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))));
             };
             let cfg = hardware::config(self.codec, params, "VA-API (built in)")?;
-            let core = Core::on_render_node(&cfg, dev).map_err(|e| self.error(e))?;
+            let core = Core::on_render_node(&cfg, dev).map_err(|e| hardware::not_opened(self.name(), e))?;
             Ok(VaSession { core, name: self.name(), shared: Some(Shared::new(ring)) })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            Err(PluginError::Unavailable(format!("{} takes frames on the GPU on Linux only", self.name())))
-        }
-    }
-
-    fn error(&self, e: Error) -> PluginError {
-        match e {
-            Error::NoDevice(why) => PluginError::Unavailable(format!("{} cannot run on this system: {why}", self.name())),
-            Error::Busy(why) => PluginError::Unavailable(format!("{} has no free encoding session: {why}", self.name())),
-            Error::Unsupported(why) => PluginError::Unavailable(format!("{} cannot encode this video: {why}", self.name())),
-            Error::Failed(why) => PluginError::Failed(format!("{} could not start: {why}", self.name())),
+            let m = message!("{encoder} takes frames on the GPU only on Linux");
+            Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name()))))
         }
     }
 }
@@ -294,7 +288,7 @@ fn ring_buffer(_ring: &ExportRing, _slot: usize) -> Option<(i32, PrimeFrame)> {
 fn encode_ready<C: Surfaces>(
     core: &mut C,
     shared: &mut Shared,
-    name: &str,
+    name: &'static str,
     buffer: impl Fn(&ExportRing, usize) -> Option<(i32, PrimeFrame)>,
     out: &mut Vec<Packet>,
     wait: bool,
@@ -305,7 +299,8 @@ fn encode_ready<C: Surfaces>(
         if !core.imported(slot) {
             let Some((fd, layout)) = buffer(&shared.ring, slot) else {
                 shared.ring.refuse(Fallback::NoEncoder);
-                return Err(PluginError::Failed(format!("{name} was given a frame outside its ring")));
+                let m = message!("{encoder} was given a frame outside its ring");
+                return Err(PluginError::Message(m.with("encoder", Message::plain(name))));
             };
             if let Err(e) = core.import(slot, fd, &layout) {
                 // The compositor reads its frames back through memory again.
@@ -316,12 +311,13 @@ fn encode_ready<C: Surfaces>(
                     Ok(taken) => taken,
                     Err(lost) => {
                         rescue(core, Some(&mut shared.feed), out);
-                        return Err(PluginError::Failed(format!("{name} lost its last frames: {lost}")));
+                        return Err(hardware::lost_last_frames(name, &lost));
                     }
                 };
                 shared.feed.out(taken.len());
                 packets(out, taken);
-                return Err(PluginError::Unavailable(format!("{name} cannot read the graphics ring's buffers: {e}")));
+                let m = message!("{encoder} cannot read the graphics ring's buffers: {error}");
+                return Err(PluginError::Unavailable(hardware::of_encoder(m, name, e.to_string())));
             }
         }
         let ps = match core.encode_surface(slot, pts) {
@@ -329,7 +325,7 @@ fn encode_ready<C: Surfaces>(
             Err(e) => {
                 shared.ring.refuse(Fallback::NoEncoder);
                 rescue(core, Some(&mut shared.feed), out);
-                return Err(PluginError::Failed(format!("{name} stopped: {e}")));
+                return Err(PluginError::Message(hardware::stopped(name, e.to_string())));
             }
         };
         // The encoder gives one packet per picture, in the order it took them.
@@ -347,7 +343,7 @@ fn encode_ready<C: Surfaces>(
 fn encode_waiting<C: Surfaces>(
     core: &mut C,
     shared: &mut Shared,
-    name: &str,
+    name: &'static str,
     buffer: impl Fn(&ExportRing, usize) -> Option<(i32, PrimeFrame)>,
     out: &mut Vec<Packet>,
     wait: std::time::Duration,
@@ -392,13 +388,14 @@ impl VideoSession for VaSession {
         if self.shared.is_some() {
             // Once its ring records a fallback, the output opens a session with
             // `VaApi::session` for the frames the compositor reads back.
-            return Err(PluginError::Unavailable(format!("{} takes its frames on the GPU; frames in memory need a new session", self.name)));
+            let m = message!("{encoder} takes its frames on the GPU; frames in memory need a new session");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         }
         let ps = match self.core.encode(nv12, pts) {
             Ok(ps) => ps,
             Err(e) => {
                 rescue(&mut self.core, None, out);
-                return Err(PluginError::Failed(format!("{} stopped: {e}", self.name)));
+                return Err(PluginError::Message(hardware::stopped(self.name, e.to_string())));
             }
         };
         packets(out, ps);
@@ -407,10 +404,12 @@ impl VideoSession for VaSession {
 
     fn encode_shared(&mut self, frame: ExportFrame, pts: i64, out: &mut Vec<Packet>) -> Result<(), PluginError> {
         let Some(shared) = &mut self.shared else {
-            return Err(PluginError::Unavailable(format!("{} takes its frames from memory", self.name)));
+            let m = message!("{encoder} takes its frames from memory");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         };
         if frame.ring().id() != shared.ring.id() {
-            return Err(PluginError::Failed(format!("{} was given a frame of another ring", self.name)));
+            let m = message!("{encoder} was given a frame of another ring");
+            return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
         }
         // A frame beyond the ring's buffers replaces the oldest one waiting, which is not encoded.
         let _ = shared.feed.offer(frame, pts);
@@ -424,7 +423,8 @@ impl VideoSession for VaSession {
         {
             // The compositor reads its frames back through memory again.
             shared.ring.refuse(Fallback::NoEncoder);
-            return Err(PluginError::Unavailable(format!("{} holds more pictures than the graphics ring has", self.name)));
+            let m = message!("{encoder} holds more pictures than the graphics ring has");
+            return Err(PluginError::Unavailable(m.with("encoder", Message::plain(self.name))));
         }
         Ok(())
     }
@@ -440,14 +440,15 @@ impl VideoSession for VaSession {
             Ok(ps) => ps,
             Err(e) => {
                 rescue(&mut self.core, None, out);
-                return Err(PluginError::Failed(format!("{} lost its last frames: {e}", self.name)));
+                return Err(hardware::lost_last_frames(self.name, &e));
             }
         };
         packets(out, ps);
         // The packets of every frame read are out, so their buffers go back.
         let lost = self.shared.as_mut().map_or(0, |s| s.feed.drain());
         if lost > 0 {
-            return Err(PluginError::Failed(format!("{} lost its last {lost} frames: their copies did not finish", self.name)));
+            let m = message!("{encoder} lost its last {frames} frames: their copies did not finish", frames = lost);
+            return Err(PluginError::Message(m.with("encoder", Message::plain(self.name))));
         }
         Ok(())
     }
@@ -475,7 +476,13 @@ impl Drop for Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use studiocraft_media::message::Value;
     use studiocraft_plugin::RateControl;
+
+    /// A value of an error that the interface translates on its own.
+    fn apart(name: &'static str, text: &str) -> (&'static str, Value) {
+        (name, Value::Message(Message::plain(text)))
+    }
 
     fn params(rate: RateControl) -> VideoParams {
         VideoParams { width: 256, height: 144, fps_num: 60, fps_den: 1, rate }
@@ -484,7 +491,7 @@ mod tests {
     #[test]
     fn a_lossless_recording_names_the_encoder() {
         match VaApi::H264.session(&params(RateControl::Lossless)) {
-            Err(PluginError::Unavailable(why)) => assert!(why.starts_with("VA-API (built in) cannot record losslessly"), "{why}"),
+            Err(PluginError::Unavailable(why)) => assert!(why.to_string().starts_with("VA-API (built in) cannot record losslessly"), "{why}"),
             Err(e) => panic!("{e}"),
             Ok(_) => panic!("a lossless session opened"),
         }
@@ -506,7 +513,7 @@ mod tests {
     fn without_an_encoder_opening_is_an_error_and_with_one_frames_come_back_in_order() {
         let mut s = match VaApi::H264.open(&Settings::new(), &params(RateControl::Bitrate { kbps: 2500, keyframe_s: 2 })) {
             Ok(s) => s,
-            Err(PluginError::Unavailable(why)) => return assert!(why.starts_with("VA-API H.264 (built in)"), "{why}"),
+            Err(PluginError::Unavailable(why)) => return assert!(why.to_string().starts_with("VA-API H.264 (built in)"), "{why}"),
             Err(e) => panic!("{e}"),
         };
         assert!(!s.codec_private().is_empty());
@@ -520,16 +527,20 @@ mod tests {
         assert!(out[0].keyframe);
     }
 
+    /// The encoder's name in each error is a message of its own, so the interface translates it.
     #[test]
     fn a_session_that_cannot_take_the_rings_frames_records_why_on_the_ring() {
         let p = params(RateControl::Bitrate { kbps: 2500, keyframe_s: 2 });
         // A ring of another size.
         let ring = ExportRing::detached(128, 72);
-        assert!(matches!(VaApi::H264.session_on(&p, &ring), Err(PluginError::Unavailable(_))));
+        let Err(PluginError::Unavailable(m)) = VaApi::H264.session_on(&p, &ring) else { panic!("an error expected") };
+        assert_eq!(m.to_string(), "VA-API H.264 (built in) was opened for 256x144 frames, and the compositor's are 128x72");
+        assert_eq!(m.args().last(), Some(&apart("encoder", "VA-API H.264 (built in)")));
         assert_eq!(ring.fallback(), Some(Fallback::NoEncoder));
         // A ring without buffers or a render node: no encoder opens on its device.
         let ring = ExportRing::detached(256, 144);
-        assert!(matches!(VaApi::HEVC.session_on(&p, &ring), Err(PluginError::Unavailable(_))));
+        let Err(PluginError::Unavailable(m)) = VaApi::HEVC.session_on(&p, &ring) else { panic!("an error expected") };
+        assert_eq!(m.args(), [apart("encoder", "VA-API HEVC (built in)")]);
         assert_eq!(ring.fallback(), Some(Fallback::NoEncoder));
     }
 
@@ -645,7 +656,9 @@ mod tests {
         ring.set_ready(1);
         s.feed.offer(ExportFrame::new(std::sync::Arc::clone(&ring), 0, 1).unwrap(), 0);
         let e = encode_ready(&mut core, &mut s, "test", layout, &mut out, false).unwrap_err();
-        assert!(matches!(e, PluginError::Unavailable(ref why) if why.contains("invalid parameter")), "{e}");
+        let PluginError::Unavailable(m) = e else { panic!("{e}") };
+        assert_eq!(m.to_string(), "test cannot read the graphics ring's buffers: vaCreateSurfaces (DMA-BUF): invalid parameter");
+        assert_eq!(m.args(), [apart("encoder", "test"), apart("error", "vaCreateSurfaces (DMA-BUF): invalid parameter")]);
         assert_eq!(ring.fallback(), Some(Fallback::ImportFailed));
     }
 
@@ -674,13 +687,17 @@ mod tests {
         let (mut core, mut s, mut out) = (FakeCore::default(), shared(&ring), Vec::new());
         ring.set_ready(1);
         s.feed.offer(ExportFrame::new(std::sync::Arc::clone(&ring), 0, 1).unwrap(), 0);
-        assert!(encode_ready(&mut core, &mut s, "test", |_, _| None, &mut out, false).is_err());
+        let e = encode_ready(&mut core, &mut s, "test", |_, _| None, &mut out, false).unwrap_err();
+        let PluginError::Message(m) = e else { panic!("{e}") };
+        assert_eq!((m.to_string().as_str(), m.args()), ("test was given a frame outside its ring", &[apart("encoder", "test")][..]));
         assert_eq!(ring.fallback(), Some(Fallback::NoEncoder));
         let ring = ExportRing::detached(256, 144);
         let (mut core, mut s) = (FakeCore { fail_encode: true, ..FakeCore::default() }, shared(&ring));
         ring.set_ready(1);
         s.feed.offer(ExportFrame::new(std::sync::Arc::clone(&ring), 0, 1).unwrap(), 0);
-        assert!(matches!(encode_ready(&mut core, &mut s, "test", layout, &mut out, false), Err(PluginError::Failed(_))));
+        let e = encode_ready(&mut core, &mut s, "test", layout, &mut out, false).unwrap_err();
+        let PluginError::Message(m) = e else { panic!("{e}") };
+        assert_eq!(m, hardware::stopped("test", "vaEndPicture failed"));
         assert_eq!(ring.fallback(), Some(Fallback::NoEncoder));
     }
 
@@ -700,7 +717,9 @@ mod tests {
         ring.set_ready(3);
         s.feed.offer(ExportFrame::new(std::sync::Arc::clone(&ring), 2, 3).unwrap(), 2);
         let e = encode_ready(&mut core, &mut s, "test", layout, &mut out, false).unwrap_err();
-        assert!(matches!(e, PluginError::Failed(ref why) if why.contains("lost its last frames")), "{e}");
+        let PluginError::Message(m) = e else { panic!("{e}") };
+        assert_eq!(m.to_string(), "test lost its last frames: the coded buffer reported an error");
+        assert_eq!(m.args(), [apart("encoder", "test"), apart("error", "the coded buffer reported an error")]);
         assert_eq!(out.iter().map(|p| p.pts).collect::<Vec<_>>(), vec![0], "the first picture's packet");
         assert_eq!(ring.released(), 1, "its buffer went back");
         assert_eq!(ring.fallback(), Some(Fallback::ImportFailed));

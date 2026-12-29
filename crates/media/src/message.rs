@@ -78,6 +78,20 @@ impl Message {
     }
 }
 
+/// The text as a message without placeholders ([`Message::plain`]).
+impl From<&str> for Message {
+    fn from(text: &str) -> Message {
+        Message::plain(text)
+    }
+}
+
+/// The text as a message without placeholders ([`Message::plain`]).
+impl From<String> for Message {
+    fn from(text: String) -> Message {
+        Message::plain(text)
+    }
+}
+
 /// The message in English. Each value goes in once and is never read as a template; a placeholder
 /// without a value stays as written.
 impl fmt::Display for Message {
