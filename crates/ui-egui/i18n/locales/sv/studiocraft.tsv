@@ -696,5 +696,8 @@ menu	Transform	Transformera
 @msg	the countdown text needs {time} where the remaining time goes	nedräkningstexten behöver {time} där den återstående tiden ska stå
 @msg	the countdown text holds {time} more than once	nedräkningstexten innehåller {time} mer än en gång
 @msg	the countdown text is longer than 200 characters	nedräkningstexten är längre än 200 tecken
+	The profile's stream key	Profilens sändningsnyckel
+	A key for this session only	En nyckel bara för den här sessionen
+@msg	Live captions stopped: {error}	Livetextningen stoppades: {error}
 	Filter delay	Filterfördröjning
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Ljudfiltren på den här källan fördröjer ljudet med {frames} sampel vid 48 kHz

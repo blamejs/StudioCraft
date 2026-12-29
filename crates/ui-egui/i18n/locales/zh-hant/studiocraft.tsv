@@ -695,5 +695,8 @@ menu	Transform	變形
 @msg	the countdown text needs {time} where the remaining time goes	倒數計時文字必須在剩餘時間的位置包含 {time}
 @msg	the countdown text holds {time} more than once	倒數計時文字包含多個 {time}
 @msg	the countdown text is longer than 200 characters	倒數計時文字超過 200 個字元
+	The profile's stream key	設定檔的串流金鑰
+	A key for this session only	僅限本次工作階段的金鑰
+@msg	Live captions stopped: {error}	即時字幕已停止：{error}
 	Filter delay	濾鏡延遲
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	此來源的音訊濾鏡使其聲音延遲 {frames} 個取樣（48 kHz）

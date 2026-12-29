@@ -697,5 +697,8 @@ menu	Transform	Dönüştür
 @msg	the countdown text needs {time} where the remaining time goes	geri sayım metninde kalan sürenin yerinde {time} olmalı
 @msg	the countdown text holds {time} more than once	geri sayım metninde {time} birden fazla kez geçiyor
 @msg	the countdown text is longer than 200 characters	geri sayım metni 200 karakterden uzun
+	The profile's stream key	Profilin yayın anahtarı
+	A key for this session only	Yalnızca bu oturum için bir anahtar
+@msg	Live captions stopped: {error}	Canlı altyazılar durdu: {error}
 	Filter delay	Filtre gecikmesi
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Bu kaynağın ses filtreleri sesini 48 kHz'de {frames} örnek geciktirir

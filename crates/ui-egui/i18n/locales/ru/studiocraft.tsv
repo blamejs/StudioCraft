@@ -705,5 +705,8 @@ menu	Transform	Преобразование
 @msg	the countdown text needs {time} where the remaining time goes	в тексте обратного отсчёта нужен {time} на месте оставшегося времени
 @msg	the countdown text holds {time} more than once	текст обратного отсчёта содержит {time} больше одного раза
 @msg	the countdown text is longer than 200 characters	текст обратного отсчёта длиннее 200 символов
+	The profile's stream key	Ключ трансляции из профиля
+	A key for this session only	Ключ только на этот сеанс
+@msg	Live captions stopped: {error}	Живые субтитры остановились: {error}
 	Filter delay	Задержка фильтров
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Аудиофильтры этого источника задерживают его звук на {frames} сэмплов при 48 кГц

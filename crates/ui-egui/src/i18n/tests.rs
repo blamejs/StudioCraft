@@ -280,6 +280,22 @@ fn studio_notices_are_translated_with_their_values() {
 }
 
 #[test]
+fn the_stream_key_choices_and_failed_captions_are_translated() {
+    use crate::streaming::KeyChoice;
+    for (code, profile, held, captions) in [
+        ("de", "Der Stream-Schlüssel des Profils", "Ein Schlüssel nur für diese Sitzung", "Live-Untertitel wurden beendet: x"),
+        ("ja", "プロファイルのストリームキー", "このセッション限りのキー", "ライブ字幕が停止しました: x"),
+        ("zh-hant", "設定檔的串流金鑰", "僅限本次工作階段的金鑰", "即時字幕已停止：x"),
+    ] {
+        let l = I18N.from_code(code).unwrap();
+        assert_eq!(I18N.t(l, KeyChoice::Profile.label()), profile, "{code}");
+        assert_eq!(I18N.t(l, KeyChoice::Held.label()), held, "{code}");
+        let failed = studiocraft_studio::Notice::new("Live captions stopped: {error}", vec![("error", "x".into())], true);
+        assert_eq!(Msg::from(failed).shown_in(&I18N, l), captions, "{code}");
+    }
+}
+
+#[test]
 fn an_error_in_a_studio_notice_is_translated_and_the_name_is_kept() {
     use studiocraft_media::message;
     static CATALOGS: &craft_i18n::Embedded = &[(

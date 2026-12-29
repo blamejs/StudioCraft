@@ -705,5 +705,8 @@ menu	Transform	Transformer
 @msg	the countdown text needs {time} where the remaining time goes	le texte du compte à rebours doit contenir {time} à l'endroit du temps restant
 @msg	the countdown text holds {time} more than once	le texte du compte à rebours contient {time} plus d'une fois
 @msg	the countdown text is longer than 200 characters	le texte du compte à rebours dépasse 200 caractères
+	The profile's stream key	La clé de stream du profil
+	A key for this session only	Une clé pour cette session seulement
+@msg	Live captions stopped: {error}	Les sous-titres en direct se sont arrêtés : {error}
 	Filter delay	Délai des filtres
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Les filtres audio de cette source retardent son son de {frames} échantillons à 48 kHz
