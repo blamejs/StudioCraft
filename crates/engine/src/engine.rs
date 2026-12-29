@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use craft_app_audio::Discovery;
 use serde_json::{Value, json};
+use studiocraft_media::message;
 use studiocraft_model::collection::MAX_TRANSITION_MS;
 use studiocraft_model::staged;
 use studiocraft_model::{
     FilterConfig, FilterId, FitMode, ItemId, PauseAnchor, PauseAtZero, PauseSettings, Scene, SceneCollection, SceneId, SceneItem, SourceConfig,
     SourceId,
 };
-use studiocraft_plugin::{PluginError, Registry, Settings, SettingsSchema};
+use studiocraft_plugin::{Message, PluginError, Registry, Settings, SettingsSchema};
 use thiserror::Error;
 
 use crate::command::{
@@ -61,12 +62,33 @@ pub enum EngineError {
     LastScene,
     #[error("`{0}` is locked; unlock it first")]
     Locked(String),
-    #[error("a {0} source can't be filtered with a {1} filter")]
+    #[error("{0} sources can't be filtered with {1} filters")]
     FilterMismatch(&'static str, &'static str),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
     Plugin(#[from] PluginError),
+}
+
+/// The error as a message the interface translates. The text of [`EngineError::Invalid`] is looked
+/// up whole, so one with a value in it is shown in English.
+impl From<EngineError> for Message {
+    fn from(e: EngineError) -> Message {
+        match e {
+            EngineError::Plugin(e) => e.into(),
+            EngineError::NoScene(scene) => message!("there is no scene {scene}", scene = scene),
+            EngineError::NoSource(source) => message!("there is no source {source}", source = source),
+            EngineError::NoItem(item) => message!("the scene has no item {item}", item = item),
+            EngineError::NoFilter(filter) => message!("the source has no filter {filter}", filter = filter),
+            EngineError::NameInUse(name) => message!("the name `{name}` is already in use", name = name),
+            EngineError::BadName => message!("a name can't be empty or longer than {max} characters", max = MAX_NAME),
+            EngineError::LastScene => message!("the last scene can't be removed"),
+            EngineError::Locked(name) => message!("`{name}` is locked; unlock it first", name = name),
+            EngineError::FilterMismatch("audio", "video") => message!("audio sources can't be filtered with video filters"),
+            EngineError::FilterMismatch("video", "audio") => message!("video sources can't be filtered with audio filters"),
+            e @ (EngineError::FilterMismatch(..) | EngineError::Invalid(_)) => Message::plain(e.to_string()),
+        }
+    }
 }
 
 /// Longest scene, source or filter name, in characters.

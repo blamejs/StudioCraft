@@ -771,6 +771,138 @@ fn the_application_audio_dock_is_hidden_until_the_docks_menu_shows_it() {
     assert!(!docks(&mut a).contains(&json!("app_audio")));
 }
 
+/// Presses Tab until the focus is back on the widget it was on first; each widget that had the
+/// focus, once the lists have scrolled.
+fn tab_through(a: &mut StudioApp, ctx: &egui::Context, size: egui::Vec2) -> Vec<egui::Response> {
+    let mut stops: Vec<egui::Response> = Vec::new();
+    for _ in 0..500 {
+        frame_with(a, ctx, size, press(Key::Tab, Modifiers::NONE));
+        // The list moves in the second frame after the one that scrolls it, and between frames
+        // `read_response` gives the rects of the frame before the last.
+        for _ in 0..3 {
+            frame_at(a, ctx, size);
+        }
+        // Tab on the last widget leaves nothing focused.
+        let Some(r) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { continue };
+        if stops.first().is_some_and(|first| first.id == r.id) {
+            return stops;
+        }
+        stops.push(r);
+    }
+    panic!("the focus did not come back to the first widget");
+}
+
+/// How many of `stops` were not in view from top to bottom while they had the focus. A window's
+/// border may take a point from its title bar.
+fn out_of_view<'a>(stops: impl IntoIterator<Item = &'a egui::Response>) -> usize {
+    let hidden = |r: &&egui::Response| {
+        let (shown, whole) = (r.interact_rect.y_range(), r.rect.y_range());
+        shown.min > whole.min + 1.0 || shown.max < whole.max - 1.0
+    };
+    stops.into_iter().filter(hidden).count()
+}
+
+#[test]
+fn tab_scrolls_each_dock_to_the_focused_row() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1280.0, 800.0);
+    const ROWS: usize = 10;
+    while a.studio().collection().scenes.len() < ROWS {
+        run(&mut a, &ctx, "scene.add", json!({})).unwrap();
+    }
+    for _ in 0..ROWS {
+        run(&mut a, &ctx, "source.add", json!({"kind": "color"})).unwrap();
+    }
+    // Two more microphones, so that the mixer has four sources and Application Audio three lanes.
+    for _ in 0..2 {
+        run(&mut a, &ctx, "source.add", json!({"kind": "audio_input"})).unwrap();
+    }
+    run(&mut a, &ctx, "dock.app_audio", json!({})).unwrap();
+    for _ in 0..2 {
+        frame_at(&mut a, &ctx, size);
+    }
+    let docks = a.ui_inspect(&ctx)["docks"].clone();
+    let stops = tab_through(&mut a, &ctx, size);
+    // A scene's row has one widget that takes the focus, and the others have three. The computer's
+    // own applications can add lanes to Application Audio.
+    let mut hidden = Vec::new();
+    for (k, (dock, least)) in [("scenes", ROWS), ("sources", 3 * (ROWS + 2)), ("mixer", 3 * 4), ("app_audio", 3 * 3)].into_iter().enumerate() {
+        assert_eq!(docks[k]["dock"], json!(dock));
+        let header = rect_of(&docks[k]["header"]);
+        let in_body = |at: egui::Pos2| header.x_range().contains(at.x) && at.y > header.bottom();
+        let rows: Vec<_> = stops.iter().filter(|r| in_body(r.rect.center())).cloned().collect();
+        assert!(rows.len() >= least, "Tab stopped on {} widgets of {dock}, not on {least}", rows.len());
+        hidden.push((dock, out_of_view(&rows)));
+    }
+    assert_eq!(hidden, [("scenes", 0), ("sources", 0), ("mixer", 0), ("app_audio", 0)], "the focused widgets that were not in view");
+}
+
+#[test]
+fn tab_scrolls_the_windows_to_the_focused_field() {
+    // Room for each window, whose list is then too short for its fields.
+    let size = egui::vec2(1280.0, 560.0);
+    let mut open: Vec<(&str, egui::Id, StudioApp, egui::Context)> = Vec::new();
+    for (what, tab) in [("the Stream tab", Tab::Stream), ("the Hotkeys tab", Tab::Hotkeys)] {
+        let mut a = app();
+        a.open_settings(tab);
+        open.push((what, egui::Id::unique("settings-window"), a, egui::Context::default()));
+    }
+    let (mut a, ctx) = (app(), egui::Context::default());
+    for _ in 0..8 {
+        run(&mut a, &ctx, "stream.destination_add", json!({"server": "rtmp://a.example/live", "key": "none"})).unwrap();
+    }
+    run(&mut a, &ctx, "view.streaming", json!({})).unwrap();
+    open.push(("the Streaming window", egui::Id::unique("streaming"), a, ctx));
+    let (mut a, ctx) = (app(), egui::Context::default());
+    run(&mut a, &ctx, "source.add", json!({"kind": "text", "settings": {"text": "Line\n".repeat(16)}})).unwrap();
+    let source = a.studio().collection().sources.last().unwrap().id;
+    a.open_properties(source);
+    open.push(("the source's properties", egui::Id::unique(("properties", source.0)), a, ctx));
+    let mut hidden = Vec::new();
+    for (what, window, mut a, ctx) in open {
+        for _ in 0..2 {
+            frame_at(&mut a, &ctx, size);
+        }
+        let stops: Vec<_> = tab_through(&mut a, &ctx, size).into_iter().filter(|r| r.layer_id.id == window).collect();
+        assert!(stops.len() > 10, "{what} has {} fields", stops.len());
+        hidden.push((what, out_of_view(&stops)));
+    }
+    let none = [("the Stream tab", 0), ("the Hotkeys tab", 0), ("the Streaming window", 0), ("the source's properties", 0)];
+    assert_eq!(hidden, none, "the focused fields that were not in view");
+}
+
+#[test]
+fn shift_tab_shows_the_start_of_a_text_field_taller_than_its_window() {
+    let size = egui::vec2(1280.0, 560.0);
+    let (mut a, ctx) = (app(), egui::Context::default());
+    run(&mut a, &ctx, "source.add", json!({"kind": "text", "settings": {"text": "Line\n".repeat(80)}})).unwrap();
+    let source = a.studio().collection().sources.last().unwrap().id;
+    a.open_properties(source);
+    for _ in 0..2 {
+        frame_at(&mut a, &ctx, size);
+    }
+    let stops = tab_through(&mut a, &ctx, size);
+    let field = stops.iter().position(|r| r.rect.height() > size.y).expect("a field taller than the window");
+    let after = stops[field + 1].id;
+    ctx.memory_mut(|m| m.request_focus(after));
+    for _ in 0..4 {
+        frame_at(&mut a, &ctx, size);
+    }
+    frame_with(&mut a, &ctx, size, press(Key::Tab, Modifiers::SHIFT));
+    // Shift+Tab gives the focus to a widget that is already drawn, so the list moves a frame later
+    // than after Tab.
+    for _ in 0..4 {
+        frame_at(&mut a, &ctx, size);
+    }
+    let back = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).expect("a focused widget");
+    assert_eq!(back.id, stops[field].id);
+    for (key, r) in [("Tab", &stops[field]), ("Shift+Tab", &back)] {
+        assert!(r.interact_rect.is_positive(), "{key} left the field out of view");
+        assert_eq!(r.interact_rect.top(), r.rect.top(), "{key} shows the start of the field");
+    }
+}
+
 fn rect_of(v: &Value) -> egui::Rect {
     let f = |k: &str| v[k].as_f64().unwrap_or(f64::NAN) as f32;
     egui::Rect::from_min_size(egui::pos2(f("x"), f("y")), egui::vec2(f("width"), f("height")))

@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
+
 use crate::PlatformError;
 
 /// Which side of the sound system a device is on.
@@ -45,6 +49,11 @@ pub fn devices(kind: DeviceKind) -> Vec<DeviceInfo> {
     let mut list = imp::devices(kind);
     list.sort_by_key(|d| !d.default);
     list
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn no_device(id: &str) -> PlatformError {
+    PlatformError::Message(message!("the audio device \u{201c}{name}\u{201d} was not found", name = id))
 }
 
 /// A running capture; dropping it stops the device stream. It must stay on the thread that
@@ -102,7 +111,7 @@ pub trait Playing: Send {
     }
 
     /// Why the device could not start, once its open has failed.
-    fn open_error(&self) -> Option<&str> {
+    fn open_error(&self) -> Option<&Message> {
         None
     }
 }
@@ -145,7 +154,7 @@ struct Pending(Arc<Slot>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let _ = self.0.started.set(Err("the audio device thread stopped".into()));
+        let _ = self.0.started.set(Err(Message::plain("the audio device thread stopped")));
     }
 }
 
@@ -153,7 +162,7 @@ impl Drop for Pending {
 #[derive(Default)]
 struct Slot {
     /// Set once by the device thread: the device's format, or why it could not open.
-    started: OnceLock<Result<Format, String>>,
+    started: OnceLock<Result<Format, Message>>,
     /// Set when the handle is dropped.
     dropped: AtomicBool,
 }
@@ -254,10 +263,10 @@ fn serve_one(streams: &mut Vec<(Pending, Box<dyn Any>)>, request: Request) {
             streams.push((slot, stream));
         }
         Ok(Err(e)) => {
-            let _ = slot.0.started.set(Err(e.to_string()));
+            let _ = slot.0.started.set(Err(e.into()));
         }
         Err(payload) => {
-            let _ = slot.0.started.set(Err(OPEN_FAILED.into()));
+            let _ = slot.0.started.set(Err(Message::plain(OPEN_FAILED)));
             std::mem::forget(payload);
         }
     }
@@ -321,8 +330,8 @@ impl Playing for AudioPlayback {
         self.slot.started.get().is_some_and(|s| s.is_ok())
     }
 
-    fn open_error(&self) -> Option<&str> {
-        self.slot.started.get().and_then(|s| s.as_ref().err()).map(String::as_str)
+    fn open_error(&self) -> Option<&Message> {
+        self.slot.started.get().and_then(|s| s.as_ref().err())
     }
 }
 
@@ -330,12 +339,17 @@ impl Playing for AudioPlayback {
 mod imp {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
+    use studiocraft_media::message;
 
-    use super::{DEFAULT_DEVICE, DeviceInfo, DeviceKind, Fill, Format, OnError};
+    use super::{DEFAULT_DEVICE, DeviceInfo, DeviceKind, Fill, Format, OnError, no_device};
     use crate::PlatformError;
 
     /// Samples converted per pass for a device whose format is not `f32`.
     const SCRATCH_SAMPLES: usize = 8192;
+
+    fn unsupported(format: SampleFormat) -> PlatformError {
+        PlatformError::Message(message!("the device's sample format {format} is not supported", format = format!("{format:?}")))
+    }
 
     fn list(host: &cpal::Host, kind: DeviceKind) -> Vec<cpal::Device> {
         let devices = match kind {
@@ -382,7 +396,7 @@ mod imp {
             } else {
                 list(&host, kind).into_iter().find(|d| d.name().ok().as_deref() == Some(id))
             };
-            let device = device.ok_or_else(|| PlatformError::NotFound(format!("the audio device \u{201c}{id}\u{201d}")))?;
+            let device = device.ok_or_else(|| no_device(id))?;
             let supported = match kind {
                 DeviceKind::Input => device.default_input_config(),
                 DeviceKind::Output => device.default_output_config(),
@@ -396,7 +410,7 @@ mod imp {
                 SampleFormat::I32 => build::<i32>(&device, &config, format, on_data, on_error),
                 SampleFormat::U16 => build::<u16>(&device, &config, format, on_data, on_error),
                 SampleFormat::U8 => build::<u8>(&device, &config, format, on_data, on_error),
-                other => return Err(PlatformError::Failed(format!("the device's sample format {other:?} is not supported"))),
+                other => return Err(unsupported(other)),
             }?;
             stream.play().map_err(PlatformError::failed)?;
             Ok((Capture { _stream: stream }, format))
@@ -442,7 +456,7 @@ mod imp {
             } else {
                 list(&host, DeviceKind::Output).into_iter().find(|d| d.name().ok().as_deref() == Some(id))
             };
-            let device = device.ok_or_else(|| PlatformError::NotFound(format!("the audio device \u{201c}{id}\u{201d}")))?;
+            let device = device.ok_or_else(|| no_device(id))?;
             let supported = device.default_output_config().map_err(PlatformError::failed)?;
             let config: cpal::StreamConfig = supported.config();
             let format = Format { rate: config.sample_rate.0, channels: config.channels };
@@ -452,7 +466,7 @@ mod imp {
                 SampleFormat::I32 => play::<i32>(&device, &config, format, fill, on_error),
                 SampleFormat::U16 => play::<u16>(&device, &config, format, fill, on_error),
                 SampleFormat::U8 => play::<u8>(&device, &config, format, fill, on_error),
-                other => return Err(PlatformError::Failed(format!("the device's sample format {other:?} is not supported"))),
+                other => return Err(unsupported(other)),
             }?;
             stream.play().map_err(PlatformError::failed)?;
             Ok((Playback { _stream: stream }, format))
@@ -675,7 +689,7 @@ mod tests {
         let (p, release, _began, _dropped) = held_open(&devices);
         release.send(Err(PlatformError::Failed("the device is busy".into()))).unwrap();
         wait_for_open_error(&p);
-        assert_eq!((p.started(), p.open_error()), (false, Some("the device is busy")));
+        assert_eq!((p.started(), p.open_error()), (false, Some(&Message::plain("the device is busy"))));
     }
 
     #[test]
@@ -727,7 +741,7 @@ mod tests {
         let queued = play(&devices, opening(|| Ok(((), STEREO_48K)))).unwrap();
         release_tx.send(()).unwrap();
         wait_for_open_error(&crashing);
-        assert_eq!((crashing.started(), crashing.open_error()), (false, Some(OPEN_FAILED)));
+        assert_eq!((crashing.started(), crashing.open_error()), (false, Some(&Message::plain(OPEN_FAILED))));
         wait_until_started(&queued);
         assert_eq!((queued.started(), queued.open_error()), (true, None), "the open queued behind it still runs");
         assert!(kept.started());

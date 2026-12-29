@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ab_glyph::FontRef;
-use studiocraft_media::Tick;
 use studiocraft_media::video::PixelFormat;
+use studiocraft_media::{Tick, message};
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo, VideoContent};
 
@@ -237,7 +237,7 @@ impl Instance {
         }
         let Some((_, font)) = &self.font else { return Ok(()) };
         let face = FontRef::try_from_slice_and_index(&font.bytes, font.index)
-            .map_err(|e| PluginError::Failed(format!("the font could not be read: {e}")))?;
+            .map_err(|e| PluginError::Message(message!("the font could not be read: {error}", error = e)))?;
         let style = Style::read(&self.settings);
         let mut frame = io.video.frame();
         let (w, h) = render(&face, text, &style, &mut frame.data)?;
