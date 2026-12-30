@@ -428,6 +428,7 @@
 	Pristine (large files)	极高质量（文件较大）
 	Rename Profile	重命名配置文件
 	Rename Scene Collection	重命名场景集合
+	Rename Source	重命名来源
 	Unlock	解锁
 	Unmute	取消静音
 	Automatic (fastest)	自动（最快）
@@ -695,5 +696,8 @@ menu	Transform	变换
 @msg	the countdown text needs {time} where the remaining time goes	倒计时文字需要在剩余时间的位置包含 {time}
 @msg	the countdown text holds {time} more than once	倒计时文字包含多个 {time}
 @msg	the countdown text is longer than 200 characters	倒计时文字超过 200 个字符
+	The profile's stream key	配置文件的推流密钥
+	A key for this session only	仅限本次会话的密钥
+@msg	Live captions stopped: {error}	实时字幕已停止：{error}
 	Filter delay	滤镜延迟
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	此来源的音频滤镜使其声音延迟 {frames} 个采样（48 kHz）

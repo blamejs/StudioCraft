@@ -158,16 +158,15 @@ impl SettingsSchema {
         out
     }
 
-    /// The problems with new values in `settings`, one line each: unknown keys are not problems,
-    /// and a choice must be one of the options listed now.
+    /// The key and value of each new value in `settings` a field does not accept: unknown keys are
+    /// not among them, and a choice must be one of the options listed now.
+    pub fn invalid<'a>(&'a self, settings: &'a Settings) -> impl Iterator<Item = (&'a str, &'a serde_json::Value)> {
+        self.fields.iter().filter_map(|f| settings.get(&f.key).filter(|v| !f.accepts_new(v)).map(|v| (f.key.as_str(), v)))
+    }
+
+    /// The problems with new values in `settings` ([`SettingsSchema::invalid`]), one line each.
     pub fn problems(&self, settings: &Settings) -> Vec<String> {
-        self.fields
-            .iter()
-            .filter_map(|f| match settings.get(&f.key) {
-                Some(v) if !f.accepts_new(v) => Some(format!("`{}` has an invalid value {v}", f.key)),
-                _ => None,
-            })
-            .collect()
+        self.invalid(settings).map(|(key, v)| format!("`{key}` has an invalid value {v}")).collect()
     }
 }
 

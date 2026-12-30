@@ -579,6 +579,7 @@ fonts and title bar. The following table lists the code for each part.
 | Dock commands | `dock.move` (Move Left and Move Right), `dock.float` (Undock), `dock.layout_save`, `dock.layout_apply` and `dock.layout_remove` |
 | Streaming window and its `stream.destination*` commands | `ui-egui/src/streaming.rs` |
 | Saved dock sizes, order, visibility, undocked windows and layouts | `config.toml`, with layouts under `dock_layouts` |
+| Saved shortcut changes | `hotkeys` in `config.toml`, a list of `{ command, keys }` entries. A table with one entry per command, from an earlier build, still loads, and the next save replaces it |
 | Font stack | `ui-egui/src/fonts.rs`, built with `craft-ui`'s `UiFonts`: Inter Regular for the proportional family, Inter SemiBold for the `semibold` family (dock, section and dialog titles) and JetBrains Mono for the monospace family, all embedded from `assets/fonts`. `StudioApp::install_fonts` installs the stack at start, and the window installs it again on the first frame after the interface language changes. |
 | Title bar | `src/titlebar.rs` decides whether the app draws it, from `craft-window`, and `crates/ui-egui/src/title_bar.rs` draws the menu strip as the title bar |
 
