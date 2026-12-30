@@ -90,6 +90,8 @@ pub(crate) enum Act {
     Select(Option<ItemId>),
     Properties(SourceId),
     Filters(SourceId),
+    /// Ask for a source's new name in the name prompt.
+    RenameSource(SourceId),
     AddSource {
         kind: String,
     },
@@ -137,6 +139,7 @@ enum Named {
     DuplicateCollection,
     RenameCollection,
     SaveDockLayout,
+    RenameSource(SourceId),
 }
 
 impl Named {
@@ -150,6 +153,7 @@ impl Named {
             Named::DuplicateCollection => "Duplicate Scene Collection",
             Named::RenameCollection => "Rename Scene Collection",
             Named::SaveDockLayout => "Save Dock Layout",
+            Named::RenameSource(_) => "Rename Source",
         }
     }
 }
@@ -202,6 +206,8 @@ pub struct StudioApp {
     editor: Editor,
     selected: Option<ItemId>,
     renaming: Option<(Rename, String)>,
+    /// Close the open menus before the next frame is drawn: another scene collection opened.
+    close_menus: bool,
     meters: HashMap<SourceId, MeterBallistics>,
     /// The Application Audio dock's lanes and meters, apart from the Audio Mixer's meters so that
     /// a source shown in both docks is advanced once per frame in each.
@@ -359,6 +365,7 @@ impl StudioApp {
             editor: Editor::default(),
             selected: None,
             renaming: None,
+            close_menus: false,
             meters: HashMap::new(),
             lanes: docks::LaneCache::default(),
             last_frame: None,
@@ -774,6 +781,12 @@ impl StudioApp {
 
     fn engine_command(&mut self, ctx: &egui::Context, cmd: &CommandRef) -> Result<Value, Msg> {
         let (result, ui) = self.studio.run(&cmd.id, &cmd.params)?;
+        // Undoing the addition of a source gives its id back, so the prompt to rename a source that
+        // is gone would rename the next one added.
+        let c = self.studio.collection();
+        if self.prompt.as_ref().is_some_and(|p| matches!(p.what, Named::RenameSource(s) if c.source(s).is_none())) {
+            self.prompt = None;
+        }
         match ui {
             Some(UiAction::OpenSettings) => self.open_settings(Tab::Stream),
             Some(UiAction::Exit) => self.request_exit(ctx),
@@ -1342,7 +1355,20 @@ impl StudioApp {
         self.prompt = Some(Prompt { what, text: text.to_string(), error: None });
     }
 
+    /// Give `source` the name the prompt asked for. The name it already has runs no command, so it
+    /// leaves no undo step.
+    fn rename_source(&mut self, source: SourceId, name: &str) -> Result<(), Msg> {
+        if self.studio.collection().source(source).is_none_or(|s| s.name != name) {
+            self.studio.run("source.rename", &json!({"source": source, "name": name}))?;
+        }
+        Ok(())
+    }
+
     fn named(&mut self, what: Named, name: &str) -> Result<(), Msg> {
+        // The other names are also file names or keys, which have rules of their own.
+        if let Named::RenameSource(source) = what {
+            return self.rename_source(source, name);
+        }
         check_name(name)?;
         let taken = |list: &[String]| list.iter().any(|n| n.eq_ignore_ascii_case(name));
         match what {
@@ -1425,6 +1451,7 @@ impl StudioApp {
             Named::SaveDockLayout => {
                 self.save_dock_layout(name)?;
             }
+            Named::RenameSource(_) => {}
         }
         self.refresh_lists();
         Ok(())
@@ -1439,8 +1466,14 @@ impl StudioApp {
         self.properties.clear();
         self.filters.clear();
         self.renaming = None;
+        // Each collection numbers its own sources, so the prompt would rename another source.
+        if self.prompt.as_ref().is_some_and(|p| matches!(p.what, Named::RenameSource(_))) {
+            self.prompt = None;
+        }
         // A camera's microphone found for the earlier collection is not added to this one.
         self.camera_mic = None;
+        // A row's menu would act on the scene or source in the same row of the new collection.
+        self.close_menus = true;
         self.store.update(|p| p.collection = name);
     }
 
@@ -1517,6 +1550,11 @@ impl StudioApp {
             Act::Select(id) => self.selected = id,
             Act::Properties(s) => self.open_properties(s),
             Act::Filters(s) => self.open_filters(s),
+            Act::RenameSource(s) => {
+                if let Some(name) = self.studio.collection().source(s).map(|src| src.name.clone()) {
+                    self.ask_name(Named::RenameSource(s), &name);
+                }
+            }
             Act::AddSource { kind } => {
                 let name = self.studio.registry().source(&kind).map(|p| p.name().to_string()).unwrap_or_else(|_| kind.clone());
                 let name = self.studio.collection().unique_source_name(&name);
@@ -1672,6 +1710,24 @@ impl StudioApp {
         }
     }
 
+    /// Forget the name field of a scene or source whose row the docks do not show, so that it does
+    /// not open when the row is shown again.
+    fn end_hidden_rename(&mut self) {
+        let docks = self.store.prefs().docks;
+        let c = self.studio.collection();
+        let shown = match &self.renaming {
+            None => return,
+            Some((Rename::Scene(id), _)) => docks.scenes && c.scene(*id).is_some(),
+            Some((Rename::Source(id), _)) => {
+                let edited = c.scene(self.studio.engine().edit_scene());
+                docks.sources && edited.is_some_and(|s| s.items.iter().any(|i| i.source == *id))
+            }
+        };
+        if !shown {
+            self.renaming = None;
+        }
+    }
+
     fn edit_items(&self) -> Vec<EditItem> {
         let c = self.studio.collection();
         c.scene(self.studio.engine().edit_scene())
@@ -1723,13 +1779,13 @@ impl StudioApp {
         let selected = ev.select.unwrap_or(self.selected);
         let sel = selected.and_then(|id| self.studio.collection().scene(self.studio.engine().edit_scene())?.item(id)).map(|it| (it.id, it.source));
         let src = sel.and_then(|(_, s)| self.studio.collection().source(s));
-        let name = src.map(|s| s.name.clone()).unwrap_or_default();
         let camera = src.is_some_and(|s| s.kind == camera_mic::CAMERA);
-        let renaming = &mut self.renaming;
         let studio = &self.studio;
         resp.context_menu(|ui| {
             if let Some((item, source)) = sel {
-                docks::item_menu(ui, item, source, &name, camera, renaming, acts);
+                if docks::item_menu(ui, item, source, camera, acts) {
+                    acts.push(Act::RenameSource(source));
+                }
                 ui.separator();
             }
             ui.menu_button(tl!("Add"), |ui| {
@@ -1795,8 +1851,9 @@ impl StudioApp {
             ui.new_child(egui::UiBuilder::new().max_rect(middle.shrink2(egui::vec2(6.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Center)));
         col.add_space(middle.height() * 0.35);
         let w = col.available_width();
+        let can = self.studio.engine().can_transition();
         if col
-            .add(egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
+            .add_enabled(can, egui::Button::new(RichText::new(tl!("Transition")).strong()).min_size(egui::vec2(w, 30.0)))
             .on_hover_text(tl!("Send the preview to the program"))
             .clicked()
         {
@@ -1805,10 +1862,10 @@ impl StudioApp {
         col.add_space(6.0);
         col.horizontal(|ui| {
             let half = (w - ui.spacing().item_spacing.x) / 2.0;
-            if ui.add(egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
+            if ui.add_enabled(can, egui::Button::new(tl!("Cut")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Switch at once")).clicked() {
                 acts.push(Act::run("studio.transition", json!({"kind": "cut"})));
             }
-            if ui.add(egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
+            if ui.add_enabled(can, egui::Button::new(tl!("Fade")).min_size(egui::vec2(half, 24.0))).on_hover_text(tl!("Fade over 300 ms")).clicked() {
                 acts.push(Act::run("studio.transition", json!({"kind": "fade", "ms": 300})));
             }
         });
@@ -2459,7 +2516,11 @@ impl StudioApp {
         }
         self.before(&ctx);
         self.dialog_answers(&ctx);
+        if std::mem::take(&mut self.close_menus) {
+            egui::Popup::close_all(&ctx);
+        }
         let mut acts = Vec::new();
+        self.end_hidden_rename();
         let bar = theme::sizes(&ctx).bar_menu;
         let fill = theme::palette(&ctx).raised;
         let (left, right) = if craft_ui::direction::is_rtl(&ctx) { (0, 4) } else { (4, 0) };

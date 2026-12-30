@@ -264,6 +264,7 @@
 	Rename	إعادة تسمية
 	Rename Profile	إعادة تسمية ملف التعريف
 	Rename Scene Collection	إعادة تسمية مجموعة المشاهد
+	Rename Source	إعادة تسمية المصدر
 	Rename…	إعادة تسمية…
 	Replay	الإعادة
 	REPLAY	إعادة
@@ -683,5 +684,8 @@ menu	Transform	التحويل
 @msg	the countdown text needs {time} where the remaining time goes	يحتاج نص العد التنازلي إلى {time} في موضع الوقت المتبقي
 @msg	the countdown text holds {time} more than once	يحتوي نص العد التنازلي على {time} أكثر من مرة
 @msg	the countdown text is longer than 200 characters	نص العد التنازلي أطول من 200 حرف
+	The profile's stream key	مفتاح البث في الملف الشخصي
+	A key for this session only	مفتاح لهذه الجلسة فقط
+@msg	Live captions stopped: {error}	توقفت التسميات التوضيحية المباشرة: {error}
 	Filter delay	تأخير المرشحات
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	تؤخر مرشحات الصوت في هذا المصدر صوته بمقدار {frames} عينة عند 48 كيلوهرتز

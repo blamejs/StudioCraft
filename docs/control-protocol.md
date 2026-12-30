@@ -106,6 +106,10 @@ Each entry of `engine.commands` has these fields:
 | `enabled` | Whether the command can run now, as its menu item shows. |
 | `shortcut` | The first shortcut, such as `Cmd+Z`, or `null`. |
 
+`studio.transition` is enabled while studio mode is on and the preview shows another scene than the
+program. `replay.toggle` and `captions.toggle` are not enabled while the replay buffer or the live
+captions are still stopping.
+
 ### Parameters and limits
 
 Every request's `params` is an object or left out. A parameter of the wrong type, or a value out
@@ -139,7 +143,7 @@ fails with "nothing is drawn: the studio runs without a graphics device".
 `app.quit` closes the window as File › Exit does. While a recording, stream or replay buffer runs,
 the window asks for confirmation first, and the reply's `confirming` is `true`.
 
-`ui.dialog` answers the open name prompt (New Profile, Rename Scene Collection and the others) or
+`ui.dialog` answers the open name prompt (New Profile, Rename Source and the others) or
 the exit confirmation as its buttons do. `ok` presses OK in the name prompt and Stop and Exit in
 the exit confirmation; `cancel` presses Cancel. In a name prompt, `text` replaces the name before
 the button is pressed. A name the prompt refuses, such as one already taken, is an error and the
@@ -256,10 +260,13 @@ empty or missing `app` chooses no application. An update with any other value th
 form is refused with an error, and the source keeps its current choice. A saved collection with such
 a value still loads: the source stays silent and reports the error until another application is
 chosen. `app_audio.status` returns `support` (`supported`, `reason` and `permission`),
-`discovery_stalled`, `captures`, `max_captures`, the summed `dropped_blocks`, `pool_exhausted` and
-`discontinuities` counters, and `running` with each capture's `app`, `pid`, `state`, `packets`,
-`discontinuities`, `dropped_blocks` and `pool_exhausted`. `discontinuities` counts the packets the
-system marked as following lost audio. `state` is `starting` while the system activates the capture, `started` once the
+`discovery_stalled`, `captures`, `max_captures`, the summed `dropped_blocks`, `pool_exhausted`,
+`drift_drops`, `drift_inserts` and `discontinuities` counters, and `running` with each capture's
+`app`, `pid`, `state`, `packets`, `discontinuities`, `dropped_blocks`, `pool_exhausted`,
+`drift_drops` and `drift_inserts`. `discontinuities` counts the packets the
+system marked as following lost audio. `drift_drops` and `drift_inserts` count the short runs of
+audio dropped and inserted to keep a capture in step with the mix when the device the application
+plays on runs more than 0.1% fast or slow ([Audio](features.md#audio)). `state` is `starting` while the system activates the capture, `started` once the
 stream runs and before audio arrives, then `running`, `failed` or `ended`. A capture whose owner let
 go of it while it was stuck in a system call is not listed and does not count against
 `max_captures`; while 8 such captures are still stuck, no new capture starts. When the system
@@ -513,7 +520,8 @@ is required. The outputs are renamed this way:
   the rename is an error for the take until the repair has ended, and the marker is renamed in the
   file the repair wrote after that. While the take is finishing its files, while 1,024 markers and
   renames are waiting to be written, and while another marker is being added to or renamed in the
-  take at the same moment, the rename is an error for the take.
+  take at the same moment, the rename is an error for the take. So is the rename of a marker after
+  the take's first 10,000, which the session file does not list, also when `name` is the name it has.
 
 It returns `{"index", "name", "seconds", "recording", "stream_copy", "audio_tracks"}` as
 `marker.list` lists the marker, with `recording`, `stream_copy` and `audio_tracks` each
@@ -715,9 +723,11 @@ return `{"applied"}` or `{"removed"}`; a name no layout has is an error.
 `golive.check` takes no params and lists what would stop the stream from starting or spoil it. It
 returns `{"ready", "problems", "unknown", "more_sources", "items"}`. `ready` is `true` only when
 every item is `pass`; `problems` and `unknown` count the items in those states. Each item is
-`{"id", "state", "text", "template", "args", "fix"}`. `state` is `pass`, `problem` or `unknown`.
-`text` is an English sentence; `template` is the same sentence with `{name}` placeholders and
-`args` holds their values, so the window can show it in the interface language. `fix` is the id
+`{"id", "state", "text", "template", "args", "messages", "fix"}`. `state` is `pass`, `problem` or
+`unknown`. `text` is an English sentence; `template` is the same sentence with `{name}`
+placeholders and `args` holds their values in English, so the sentence can be shown in another
+language. `messages` holds, by name, each value that is a sentence of its own, such as an error, as
+`{"template", "args", "messages"}`; a name or a number is only in `args`. `fix` is the id
 of the command that fixes a problem, and `null` for an item that passes or is unknown and for a
 problem no command fixes.
 

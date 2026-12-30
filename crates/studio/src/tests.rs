@@ -1896,7 +1896,11 @@ fn png_scales_down_keeping_the_aspect() {
 #[test]
 fn png_refuses_a_buffer_that_does_not_match_its_size() {
     let short = Capture { width: 4, height: 4, rgba: vec![0; 4 * 4 * 4 - 1] };
-    assert!(matches!(capture::png(&short, 0), Err(StudioError::Image(_))));
+    let why = message!("a {width} x {height} picture cannot hold {count} bytes", width = 4, height = 4, count = 63);
+    let e = capture::png(&short, 0).unwrap_err();
+    assert_eq!(e, StudioError::Image(why.clone()));
+    assert_eq!(e.to_string(), "the picture could not be encoded: a 4 x 4 picture cannot hold 63 bytes");
+    assert_eq!(Message::from(e).args(), [("error", message::Value::Message(why))], "the interface translates the reason too");
     let long = Capture { width: 4, height: 4, rgba: vec![0; 4 * 4 * 4 + 4] };
     assert!(matches!(capture::png(&long, 0), Err(StudioError::Image(_))));
     let empty = Capture { width: 0, height: 4, rgba: vec![] };
@@ -2515,6 +2519,7 @@ fn an_errors_message_reads_as_its_own_text() {
     same(EngineError::LastScene);
     same(EngineError::Locked("Mic".into()));
     same(EngineError::FilterMismatch("audio", "video"));
+    same(EngineError::Invalid(message!("`{name}` has no audio", name = "{name}")));
     same(StudioError::Engine(EngineError::Plugin(PluginError::Unknown { kind: "filter", id: "blur".into() })));
     same(StudioError::Plugin(PluginError::Duplicate { kind: "source", id: "color".into() }));
     same(StudioError::Gpu("lost".into()));
@@ -3224,6 +3229,32 @@ mod audio_tracks {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_marker_past_the_ones_the_take_s_session_lists_reports_no_rename() {
+        use crate::recording_markers::{InTake, Placed, Results};
+        let (mut s, dir) = studio("session-marker-past-limit", true);
+        s.test_streaming = true;
+        s.tick();
+        armed(&mut s);
+        // A take writes its markers to the disk every few seconds, so the marker is kept in the
+        // session by hand rather than after 10,000 others.
+        let markers = s.audio_tracks_take().unwrap().markers().clone();
+        let number = studiocraft_audio_tracks::session::MAX_LOCATIONS as u64 + 1;
+        let held = InTake { markers, number, at: 0, name: "Goal".into() };
+        let results = Results { recording: Placed::Off, stream_copy: Placed::Off, audio_tracks: Placed::Kept(0.0) };
+        let now = s.clock.now();
+        s.recording_markers.session_mut().push((1, "Goal".into()), now, results, (None, None, Some(held))).unwrap();
+        for name in ["Late", "Goal"] {
+            let e = s.run("marker.rename", &json!({"index": 1, "name": name})).unwrap_err().to_string();
+            assert!(e.starts_with("the marker was not renamed (the audio tracks: "), "{name}: {e}");
+        }
+        s.test_streaming = false;
+        s.tick();
+        s.finish_audio_tracks_blocking();
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A studio whose takes show their folder when they end, through `fake`.
     fn showing_folders(name: &str, fake: &Arc<crate::audio_editor::tests::Fake>) -> (Studio, std::path::PathBuf) {
         let (mut s, dir) = studio(name, true);
@@ -3552,15 +3583,16 @@ mod captions {
         s.finish_captions_blocking();
         let notices = s.take_notices();
         let failed = notices.iter().find(|n| n.template == "Live captions stopped: {error}");
-        assert!(failed.is_some_and(|n| n.error && n.text().contains("broken weights")), "{notices:?}");
+        let why = message!("model: {error}").with("error", Message::plain("broken weights"));
+        assert_eq!(failed, Some(&Notice::failed("Live captions stopped: {error}", why.clone())), "{notices:?}");
         assert!(!notices.iter().any(|n| n.template == "Live captions stopped"), "{notices:?}");
         // The failure stays readable after the run ends, until the next start.
-        assert!(matches!(s.captions_state(), CaptionState::Failed(why) if why.contains("broken weights")));
+        assert_eq!(s.captions_state(), CaptionState::Failed(why));
         let (status, _) = s.run("captions.status", &json!({})).unwrap();
         assert!(status["state"].as_str().is_some_and(|t| t.starts_with("failed") && t.contains("broken weights")), "{status}");
         s.set_caption_loader(Arc::new(|_: &Path, _: &str| Err(SpeechError::Model("still broken".into()))));
         s.run("captions.start", &json!({})).unwrap();
-        assert!(!matches!(s.captions_state(), CaptionState::Failed(why) if why.contains("broken weights")));
+        assert!(!matches!(s.captions_state(), CaptionState::Failed(why) if why.to_string().contains("broken weights")));
         s.finish_captions_blocking();
     }
 }
