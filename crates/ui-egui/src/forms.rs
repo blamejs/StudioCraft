@@ -320,8 +320,8 @@ struct FirstClick {
     step: Option<u64>,
     pos: egui::Pos2,
     time: f64,
-    /// The slider's value at the end of the last frame.
-    value: f32,
+    /// The expected collection revision after the slider's own change in the last frame.
+    revision: u64,
 }
 
 impl SliderClicks {
@@ -329,14 +329,16 @@ impl SliderClicks {
     /// delay. `step` is the newest undo step at the start of the frame, and the frame took the
     /// slider from `before` to `value`. A drag, or a click with another button or on something
     /// else, starts over.
-    fn double_clicked(&mut self, r: &egui::Response, step: Option<u64>, before: f32, value: f32) -> bool {
+    fn double_clicked(&mut self, r: &egui::Response, history: (Option<u64>, u64), before: f32, value: f32) -> bool {
+        let (step, revision) = history;
+        let next_revision = revision + u64::from(before != value);
         self.centered = None;
         if let Some(first) = &mut self.first {
             // Something else changed the value since: the double-click's undo step starts after it.
-            if before != first.value {
+            if revision != first.revision {
                 first.step = step;
             }
-            first.value = value;
+            first.revision = next_revision;
         }
         if r.ctx.input(|i| i.pointer.is_decidedly_dragging()) {
             self.dragged = true;
@@ -362,35 +364,48 @@ impl SliderClicks {
             let p = &i.pointer;
             (p.any_click(), p.button_double_clicked(left) || p.button_triple_clicked(left), i.time)
         });
-        let primary = buttons.iter().all(|(_, button, _)| *button == left);
         let pos = buttons[last].0;
         // egui also takes a press close to the slider for one on it.
         let reach = r.interact_rect.expand(r.ctx.global_style().interaction.interact_radius);
         let on_slider = r.ctx.layer_id_at(pos) == Some(r.layer_id) && (r.interact_rect.contains(pos) || r.hovered() && reach.contains(pos));
-        if !(clicked && primary && on_slider) {
+        if !(clicked && buttons[last].1 == left && on_slider) {
             return false;
         }
         // The slider is no longer held when the press and its release share a frame.
         self.started = pressed;
         let near = |at: egui::Pos2| at.distance(pos) < options.max_click_dist;
-        // Nothing between the frame's first press or release and the last release was elsewhere.
-        let one_place = r.ctx.input(|i| {
-            let button = |e: &egui::Event| matches!(e, egui::Event::PointerButton { .. });
-            let released = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: false, .. });
-            let last = i.events.iter().rposition(released).unwrap_or_default();
-            i.events[..=last].iter().skip_while(|e| !button(e)).all(|e| match e {
-                egui::Event::PointerButton { pos, .. } | egui::Event::PointerMoved(pos) => near(*pos),
-                _ => true,
+        let pair_at = |clicks: usize| {
+            r.ctx.input(|i| {
+                let mut releases = i
+                    .events
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter_map(|(index, event)| matches!(event, egui::Event::PointerButton { pressed: false, .. }).then_some(index));
+                let end = releases.next().unwrap_or_default();
+                let start = releases.nth(clicks - 1).map_or(0, |index| index + 1);
+                i.events[start..=end].iter().skip_while(|event| !matches!(event, egui::Event::PointerButton { .. })).all(|event| match event {
+                    egui::Event::PointerButton { pos, button, .. } => *button == left && near(*pos),
+                    egui::Event::PointerMoved(pos) => near(*pos),
+                    _ => true,
+                })
             })
-        });
+        };
         // The presses of the last click and of the one before it can be older than this frame.
         let presses = buttons[..last].iter().filter(|(.., pressed)| *pressed).count();
         let before_press = |clicks| if presses < clicks { earlier } else { step };
         match first {
-            Some(first) if one_place && near(first.pos) && time - first.time < options.max_double_click_delay => self.centered = Some(first.step),
+            Some(first)
+                if buttons[..last].iter().all(|(.., pressed)| *pressed)
+                    && pair_at(1)
+                    && near(first.pos)
+                    && time - first.time < options.max_double_click_delay =>
+            {
+                self.centered = Some(first.step)
+            }
             // Both clicks end in this frame.
-            _ if one_place && double && (presses > 1 || presses == 1 && !buttons[0].2 && !dragged) => self.centered = Some(before_press(2)),
-            _ => self.first = Some(FirstClick { step: before_press(1), pos, time, value }),
+            _ if pair_at(2) && double && (presses > 1 || presses == 1 && !buttons[0].2 && !dragged) => self.centered = Some(before_press(2)),
+            _ => self.first = Some(FirstClick { step: before_press(1), pos, time, revision: next_revision }),
         }
         self.centered.is_some()
     }
@@ -669,8 +684,8 @@ impl Properties {
                 if has_audio {
                     ui.separator();
                     let latency = studio.filter_latency_frames(self.source);
-                    let step = studio.engine().last_step();
-                    let double_clicked = |r: &egui::Response, value| self.balance_clicks.double_clicked(r, step, src.audio.balance, value);
+                    let history = (studio.engine().last_step(), studio.engine().revision());
+                    let double_clicked = |r: &egui::Response, value| self.balance_clicks.double_clicked(r, history, src.audio.balance, value);
                     audio = audio_form(ui, self.source, &src.audio, latency, double_clicked);
                 }
                 scroll_to_focused(ui);

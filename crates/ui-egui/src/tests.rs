@@ -1726,6 +1726,34 @@ fn a_balance_set_between_two_clicks_stays_when_the_double_click_is_undone() {
 }
 
 #[test]
+fn balance_commands_returning_to_the_first_click_value_stay_when_undone() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let at = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    let click = |a: &mut StudioApp| click(at, egui::PointerButton::Primary).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+    click(&mut a);
+    let clicked = balance(&a);
+    assert!(clicked < -0.25);
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": clicked})).unwrap();
+    click(&mut a);
+    assert_eq!(balance(&a), 0.0, "the double-click centers the balance");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), clicked, "undo retains the result of the intervening commands");
+}
+
+#[test]
+fn the_last_two_clicks_in_a_slow_frame_can_center_the_balance() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let at = slider.center();
+    let below = click(at + egui::vec2(0.0, 60.0), egui::PointerButton::Primary);
+    let on = click(at, egui::PointerButton::Primary);
+    frame(&mut a, &ctx, [below.as_slice(), &on, &on].concat());
+    assert_eq!(balance(&a), 0.0, "the two clicks on the slider count");
+}
+
+#[test]
 fn only_two_primary_clicks_at_one_place_center_the_balance() {
     use egui::PointerButton::{Middle, Primary, Secondary};
     for (first, second) in [((Middle, 0.25), (Primary, 0.25)), ((Secondary, 0.25), (Primary, 0.25)), ((Primary, 0.75), (Primary, 0.25))] {
