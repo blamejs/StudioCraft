@@ -10,6 +10,8 @@
 //! - `ui.screenshot` answers once the window has delivered its picture; `app.quit` closes the
 //!   window as File › Exit does.
 
+use std::cell::Cell;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,6 +49,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// How long a request waits for a command that ends later. Shorter than [`ANSWER`], so the caller
 /// learns that the command still runs.
 const COMMAND_WAIT: Duration = Duration::from_secs(25);
+/// How long shutdown lets connection threads finish writing replies.
+const REPLY_DRAIN: Duration = Duration::from_millis(250);
 /// How long `render.preview` waits for the compositor's picture.
 const PREVIEW_WAIT: Duration = Duration::from_secs(5);
 
@@ -61,6 +65,57 @@ struct Request {
 pub struct Control {
     requests: Receiver<Request>,
     bridge: Bridge,
+    replies: Arc<ReplyWrites>,
+    flushed: Receiver<()>,
+}
+
+/// Requests dispatched by connection threads whose replies have not reached their socket yet.
+struct ReplyWrites {
+    pending: AtomicUsize,
+    idle: SyncSender<()>,
+}
+
+impl ReplyWrites {
+    fn begin(self: &Arc<Self>) -> ReplyWrite {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        ReplyWrite(Arc::clone(self))
+    }
+
+    fn drain(&self, flushed: &Receiver<()>, deadline: Instant) {
+        while self.pending.load(Ordering::Acquire) != 0 {
+            if flushed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// An unfinished reply. A flush completes it; an abandoned connection also releases its slot.
+struct ReplyWrite(Arc<ReplyWrites>);
+
+impl Drop for ReplyWrite {
+    fn drop(&mut self) {
+        if self.0.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _ = self.0.idle.try_send(());
+        }
+    }
+}
+
+struct ReplyOutput<'a, W> {
+    out: W,
+    pending: &'a Cell<Option<ReplyWrite>>,
+}
+
+impl<W: Write> Write for ReplyOutput<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()?;
+        drop(self.pending.take());
+        Ok(())
+    }
 }
 
 fn ok(result: Value) -> Value {
@@ -91,6 +146,9 @@ impl Control {
         let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port} can't be used for control: {e}"))?;
         let (tx, requests) = sync_channel::<Request>(64);
         let open = Arc::new(AtomicUsize::new(0));
+        let (idle, flushed) = sync_channel(1);
+        let replies = Arc::new(ReplyWrites { pending: AtomicUsize::new(0), idle });
+        let outgoing = Arc::clone(&replies);
         let token: Arc<str> = token.into();
         std::thread::Builder::new()
             .name("control".into())
@@ -100,11 +158,15 @@ impl Control {
                         open.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let (tx, token, slot) = (tx.clone(), Arc::clone(&token), Arc::clone(&open));
+                    let (tx, token, slot, outgoing) = (tx.clone(), Arc::clone(&token), Arc::clone(&open), Arc::clone(&outgoing));
                     let spawned = std::thread::Builder::new().name("control connection".into()).spawn(move || {
                         let _ = stream.set_read_timeout(Some(IDLE));
                         if let Ok(out) = stream.try_clone() {
+                            let _ = out.set_write_timeout(Some(ANSWER));
+                            let pending = Cell::new(None);
+                            let out = ReplyOutput { out, pending: &pending };
                             craft_control_protocol::serve_lines(&stream, out, &token, MAX_LINE, |method, params| {
+                                pending.set(Some(outgoing.begin()));
                                 let (reply, answer) = sync_channel(1);
                                 tx.send(Request { method, params, reply }).ok()?;
                                 Some(answer.recv_timeout(ANSWER).unwrap_or_else(|_| err("the app did not answer in time")))
@@ -121,7 +183,7 @@ impl Control {
             })
             .map_err(|e| format!("the control thread could not start: {e}"))?;
         log::info!("control requests are accepted on 127.0.0.1:{port}");
-        Ok(Control { requests, bridge: Bridge::default() })
+        Ok(Control { requests, bridge: Bridge::default(), replies, flushed })
     }
 
     /// Answer the requests that arrived since the last frame, the screenshots whose picture
@@ -139,6 +201,19 @@ impl Control {
     /// Add the next frame's queued input.
     pub fn inject(&mut self, raw: &mut egui::RawInput) {
         self.bridge.inject(raw);
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let now = Instant::now();
+        // The studio has ended its commands. Disconnect requests the window can no longer take,
+        // then let the connection threads finish sending the completed replies.
+        self.bridge.collect_results(now);
+        self.bridge.shots.clear();
+        self.bridge.commands.clear();
+        self.requests = channel().1;
+        self.replies.drain(&self.flushed, now + REPLY_DRAIN);
     }
 }
 
@@ -705,6 +780,23 @@ mod tests {
         done.send(Ok(json!({"name": "Late"}))).unwrap();
         drop(bridge);
         assert_eq!(answers.try_recv().as_ref().map(ok_result), Ok(&json!({"name": "Late"})), "a client gets its answer");
+    }
+
+    #[test]
+    fn a_control_reply_stays_pending_until_the_output_flushes() {
+        let (idle, flushed) = sync_channel(1);
+        let replies = Arc::new(ReplyWrites { pending: AtomicUsize::new(0), idle });
+        let pending = Cell::new(Some(replies.begin()));
+        let earlier = replies.begin();
+        let mut output = ReplyOutput { out: Vec::new(), pending: &pending };
+        output.write_all(b"reply\n").unwrap();
+        drop(earlier);
+        assert_eq!(replies.pending.load(Ordering::Acquire), 1);
+        assert_eq!(flushed.try_recv(), Err(TryRecvError::Empty));
+        output.flush().unwrap();
+        assert_eq!(output.out, b"reply\n");
+        assert_eq!(replies.pending.load(Ordering::Acquire), 0);
+        assert_eq!(flushed.try_recv(), Ok(()));
     }
 
     #[test]
