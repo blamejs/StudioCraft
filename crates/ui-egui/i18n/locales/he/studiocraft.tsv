@@ -264,6 +264,7 @@
 	Rename	שינוי שם
 	Rename Profile	שינוי שם הפרופיל
 	Rename Scene Collection	שינוי שם אוסף הסצנות
+	Rename Source	שינוי שם המקור
 	Rename…	שינוי שם…
 	Replay	הילוך חוזר
 	REPLAY	הילוך חוזר
@@ -676,5 +677,8 @@ menu	Transform	שינוי צורה
 @msg	the countdown text needs {time} where the remaining time goes	טקסט הספירה לאחור צריך לכלול את {time} במקום שבו מופיע הזמן שנותר
 @msg	the countdown text holds {time} more than once	טקסט הספירה לאחור כולל את {time} יותר מפעם אחת
 @msg	the countdown text is longer than 200 characters	טקסט הספירה לאחור ארוך מ־200 תווים
+	The profile's stream key	מפתח השידור של הפרופיל
+	A key for this session only	מפתח להפעלה הזו בלבד
+@msg	Live captions stopped: {error}	הכתוביות החיות נעצרו: {error}
 	Filter delay	השהיית המסננים
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	מסנני השמע של מקור זה משהים את הצליל שלו ב-{frames} דגימות ב-48 קילוהרץ

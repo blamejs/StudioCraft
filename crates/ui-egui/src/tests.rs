@@ -771,6 +771,138 @@ fn the_application_audio_dock_is_hidden_until_the_docks_menu_shows_it() {
     assert!(!docks(&mut a).contains(&json!("app_audio")));
 }
 
+/// Where the dock `name` of the strip was drawn.
+fn dock_rect(a: &StudioApp, ctx: &egui::Context, name: &str) -> egui::Rect {
+    let docks = a.ui_inspect(ctx)["docks"].clone();
+    let Some(dock) = docks.as_array().and_then(|d| d.iter().find(|d| d["dock"] == json!(name))) else { panic!("no dock {name}: {docks}") };
+    rect_of(&dock["rect"])
+}
+
+/// Where `text` is drawn inside `area`, from the texts `shown`.
+fn text_in(shown: &[(String, egui::Rect)], area: egui::Rect, text: &str) -> egui::Rect {
+    let Some((_, r)) = shown.iter().find(|(t, r)| t == text && area.contains(r.left_center())) else {
+        panic!("`{text}` is not in {area:?}: {shown:?}")
+    };
+    *r
+}
+
+/// Opens the settings menu of the Audio Mixer channel named `name`; the texts shown with it.
+fn open_channel_menu(a: &mut StudioApp, ctx: &egui::Context, name: &str) -> Vec<(String, egui::Rect)> {
+    frame_texts(a, ctx, vec![]);
+    let shown = frame_texts(a, ctx, vec![]);
+    let mixer = dock_rect(a, ctx, "mixer");
+    // The settings button is the last control of the row, inside the dock's padding.
+    let gear = egui::pos2(mixer.right() - 20.0, text_in(&shown, mixer, name).center().y);
+    frame_texts(a, ctx, vec![Event::PointerMoved(gear)]);
+    frame_texts(a, ctx, click_at(gear));
+    frame_texts(a, ctx, vec![])
+}
+
+#[test]
+fn rename_in_a_channel_menu_asks_for_the_name_of_a_global_source() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let source = a.studio().collection().global_audio.first().copied().unwrap();
+    let name_of = |a: &StudioApp| a.studio().collection().source(source).map(|s| s.name.clone()).unwrap_or_default();
+    let old = name_of(&a);
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    let prompt = |a: &StudioApp| a.ui_inspect(&ctx)["dialogs"]["prompt"].clone();
+    assert_eq!(prompt(&a), json!({"title": "Rename Source", "text": old, "error": null}));
+
+    let refused = a.answer_dialog(&ctx, true, Some("Microphone")).unwrap_err();
+    assert_eq!(prompt(&a)["error"], json!(refused), "another source has this name, so the prompt stays open");
+    assert_eq!(name_of(&a), old);
+    a.answer_dialog(&ctx, true, Some(&old)).unwrap();
+    assert!(!a.item_state("edit.undo").enabled, "the same name leaves no undo step");
+
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    // A source's name is not a file name, so it may hold a slash.
+    let closed = a.answer_dialog(&ctx, true, Some("Speakers / left"));
+    assert_eq!(closed, Ok(json!({"dialog": "prompt", "closed": true, "name": "Speakers / left"})));
+    assert_eq!(name_of(&a), "Speakers / left");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(name_of(&a), old);
+
+    // Each collection numbers its own sources, so the prompt does not stay open for another one.
+    let shown = open_channel_menu(&mut a, &ctx, &old);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    assert_eq!(prompt(&a)["title"], json!("Rename Source"));
+    a.named(Named::NewCollection, "Second").unwrap();
+    assert_eq!(prompt(&a), Value::Null);
+}
+
+#[test]
+fn rename_in_the_preview_menu_works_while_the_sources_dock_is_hidden() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let added = run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Backdrop"})).unwrap();
+    wait_shown(&a, SourceId(added["source"].as_u64().unwrap()));
+    run(&mut a, &ctx, "dock.sources", json!({})).unwrap();
+    for _ in 0..2 {
+        frame_texts(&mut a, &ctx, vec![]);
+    }
+    let at = a.preview_view().map(|(r, _)| r.center()).unwrap();
+    for events in right_click(at) {
+        frame_texts(&mut a, &ctx, events);
+    }
+    let shown = frame_texts(&mut a, &ctx, vec![]);
+    click_text(&mut a, &ctx, &shown, "Rename");
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"], json!({"title": "Rename Source", "text": "Backdrop", "error": null}));
+    a.answer_dialog(&ctx, true, Some("Wall")).unwrap();
+    let wall = a.studio().collection().source_by_name("Wall").map(|s| s.id).unwrap();
+    assert_eq!(json!(wall), added["source"]);
+
+    // The prompt closes when its source is gone: the next source gets the same id.
+    a.ask_name(Named::RenameSource(wall), "Wall");
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"]["text"], json!("Wall"));
+    // The new name, and then the source.
+    for _ in 0..2 {
+        run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    }
+    let next = run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Curtain"})).unwrap();
+    assert_eq!(next["source"], json!(wall));
+    assert_eq!(a.ui_inspect(&ctx)["dialogs"]["prompt"], Value::Null);
+}
+
+#[test]
+fn a_name_field_ends_when_its_row_is_no_longer_shown() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let scene = a.studio().collection().scenes[0].name.clone();
+    run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": "Backdrop"})).unwrap();
+    let other = run(&mut a, &ctx, "scene.add", json!({"name": "Other scene"})).unwrap()["scene"].clone();
+    // The row's name, its dock, and the command that takes the row out of the window.
+    let cases = [
+        (scene.as_str(), "scenes", "dock.scenes", json!({})),
+        ("Backdrop", "sources", "dock.sources", json!({})),
+        ("Backdrop", "sources", "scene.select", json!({"scene": other})),
+    ];
+    for (row, dock, hide, params) in cases {
+        run(&mut a, &ctx, "scene.select", json!({"scene": scene})).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        let at = text_in(&shown, dock_rect(&a, &ctx, dock), row).center();
+        for events in right_click(at) {
+            frame_texts(&mut a, &ctx, events);
+        }
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        click_text(&mut a, &ctx, &shown, "Rename");
+        frame_texts(&mut a, &ctx, vec![]);
+        assert_eq!(a.renaming.as_ref().map(|(_, text)| text.as_str()), Some(row), "{hide}: the row has a name field");
+        run(&mut a, &ctx, hide, params).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        assert_eq!(a.renaming, None, "{hide}: the field does not wait for its row");
+        if hide.starts_with("dock.") {
+            run(&mut a, &ctx, hide, json!({})).unwrap();
+        }
+    }
+}
+
 /// Presses Tab until the focus is back on the widget it was on first; each widget that had the
 /// focus, once the lists have scrolled.
 fn tab_through(a: &mut StudioApp, ctx: &egui::Context, size: egui::Vec2) -> Vec<egui::Response> {
@@ -836,6 +968,36 @@ fn tab_scrolls_each_dock_to_the_focused_row() {
         hidden.push((dock, out_of_view(&rows)));
     }
     assert_eq!(hidden, [("scenes", 0), ("sources", 0), ("mixer", 0), ("app_audio", 0)], "the focused widgets that were not in view");
+}
+
+#[test]
+fn a_long_name_is_cut_before_the_controls_of_its_audio_row() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    let long = "Microphone on the second input of the studio rack, left and right ".repeat(2);
+    let long = long.trim();
+    run(&mut a, &ctx, "source.rename", json!({"source": "Microphone", "name": long})).unwrap();
+    run(&mut a, &ctx, "dock.app_audio", json!({})).unwrap();
+    // English, and a language that runs from right to left.
+    for (language, rtl) in [("en", false), ("he", true)] {
+        a.set_language(language);
+        for _ in 0..2 {
+            frame_texts(&mut a, &ctx, vec![]);
+        }
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        for name in ["mixer", "app_audio"] {
+            let dock = dock_rect(&a, &ctx, name);
+            let row = shown.iter().find(|(t, r)| t == long && dock.x_range().contains(r.center().x)).map(|(_, r)| *r);
+            let Some(row) = row else { panic!("{language}: the name is not in {name}: {shown:?}") };
+            let gain = shown.iter().find(|(t, r)| t.contains("0.0") && dock.contains(r.center()) && row.y_range().contains(r.center().y));
+            let Some((_, gain)) = gain else { panic!("{language}: no gain beside the name in {name}: {shown:?}") };
+            assert!(dock.contains_rect(row) && dock.contains_rect(*gain), "{language}, {name}: {row:?} and {gain:?} in {dock:?}");
+            let gap = if rtl { row.left() - gain.right() } else { gain.left() - row.right() };
+            assert!(gap >= 4.0, "{language}, {name}: the name {row:?} ends before the gain {gain:?}");
+            assert!(row.width() > gain.width(), "{language}, {name}: the start of the name is readable: {row:?}");
+        }
+    }
+    a.set_language("en");
 }
 
 #[test]
@@ -1073,6 +1235,39 @@ fn a_right_click_on_a_dock_title_opens_the_dock_menu() {
     }
     frame_at(&mut a, &ctx, size);
     assert!(egui::Popup::is_any_open(&ctx), "the dock menu is open");
+}
+
+#[test]
+fn opening_another_collection_closes_the_menus_of_the_docks() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    a.named(Named::NewCollection, "Second").unwrap();
+    for (collection, scene, source) in [("Second", "Elsewhere", "Curtain"), (DEFAULT_NAME, "Opening", "Backdrop")] {
+        run(&mut a, &ctx, "collection.switch", json!({"name": collection})).unwrap();
+        let first = a.studio().collection().scenes[0].id;
+        run(&mut a, &ctx, "scene.rename", json!({"scene": first, "name": scene})).unwrap();
+        run(&mut a, &ctx, "source.add", json!({"kind": "color", "name": source})).unwrap();
+    }
+    for (dock, row) in [("scenes", "Opening"), ("sources", "Backdrop"), ("mixer", "Desktop audio")] {
+        run(&mut a, &ctx, "collection.switch", json!({"name": DEFAULT_NAME})).unwrap();
+        frame_texts(&mut a, &ctx, vec![]);
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        if dock == "mixer" {
+            open_channel_menu(&mut a, &ctx, row);
+        } else {
+            for events in right_click(text_in(&shown, dock_rect(&a, &ctx, dock), row).center()) {
+                frame_texts(&mut a, &ctx, events);
+            }
+        }
+        let menu = |shown: &[(String, egui::Rect)]| shown.iter().any(|(t, _)| t == "Rename");
+        assert!(menu(&frame_texts(&mut a, &ctx, vec![])), "the menu of {row} is open");
+        run(&mut a, &ctx, "collection.switch", json!({"name": "Second"})).unwrap();
+        let shown = frame_texts(&mut a, &ctx, vec![]);
+        assert!(shown.iter().any(|(t, _)| t == "Curtain"), "the window shows the other collection: {shown:?}");
+        assert!(!menu(&shown), "the menu of {row} is closed in the first frame of the other collection");
+        assert_eq!(a.selected, None, "a menu that is closed selects nothing in the other collection");
+    }
 }
 
 fn names(v: &Value) -> Vec<String> {
@@ -1489,6 +1684,39 @@ fn the_output_bar_runs_the_output_commands() {
     frame(&mut a, &ctx, click(egui::pos2(p[0] + 4.0, (p[1] + p[3]) / 2.0)));
     frame(&mut a, &ctx, vec![]);
     assert!(!a.studio().engine().studio_mode(), "a click on Edit turns it off");
+}
+
+#[test]
+fn the_transition_buttons_need_another_scene_in_the_preview() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1280.0, 800.0);
+    let program = a.studio().collection().program_scene;
+    let other = run(&mut a, &ctx, "scene.add", json!({})).unwrap()["scene"].clone();
+    run(&mut a, &ctx, "scene.select", json!({"scene": program})).unwrap();
+    let listed = |a: &StudioApp| {
+        let list = a.command_list(Some("studio.transition"));
+        list.iter().map(|c| (c["id"].clone(), c["enabled"].clone())).collect::<Vec<_>>()
+    };
+    let is = |on: bool| vec![(json!("studio.transition"), json!(on))];
+    // The buttons between the two views that Tab reaches: a gray button does not take the focus.
+    let reached = |a: &mut StudioApp| -> Vec<&'static str> {
+        frame_texts(a, &ctx, vec![]);
+        let shown = frame_texts(a, &ctx, vec![]);
+        let stops = tab_through(a, &ctx, size);
+        let middle = egui::Rect::from_center_size(egui::pos2(640.0, 300.0), egui::vec2(110.0, 500.0));
+        ["Transition", "Cut", "Fade"].into_iter().filter(|t| stops.iter().any(|r| r.rect.contains(text_in(&shown, middle, t).center()))).collect()
+    };
+    assert_eq!(listed(&a), is(false), "studio mode is off");
+    run(&mut a, &ctx, "studio.toggle", json!({})).unwrap();
+    assert_eq!(listed(&a), is(false), "both views show the same scene");
+    assert_eq!(reached(&mut a), Vec::<&str>::new());
+    run(&mut a, &ctx, "scene.select", json!({"scene": other})).unwrap();
+    assert_eq!(listed(&a), is(true));
+    assert_eq!(reached(&mut a), ["Transition", "Cut", "Fade"]);
+    run(&mut a, &ctx, "studio.transition", json!({"kind": "cut"})).unwrap();
+    assert_eq!(listed(&a), is(false), "the program shows the preview's scene");
 }
 
 #[test]
@@ -2499,6 +2727,35 @@ fn the_file_menu_pauses_and_resumes_the_program() {
     run(&mut a, &ctx, "pause.stop", json!({})).unwrap();
     assert!(a.studio().paused().is_none());
     assert!(a.item_state("pause.start").enabled && !a.item_state("pause.stop").enabled);
+}
+
+#[test]
+fn live_captions_are_gray_in_the_menu_while_they_stop() {
+    let mut a = app();
+    a.set_language("en");
+    let ctx = egui::Context::default();
+    // A speech model that loads until the test lets it go, so the captions stay in each state.
+    let (loaded, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    a.studio.set_caption_loader(Arc::new(move |_: &Path, _: &str| {
+        let _ = wait.lock().map(|w| w.recv());
+        Err(std::io::Error::other("no model").into())
+    }));
+    let row = |a: &StudioApp| {
+        let state = a.item_state("captions.toggle");
+        (state.enabled, state.checked)
+    };
+    assert_eq!(row(&a), (true, Some(false)));
+    a.invoke_menu(&ctx, "Tools > Live Captions").unwrap();
+    assert_eq!(row(&a), (true, Some(true)), "running captions can be stopped");
+    a.invoke_menu(&ctx, "Tools > Live Captions").unwrap();
+    assert_eq!(a.studio().captions_state(), studiocraft_studio::CaptionState::Stopping);
+    assert_eq!(row(&a), (false, Some(false)), "captions that are stopping can be neither started nor stopped");
+    assert_eq!(a.menu_command("Tools > Live Captions"), Err("the menu item `Tools > Live Captions` is disabled".to_string()));
+    // The model fails to load. The captions are over only once the studio has seen their threads
+    // end, which it looks for between frames.
+    drop(loaded);
+    assert_eq!(row(&a), (false, Some(false)));
 }
 
 #[test]

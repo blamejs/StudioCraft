@@ -6,6 +6,8 @@
 //! past the middle of the top edge turns the item around its center in steps of [`ROTATE_STEP`]
 //! degrees, or by any angle while Alt is held.
 
+use std::sync::{Arc, Weak};
+
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui, Vec2 as EVec2, pos2, vec2};
 use studiocraft_model::geom::{MAX_SCALE, MIN_SCALE};
 use studiocraft_model::{ItemId, Transform, Vec2};
@@ -14,15 +16,18 @@ use studiocraft_render::{CanvasViews, Ring};
 /// The canvas textures registered with egui's renderer.
 #[derive(Default)]
 pub struct Textures {
-    generation: Option<u64>,
+    /// The views registered. A new compositor numbers its generations from the start again, so
+    /// the views are told apart by their allocation, which the weak pointer keeps from being
+    /// reused.
+    views: Weak<CanvasViews>,
     program: Vec<TextureId>,
     preview: Vec<TextureId>,
 }
 
 impl Textures {
-    /// Register the views of a new canvas size, and free the old ones.
-    pub fn sync(&mut self, rs: &egui_wgpu::RenderState, views: &CanvasViews) {
-        if self.generation == Some(views.generation) {
+    /// Register the views of a new canvas size or a new compositor, and free the old ones.
+    pub fn sync(&mut self, rs: &egui_wgpu::RenderState, views: &Arc<CanvasViews>) {
+        if Weak::ptr_eq(&self.views, &Arc::downgrade(views)) {
             return;
         }
         let mut r = rs.renderer.write();
@@ -34,7 +39,7 @@ impl Textures {
         };
         self.program = reg(&views.program);
         self.preview = reg(&views.preview);
-        self.generation = Some(views.generation);
+        self.views = Arc::downgrade(views);
     }
 
     pub fn program(&self, views: &CanvasViews) -> Option<TextureId> {
@@ -588,6 +593,8 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use studiocraft_render::{Compositor, Gpu};
+
     use super::*;
 
     fn close(a: Vec2, b: Vec2) -> bool {
@@ -598,6 +605,52 @@ mod tests {
     const FREE: ResizeMode = ResizeMode { free: true, centered: false };
     const CENTER: ResizeMode = ResizeMode { free: false, centered: true };
     const CENTER_FREE: ResizeMode = ResizeMode { free: true, centered: true };
+
+    /// egui's renderer on wgpu's noop adapter, which draws nothing.
+    fn noop_render_state() -> egui_wgpu::RenderState {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        desc.backend_options.noop = wgpu::NoopBackendOptions { enable: true, ..Default::default() };
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::NOOP)).remove(0);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let target_format = wgpu::TextureFormat::Bgra8Unorm;
+        let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
+        egui_wgpu::RenderState {
+            available_adapters: vec![adapter.clone()],
+            adapter,
+            instance,
+            device,
+            queue,
+            target_format,
+            renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
+        }
+    }
+
+    #[test]
+    fn a_new_compositors_pictures_replace_the_ones_registered_before() {
+        let rs = noop_render_state();
+        let gpu = Gpu::new(rs.device.clone(), rs.queue.clone());
+        // The studio starts a new compositor for a new canvas size, frame rate or profile.
+        let views = |w, h| Compositor::new(gpu.clone(), w, h).unwrap().views();
+        let ids = |t: &Textures| -> Vec<TextureId> { t.program.iter().chain(&t.preview).copied().collect() };
+        let mut t = Textures::default();
+        let mut shown = views(32, 18);
+        t.sync(&rs, &shown);
+        for (w, h) in [(64, 36), (64, 36)] {
+            let old = ids(&t);
+            assert_eq!(old.len(), shown.program.views().len() + shown.preview.views().len());
+            t.sync(&rs, &shown);
+            assert_eq!(ids(&t), old, "the same pictures are registered once");
+            shown = views(w, h);
+            t.sync(&rs, &shown);
+            let new = ids(&t);
+            assert_eq!(new.len(), old.len());
+            let r = rs.renderer.read();
+            assert_eq!(old.iter().filter(|id| r.texture(id).is_some()).count(), 0, "the old pictures are freed");
+            assert_eq!(new.iter().filter(|id| r.texture(id).is_some()).count(), new.len(), "the new pictures are registered");
+        }
+    }
 
     #[test]
     fn fitting_keeps_the_canvas_shape() {

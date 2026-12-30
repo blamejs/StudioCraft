@@ -368,6 +368,7 @@ mod tests {
 
     use super::*;
     use crate::camera::{CameraFormat, CameraStream};
+    use crate::test_wait::{until, until_ended};
 
     fn cam(name: &str, id: &str) -> CameraInfo {
         CameraInfo { name: name.into(), id: id.into() }
@@ -400,41 +401,64 @@ mod tests {
 
     /// Notices a test sends, each saying whether it can include a camera unplugged; dropping the
     /// sender ends them.
-    struct Told(mpsc::Receiver<bool>, bool);
+    struct Told {
+        told: mpsc::Receiver<bool>,
+        /// Hears each time the watch's thread waits for a notice.
+        waits: mpsc::Sender<()>,
+        unplugged: bool,
+    }
 
     impl CameraEvents for Told {
         fn wait(&mut self) -> Result<(), PlatformError> {
-            self.1 = self.0.recv().map_err(|_| PlatformError::Failed("stopped".into()))?;
+            let _ = self.waits.send(());
+            self.unplugged = self.told.recv().map_err(|_| PlatformError::Failed("stopped".into()))?;
             Ok(())
         }
         fn unplugged(&mut self) -> bool {
-            self.1
+            self.unplugged
         }
     }
 
-    fn watched(plugs: &Arc<Plugs>) -> (Arc<Watch>, mpsc::Sender<bool>) {
-        let (tell, told) = mpsc::channel();
-        let backend: Arc<dyn CameraBackend> = plugs.clone();
-        let w = watch_with(backend, move || Ok(Box::new(Told(told, false)) as Box<dyn CameraEvents>));
-        while w.generation() == 0 && w.live() {
-            std::thread::yield_now();
+    /// The test's end of [`Told`].
+    struct Tell {
+        notices: mpsc::Sender<bool>,
+        waits: mpsc::Receiver<()>,
+    }
+
+    impl Tell {
+        /// Wait until the watch's thread has done its work and waits for a notice.
+        #[track_caller]
+        fn until_waiting(&self) {
+            self.waits.recv().expect("the watch's thread ended instead of waiting for a notice");
         }
+    }
+
+    #[track_caller]
+    fn watched(plugs: &Arc<Plugs>) -> (Arc<Watch>, Tell) {
+        let (notices, told) = mpsc::channel();
+        let (waits, waiting) = mpsc::channel();
+        let backend: Arc<dyn CameraBackend> = plugs.clone();
+        let w = watch_with(backend, move || Ok(Box::new(Told { told, waits, unplugged: false }) as Box<dyn CameraEvents>));
+        let tell = Tell { notices, waits: waiting };
+        tell.until_waiting();
+        assert_ne!(w.generation(), 0, "the cameras are listed before the first notice");
         (w, tell)
     }
 
     /// Send a notice and wait until the watch has handled it.
-    fn notice(w: &Watch, tell: &mpsc::Sender<bool>) {
+    #[track_caller]
+    fn notice(w: &Watch, tell: &Tell) {
         told(w, tell, false);
     }
 
     /// Send a notice that can include a camera unplugged, or not, and wait until the watch has
     /// handled it.
-    fn told(w: &Watch, tell: &mpsc::Sender<bool>, unplugged: bool) {
+    #[track_caller]
+    fn told(w: &Watch, tell: &Tell, unplugged: bool) {
         let before = w.handled();
-        tell.send(unplugged).unwrap();
-        while w.handled() == before {
-            std::thread::yield_now();
-        }
+        tell.notices.send(unplugged).unwrap();
+        tell.until_waiting();
+        assert_ne!(w.handled(), before, "the watch handled the notice");
     }
 
     #[test]
@@ -488,16 +512,14 @@ mod tests {
         assert!(w.live());
         let listed = w.generation();
         drop(tell);
-        while w.live() {
-            std::thread::yield_now();
-        }
+        until_ended(&plugs);
+        assert!(!w.live(), "the notices stopped");
         assert_eq!(w.cameras(), None, "a list that is no longer kept is not given");
         assert_ne!(w.generation(), listed, "readers see that the list is no longer kept");
-        let backend: Arc<dyn CameraBackend> = plugs;
+        let backend: Arc<dyn CameraBackend> = plugs.clone();
         let never = watch_with(backend, || Err(PlatformError::Unsupported));
-        while never.live() {
-            std::thread::yield_now();
-        }
+        until_ended(&plugs);
+        assert!(!never.live(), "the notices could not start");
         assert_eq!(never.cameras(), None);
     }
 
@@ -530,9 +552,7 @@ mod tests {
         let events = Counted { told, waits: waits.clone(), dropped: dropped.clone() };
         let backend: Arc<dyn CameraBackend> = plugs.clone();
         let w = watch_with(backend, move || Ok(Box::new(events) as Box<dyn CameraEvents>));
-        while waits.load(Ordering::Acquire) == 0 {
-            std::thread::yield_now();
-        }
+        until(&plugs, "waiting for a notice", || waits.load(Ordering::Acquire) > 0);
         drop(w);
         tell.send(()).unwrap();
         // The thread holds the watch only while it lists, so at the notice it either ends, which
