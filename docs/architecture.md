@@ -82,8 +82,8 @@ gives no value for that column.
 | Audio capture | The device's thread | On Linux, a conversion buffer allocated before the stream starts; a feed keeps at most 32 blocks per callback (`plugin::source::AUDIO_QUEUE_BLOCKS`, about 680 ms) | Blocks past 32 in one callback drop the oldest and are counted | |
 | Application audio discovery | System notifications and commands | A command queue of 16 (`craft_app_audio::discovery::COMMANDS`); the list is one `Arc<AppList>` slot, and the meters are 64 atomic rows | A full command queue drops the command; a new list replaces the old one | A scan every 1 s, and at most every 250 ms after notifications; meter reads 30 times a second while a caller asks for them |
 | Application audio capture | The system's packets, waited for 200 ms at a time | Buffers sized for the largest packet so far (250 ms to start, 2 s at most); a feed keeps at most 32 blocks per call (`plugin::source::AUDIO_QUEUE_BLOCKS`) | Blocks past 32 in one call drop the oldest and are counted | 3.77 µs to turn a 10 ms packet into blocks, without allocating |
-| Screen capture (Linux) | The PipeWire stream | `FrameSlot`: the newest frame and up to 2 spares | A newer frame replaces a frame the source has not taken | One copy of the picture |
-| Camera capture (one thread per camera, shared by its readers) | The camera library | `FrameSlot` for each reader: the newest frame and up to 2 spares | A newer frame replaces a frame the reader has not taken; a frame that cannot be converted goes back to the spares | One conversion of the picture, and one copy of it for each reader after the first |
+| Screen capture (Linux) | The PipeWire stream | `FrameSlot`: the newest frame and up to 3 spares | A newer frame replaces a frame the source has not taken | One copy of the picture |
+| Camera capture (one thread per camera, shared by its readers) | The camera library | `FrameSlot` for each reader: the newest frame and up to 3 spares | A newer frame replaces a frame the reader has not taken; a frame that cannot be converted goes back to the spares | One conversion of the picture, and one copy of it for each reader after the first |
 | Mixer | One 1024-frame block from every audible source | 4 blocks per source; each output's audio queue holds 256 blocks | The oldest source blocks beyond 4 are dropped | No allocation; the delay lines are allocated with the input list |
 | Monitoring | The monitoring mix | 4 blocks, and playback waits for 2 | | No allocation or lock |
 | Compositor | The master clock's frame ticks, and still capture requests | A ring of 3 GPU textures; 2 waiting captures and 2 being read back (`render::CAPTURE_SLOTS`) | A capture asked for while 2 wait is refused; a waiting capture whose caller stopped waiting is dropped without a copy; a capture not read back within 5 s is answered with an error | No allocation in the steady state; a capture's copy is read back without the frame waiting for it |
@@ -171,10 +171,11 @@ thread keeps running. The portal hands over a PipeWire stream, which a second th
 
 The stream thread copies each picture, row by row without the row padding, into a spare frame and
 publishes it through `platform::screen_frames::FrameSlot`. Two lock-free queues hold the newest
-frame and up to 2 spares. A newer picture replaces a picture the source has not taken yet, and
+frame and up to 3 spares. A newer picture replaces a picture the source has not taken yet, and
 neither thread waits for the other. The stream takes 4-byte RGB formats up to 8192 px a side
 and follows a resize with the next buffer. When the stream gives its format, a new size included,
-the slot gets buffers for 2 pictures of that size, so copying a picture does not allocate.
+the slot gets buffers for 3 pictures of that size. The stream can exchange pictures without
+allocating while the source is swapping one.
 
 | Event | What happens |
 | --- | --- |
@@ -251,10 +252,11 @@ cameras on their timers as on macOS.
 **Sharing a camera.** One capture thread streams each camera, and every `CameraCapture` of that
 camera is a reader of it with a `FrameSlot` of its own. The thread converts each frame once into a
 spare frame of the first reader, copies the picture into a spare frame of each other reader, and
-publishes them. Each reader's slot has buffers for 2 pictures before the reader gets its first
+publishes them. Each reader's slot has buffers for 3 pictures before the reader gets its first
 frame. They have the size the camera last sent twice in a row, or the open format's size before
 that. The first two pictures of a larger size can allocate as they are converted and copied; the
-thread then gives every reader buffers of the new size before the next frame. One damaged frame
+thread then gives every reader buffers of the new size before the next frame. The list is locked
+while its buffers are prepared and while a reader joins so the join observes the same size. One damaged frame
 that claims a far larger picture does not change the size.
 
 A capture opened for a camera that another capture streams finds it in the app's

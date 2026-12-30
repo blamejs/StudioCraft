@@ -96,8 +96,10 @@ pub struct FrameSlot {
     state: AtomicU8,
 }
 
-/// Frames a capture keeps for reuse besides the newest one and the one on screen.
-pub const SPARE_FRAMES: usize = 2;
+/// Buffers the capture keeps for publishing, including the newest picture. A consumer may
+/// temporarily hold that picture while its prior buffer is on the way back, leaving two for the
+/// producer to fill and exchange.
+pub(crate) const SPARE_FRAMES: usize = 3;
 
 /// Passes [`FrameSlot::prepare`] makes over the spares at most: one that finds small spares, one
 /// that a `take` disturbs, and one that puts that right.
@@ -392,7 +394,26 @@ mod tests {
         slot.prepare(picture_bytes(4, 1));
         slot.publish(slot.spare());
         slot.prepare(picture_bytes(4, 1));
-        assert_eq!((slot.newest.len(), slot.spare.len()), (1, 1));
+        assert_eq!((slot.newest.len(), slot.spare.len()), (1, SPARE_FRAMES - 1));
+    }
+
+    #[test]
+    fn publishing_reuses_buffers_while_a_taken_picture_is_in_flight() {
+        let slot = FrameSlot::default();
+        let bytes = picture_bytes(4, 1);
+        slot.prepare(bytes);
+        slot.publish(slot.spare());
+        slot.prepare(bytes);
+
+        // Pause the consumer after it takes the picture, before it can return a spare.
+        let taken = slot.newest.pop().unwrap();
+        for _ in 0..5 {
+            let mut frame = slot.spare();
+            assert!(frame.data.capacity() >= bytes);
+            assert!(frame.reshape(4, 1, PixelFormat::Rgba8));
+            slot.publish(frame);
+        }
+        slot.recycle(taken);
     }
 
     #[test]

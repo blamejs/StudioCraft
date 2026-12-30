@@ -20,6 +20,8 @@ use studiocraft_media::video::VideoFrame;
 
 use crate::PlatformError;
 use crate::camera_frames::Converter;
+#[cfg(test)]
+use crate::screen_frames::SPARE_FRAMES;
 use crate::screen_frames::{FrameSlot, State, picture_bytes};
 
 pub use crate::camera_watch::{CameraEvents, Watch, watch, watch_with};
@@ -447,9 +449,11 @@ impl Shared {
     /// Add `reader`, with room in its slot for the camera's pictures; `Err` when the list cannot be
     /// locked.
     fn join(&self, reader: &Arc<Reader>) -> Result<(), ()> {
-        // Before the reader is listed: the next frame can arrive as soon as it is.
+        // Read the size while holding the same lock the capture uses to prepare the list.
+        // A resize either prepares this reader too or the join reads its new size.
+        let mut readers = self.readers.lock().map_err(|_| ())?;
         reader.slot.prepare(self.size.load(Ordering::Acquire));
-        self.readers.lock().map_err(|_| ())?.push(Arc::clone(reader));
+        readers.push(Arc::clone(reader));
         self.changed.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -633,11 +637,9 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
     while !shared.stop.load(Ordering::Acquire) {
         // The reader list and the readers' buffers grow here, between frames, so the frame
         // callback does not allocate, except for the first two pictures of a larger size.
-        // A busy list is sized at the next frame.
         let now = (shared.changed.load(Ordering::Acquire), shared.size.load(Ordering::Acquire));
-        if sized != Some(now)
-            && let Ok(list) = shared.readers.try_lock()
-        {
+        if sized != Some(now) {
+            let list = shared.readers.lock().map_err(|_| PlatformError::Failed("the camera capture could not start".into()))?;
             readers.reserve((list.len() + SPARE_READERS).saturating_sub(readers.len()));
             list.iter().for_each(|r| r.slot.prepare(now.1));
             sized = Some(now);
@@ -1688,10 +1690,10 @@ mod tests {
         assert_eq!((a.other_format(), b.other_format()), (None, None));
     }
 
-    /// The two spares of the slot `c` reads, which stay in the slot. Call it while the capture
+    /// The spares of the slot `c` reads, which stay in the slot. Call it while the capture
     /// thread waits for a frame.
-    fn spares(c: &CameraCapture) -> [(usize, *const u8); 2] {
-        let frames = [c.reader.slot.spare(), c.reader.slot.spare()];
+    fn spares(c: &CameraCapture) -> [(usize, *const u8); SPARE_FRAMES] {
+        let frames: [_; SPARE_FRAMES] = std::array::from_fn(|_| c.reader.slot.spare());
         frames.map(|f| {
             let spare = (f.data.capacity(), f.data.as_ptr());
             c.reader.slot.recycle(f);
@@ -1734,18 +1736,18 @@ mod tests {
         let first = Arc::new(Fake { list: vec![camera.clone()], ..Fake::new(rx) });
         let mut a = CameraCapture::open_with(first.clone(), &camera.key(), Some(GRAY)).unwrap();
         first.until_waiting(1);
-        assert_eq!(spares(&a).map(|(capacity, _)| capacity >= 8), [true; 2], "room for the open format before the first frame");
+        assert_eq!(spares(&a).map(|(capacity, _)| capacity >= 8), [true; SPARE_FRAMES], "room for the open format before the first frame");
         let (mut fa, mut fb) = (VideoFrame::default(), VideoFrame::default());
         let wide = CameraFormat { width: 8, ..GRAY };
         grab_after(&mut a, &tx, Step::Frame(vec![1; 8], wide), &mut fa).unwrap();
         first.until_waiting(2);
         let (mut b, _second) = second_capture(&camera, None);
-        assert_eq!(spares(&b).map(|(capacity, _)| capacity < 32), [true; 2], "one larger picture makes no larger buffers");
+        assert_eq!(spares(&b).map(|(capacity, _)| capacity < 32), [true; SPARE_FRAMES], "one larger picture makes no larger buffers");
         grab_after(&mut a, &tx, Step::Frame(vec![2; 8], wide), &mut fa).unwrap();
         first.until_waiting(3);
         grab_next(&mut b, &mut fb).unwrap();
         for c in [&a, &b] {
-            assert_eq!(spares(c).map(|(capacity, _)| capacity >= 32), [true; 2], "room for an 8 x 1 picture");
+            assert_eq!(spares(c).map(|(capacity, _)| capacity >= 32), [true; SPARE_FRAMES], "room for an 8 x 1 picture");
         }
     }
 
