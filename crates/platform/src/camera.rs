@@ -684,6 +684,8 @@ mod imp {
     use std::borrow::Cow;
     #[cfg(target_os = "linux")]
     use std::sync::Arc;
+    #[cfg(any(test, target_os = "macos"))]
+    use std::time::Duration;
 
     #[cfg(target_os = "linux")]
     use arc_swap::ArcSwapOption;
@@ -723,10 +725,9 @@ mod imp {
         CameraFormat { width: f.width(), height: f.height(), fps: f.frame_rate(), pixel: pixel(f.format()) }
     }
 
-    /// Whether the library reports the rate of an open camera. On Windows it gives the rate's
-    /// denominator instead, which is 1 for 30 frames per second. On macOS it can open a camera
-    /// faster than asked, and reports the faster rate.
-    const REPORTS_RATE: bool = !cfg!(windows);
+    /// The library reports the V4L2 rate. On Windows it reports the denominator instead, and on
+    /// macOS it reports the format's fastest supported rate rather than the active rate.
+    const REPORTS_RATE: bool = cfg!(target_os = "linux");
 
     /// The format an open camera streams in: the one the library reported, at the rate `asked`
     /// for when the library does not report the rate.
@@ -1130,6 +1131,8 @@ mod imp {
                         layout: layout(&index),
                         cam,
                         rows: Vec::new(),
+                        #[cfg(target_os = "macos")]
+                        cadence: CaptureCadence::default(),
                         #[cfg(windows)]
                         _com: com,
                     }) as Box<dyn CameraStream>)
@@ -1151,9 +1154,60 @@ mod imp {
         layout: Option<(usize, usize)>,
         /// The rows of a frame that needed reordering.
         rows: Vec<u8>,
+        #[cfg(target_os = "macos")]
+        cadence: CaptureCadence,
         /// Dropped after the camera, on the capture thread.
         #[cfg(windows)]
         _com: comedy::com::ComApartmentScope,
+    }
+
+    /// Estimate the active macOS cadence from capture timestamps. The camera library drops queued
+    /// frames when read, so require matching intervals before using a new rate.
+    #[cfg(any(test, target_os = "macos"))]
+    #[derive(Default)]
+    struct CaptureCadence {
+        last: Option<Duration>,
+        candidate: u32,
+        intervals: u8,
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    impl CaptureCadence {
+        fn rate(&mut self, timestamp: Option<Duration>) -> Option<u32> {
+            let previous = std::mem::replace(&mut self.last, timestamp);
+            let candidate = timestamp
+                .zip(previous)
+                .and_then(|(now, before)| now.checked_sub(before))
+                .and_then(|interval| {
+                    let nanos = interval.as_nanos();
+                    (1_000_000_000 + nanos / 2).checked_div(nanos)
+                })
+                .and_then(|rate| u32::try_from(rate).ok())
+                .filter(|rate| (1..=1000).contains(rate));
+
+            let Some(candidate) = candidate else {
+                self.intervals = 0;
+                return None;
+            };
+            if self.candidate.abs_diff(candidate) > 1 {
+                self.intervals = 0;
+            }
+            self.candidate = candidate;
+            self.intervals = self.intervals.saturating_add(1);
+            (self.intervals >= 3).then_some(candidate)
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn capture_rate_uses_sample_cadence_and_waits_after_a_dropped_frame() {
+        let mut cadence = CaptureCadence::default();
+        let times = [0, 8_333, 16_667, 25_000, 41_667, 50_000, 58_333, 66_667];
+        assert_eq!(times.map(|micros| cadence.rate(Some(Duration::from_micros(micros)))), [None, None, None, Some(120), None, None, None, Some(120)]);
+
+        assert_eq!(cadence.rate(None), None);
+        let times = [70_000, 103_333, 136_667, 170_000];
+        assert_eq!(times.map(|micros| cadence.rate(Some(Duration::from_micros(micros)))), [None, None, None, Some(30)]);
     }
 
     /// Media Foundation stores RGB frames last row first. The other encodings and the other
@@ -1163,6 +1217,8 @@ mod imp {
     impl CameraStream for Stream {
         fn next(&mut self, frame: &mut dyn FnMut(&[u8], CameraFormat)) -> Result<(), PlatformError> {
             let stopped = |e: nokhwa::NokhwaError| PlatformError::Message(message!("the camera stopped ({error})", error = e));
+            #[cfg(target_os = "macos")]
+            let cadence = &mut self.cadence;
             let Stream { cam, format, layout, rows, .. } = self;
             // On macOS the library queues every frame without a bound; `frame` takes one and drops
             // the rest, so a slow conversion does not let the queue grow. The frame carries the
@@ -1172,8 +1228,7 @@ mod imp {
             #[cfg(target_os = "macos")]
             {
                 let r = taken.resolution();
-                // The library reads the camera's format again with each frame.
-                let fps = cam.camera_format().frame_rate();
+                let fps = cadence.rate(taken.capture_timestamp()).unwrap_or(0);
                 *format = CameraFormat { width: r.width(), height: r.height(), fps, pixel: pixel(taken.source_frame_format()) };
             }
             #[cfg(target_os = "macos")]
