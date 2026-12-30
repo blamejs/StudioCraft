@@ -266,9 +266,11 @@ was opening it is dropped first, the waiting capture opens the camera itself. A 
 before its camera opens does not open it. The camera stays in the format the first capture opened
 it in. A capture that asked for another format reads the format the camera is open in, and the
 camera source gives the note "the camera is already open in another format" while it shows the
-picture. Every capture also gives the rate the camera streams at, an atomic the thread updates when
-a frame comes at a new rate. The source polls at that rate, or at its own format's rate until the
-camera streams. A source on the Default format polls at least 60 times a second, and as often as the
+picture. Every capture shares a frame rate that the capture thread updates when the backend gives
+it one. The Linux gray-camera path reads the driver's negotiated interval. On macOS, the library
+only reports the fastest rate the format supports. The capture thread estimates the rate from
+consistent sample timestamps, so one skipped picture does not change the rate. The source polls
+at the shared rate, or at its own format's rate until the camera streams. A source on the Default format polls at least 60 times a second, and as often as the
 camera streams when that is faster. A capture that asked for a format the camera did not
 offer when it was opened does not join it, and fails with the error it gives when it opens the
 camera itself. A failed stream
