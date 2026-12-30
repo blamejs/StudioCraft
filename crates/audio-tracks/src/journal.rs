@@ -163,12 +163,16 @@ impl Journal {
     /// Append `line`. It reaches the disk with the next [`Journal::sync`]. A write that fails
     /// part way, as on a full disk, is cut back, so the journal holds only whole lines and the
     /// next line starts on its own. The first `Rename` line changes the version in the `Start` line
-    /// to [`VERSION`] before it is written.
+    /// to [`VERSION`] once the line has been appended.
     pub fn write(&mut self, line: &Line) -> std::io::Result<()> {
         let mut text = serde_json::to_string(line).map_err(std::io::Error::other)?;
         text.push('\n');
-        let versioned = if matches!(line, Line::Rename { .. }) { self.write_version() } else { Ok(()) };
-        match versioned.and_then(|()| self.write_bytes(text.as_bytes())) {
+        match self.write_bytes(text.as_bytes()).and_then(|()| {
+            if matches!(line, Line::Rename { .. }) {
+                self.write_version()?;
+            }
+            Ok(())
+        }) {
             Ok(()) => {
                 self.len += text.len() as u64;
                 Ok(())
@@ -454,9 +458,10 @@ mod tests {
         j.write(&marker).unwrap();
         j.release().unwrap();
         assert_eq!(read(&dir).unwrap(), [start(1), marker.clone()], "a journal without a rename keeps version 1");
-        // The disk is full at the rename: the lines written next still follow the marker.
+        // An interrupted first rename leaves both the journal version and complete lines intact.
         j.fail_after = Some(3);
         assert!(j.write(&rename("Lost")).is_err());
+        assert_eq!(read(&dir).unwrap(), [start(1), marker.clone()], "a failed first rename keeps version 1");
         j.write(&rename("Kickoff")).unwrap();
         j.write(&rename("Opening goal")).unwrap();
         // A version change that fails leaves the file's position in the start line.
