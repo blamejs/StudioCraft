@@ -235,6 +235,11 @@ fn a_path_in_an_error_reads_left_to_right() {
     let marked = tmsg!("ffmpeg at {path} was not found", path = craft_i18n::ltr(path));
     assert_eq!(marked.shown_in(&I18N, Lang::EN), wanted);
     assert_eq!(marked.english(), format!("ffmpeg at {path} was not found"));
+    // The folder and the session file of audio tracks are paths too.
+    let folder = studiocraft_media::message!("Audio tracks saved in {folder}", folder = path);
+    assert_eq!(Msg::from(folder).shown_in(&I18N, Lang::EN), format!("Audio tracks saved in \u{2066}{path}\u{2069}"));
+    let session = studiocraft_media::message!("Audio tracks opened in the audio editor: {session}", session = path);
+    assert_eq!(Msg::from(session).shown_in(&I18N, Lang::EN), format!("Audio tracks opened in the audio editor: \u{2066}{path}\u{2069}"));
 }
 
 #[test]
