@@ -823,6 +823,14 @@ impl Default for RecordingMarkers {
     }
 }
 
+#[cfg(test)]
+impl RecordingMarkers {
+    /// The running session, for a test that keeps a marker in it by hand.
+    pub(crate) fn session_mut(&mut self) -> &mut MarkerSession {
+        &mut self.session
+    }
+}
+
 /// The ended outputs of `list` that `ready` finds ready, taken out of it. A list without one is
 /// left as it is, so a tick allocates nothing.
 fn take_ready(list: &mut Vec<Ended>, ready: impl Fn(&Ended) -> bool) -> Vec<Ended> {
@@ -1014,8 +1022,9 @@ impl Studio {
         let recording = rename_in(&m.in_recording, m.recording);
         let stream_copy = rename_in(&m.in_copy, m.stream_copy);
         let audio_tracks = match (&m.in_take, m.audio_tracks) {
-            // A running take holds the name it was given; an ended take's file is checked.
-            (Some(t), Some(seconds)) if t.name == name && !t.markers.ended() => Placed::Kept(seconds),
+            // A running take holds the name it was given, unless its session will not list the
+            // marker; an ended take's file is checked.
+            (Some(t), Some(seconds)) if t.name == name && !t.markers.ended() && t.markers.lists(t.number) => Placed::Kept(seconds),
             (Some(t), Some(seconds)) => match t.markers.rename(t.number, &t.name, &name) {
                 Ok(()) => Placed::Kept(seconds),
                 Err(e) => Placed::Failed(e.to_string()),
