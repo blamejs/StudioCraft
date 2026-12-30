@@ -36,7 +36,7 @@ field to `false` in `mechanics.json`.
 | Wait before a failed camera is opened again | 2 s | `sources::camera::REOPEN` | estimated |
 | How often an open Properties window looks for devices plugged in or out when the system sends no notices of them | 3 s | `ui-egui::forms::WATCH` | estimated |
 | Time without a new camera frame before the camera counts as lost | 5 s | `sources::camera::STALL` | estimated |
-| Camera polling rate when no format is chosen | 60 per second | `sources::camera::DEFAULT_FPS` | estimated |
+| Lowest camera polling rate when no format is chosen | 60 per second | `sources::camera::DEFAULT_FPS` | estimated |
 | Crop and pad edges and area | 0 px each (the whole source) | `sources::filters::CropPad` | estimated |
 | Color key similarity and smoothness | 400 and 80 (1 to 1000, thousandths of RGB distance) | `sources::filters::ColorKey` | estimated |
 | Color key default key color | #00ff00 | `sources::filters::COLOR_KEY_DEFAULT` | estimated |

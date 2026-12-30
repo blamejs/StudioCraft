@@ -12,7 +12,7 @@
 //! On Windows and Linux a [`Watch`] tells when a camera is plugged in or out ([`watch`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use studiocraft_media::message;
@@ -279,6 +279,7 @@ impl Capturing {
             changed: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             opened: OnceLock::new(),
+            fps: AtomicU32::new(0),
         });
         cameras.open.push((key, Arc::clone(&shared)));
         let _ = reader.capture.set(Arc::clone(&shared));
@@ -426,9 +427,19 @@ struct Shared {
     stop: AtomicBool,
     /// How the camera was opened, set once it streams.
     opened: OnceLock<Opened>,
+    /// The frame rate the camera last gave, with its open format or with a frame; 0 while it is
+    /// not known.
+    fps: AtomicU32,
 }
 
 impl Shared {
+    /// Keep the frame rate of `format`; one that gives no rate leaves the last known rate.
+    fn keep_rate(&self, format: CameraFormat) {
+        if format.fps > 0 {
+            self.fps.store(format.fps, Ordering::Release);
+        }
+    }
+
     /// Add `reader`; `Err` when the list cannot be locked.
     fn join(&self, reader: &Arc<Reader>) -> Result<(), ()> {
         self.readers.lock().map_err(|_| ())?.push(Arc::clone(reader));
@@ -516,6 +527,14 @@ impl CameraCapture {
         self.reader.wanted.filter(|w| *w != open).map(|_| open)
     }
 
+    /// The frames per second the camera streams at, whatever format this capture asked for. It
+    /// follows a camera that changes its rate while it streams. `None` until the camera streams,
+    /// and while it has given no rate.
+    pub fn fps(&self) -> Option<u32> {
+        let fps = self.reader.capture.get()?.fps.load(Ordering::Acquire);
+        (fps > 0).then_some(fps)
+    }
+
     /// The camera the capture chose from the system's list, once its thread has listed the
     /// cameras: the camera that is unplugged when this one is no longer listed.
     pub fn camera(&self) -> Option<&CameraInfo> {
@@ -595,6 +614,7 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
         if shared.stop.load(Ordering::Acquire) {
             return Ok(());
         }
+        shared.keep_rate(format);
         let _ = shared.opened.set(Opened { format, offered });
         drop(cameras);
         done.notify_all();
@@ -613,6 +633,7 @@ fn stream(backend: &dyn CameraBackend, camera: &CameraInfo, format: Option<Camer
             sized = Some(changed);
         }
         stream.next(&mut |bytes, format| {
+            shared.keep_rate(format);
             // Read when the frame arrives, so a reader that joined during the wait gets it. The
             // list is read without waiting and only when it fits: otherwise this frame goes to
             // the readers read before, and the next frame takes the new list.
@@ -663,6 +684,8 @@ mod imp {
     use std::borrow::Cow;
     #[cfg(target_os = "linux")]
     use std::sync::Arc;
+    #[cfg(any(test, target_os = "macos"))]
+    use std::time::Duration;
 
     #[cfg(target_os = "linux")]
     use arc_swap::ArcSwapOption;
@@ -700,6 +723,16 @@ mod imp {
 
     fn ours(f: &nokhwa::utils::CameraFormat) -> CameraFormat {
         CameraFormat { width: f.width(), height: f.height(), fps: f.frame_rate(), pixel: pixel(f.format()) }
+    }
+
+    /// The library reports the V4L2 rate. On Windows it reports the denominator instead, and on
+    /// macOS it reports the format's fastest supported rate rather than the active rate.
+    const REPORTS_RATE: bool = cfg!(target_os = "linux");
+
+    /// The format an open camera streams in: the one the library reported, at the rate `asked`
+    /// for when the library does not report the rate.
+    pub(super) fn streams_in(reported: CameraFormat, asked: CameraFormat, reports_rate: bool) -> CameraFormat {
+        if reports_rate { reported } else { CameraFormat { fps: asked.fps, ..reported } }
     }
 
     /// COM for the calling thread, in a single-threaded apartment as the camera library sets up
@@ -1094,10 +1127,12 @@ mod imp {
                     let mut cam = opened(index.clone(), RequestedFormatType::Exact(exact))?;
                     cam.open_stream().map_err(|e| PlatformError::Message(message!("the camera could not start ({error})", error = e)))?;
                     Ok(Box::new(Stream {
-                        format: ours(&cam.camera_format()),
+                        format: streams_in(ours(&cam.camera_format()), format, REPORTS_RATE),
                         layout: layout(&index),
                         cam,
                         rows: Vec::new(),
+                        #[cfg(target_os = "macos")]
+                        cadence: CaptureCadence::default(),
                         #[cfg(windows)]
                         _com: com,
                     }) as Box<dyn CameraStream>)
@@ -1119,9 +1154,60 @@ mod imp {
         layout: Option<(usize, usize)>,
         /// The rows of a frame that needed reordering.
         rows: Vec<u8>,
+        #[cfg(target_os = "macos")]
+        cadence: CaptureCadence,
         /// Dropped after the camera, on the capture thread.
         #[cfg(windows)]
         _com: comedy::com::ComApartmentScope,
+    }
+
+    /// Estimate the active macOS cadence from capture timestamps. The camera library drops queued
+    /// frames when read, so require matching intervals before using a new rate.
+    #[cfg(any(test, target_os = "macos"))]
+    #[derive(Default)]
+    struct CaptureCadence {
+        last: Option<Duration>,
+        candidate: u32,
+        intervals: u8,
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    impl CaptureCadence {
+        fn rate(&mut self, timestamp: Option<Duration>) -> Option<u32> {
+            let previous = std::mem::replace(&mut self.last, timestamp);
+            let candidate = timestamp
+                .zip(previous)
+                .and_then(|(now, before)| now.checked_sub(before))
+                .and_then(|interval| {
+                    let nanos = interval.as_nanos();
+                    (1_000_000_000 + nanos / 2).checked_div(nanos)
+                })
+                .and_then(|rate| u32::try_from(rate).ok())
+                .filter(|rate| (1..=1000).contains(rate));
+
+            let Some(candidate) = candidate else {
+                self.intervals = 0;
+                return None;
+            };
+            if self.candidate.abs_diff(candidate) > 1 {
+                self.intervals = 0;
+            }
+            self.candidate = candidate;
+            self.intervals = self.intervals.saturating_add(1);
+            (self.intervals >= 3).then_some(candidate)
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn capture_rate_uses_sample_cadence_and_waits_after_a_dropped_frame() {
+        let mut cadence = CaptureCadence::default();
+        let times = [0, 8_333, 16_667, 25_000, 41_667, 50_000, 58_333, 66_667];
+        assert_eq!(times.map(|micros| cadence.rate(Some(Duration::from_micros(micros)))), [None, None, None, Some(120), None, None, None, Some(120)]);
+
+        assert_eq!(cadence.rate(None), None);
+        let times = [70_000, 103_333, 136_667, 170_000];
+        assert_eq!(times.map(|micros| cadence.rate(Some(Duration::from_micros(micros)))), [None, None, None, Some(30)]);
     }
 
     /// Media Foundation stores RGB frames last row first. The other encodings and the other
@@ -1131,6 +1217,8 @@ mod imp {
     impl CameraStream for Stream {
         fn next(&mut self, frame: &mut dyn FnMut(&[u8], CameraFormat)) -> Result<(), PlatformError> {
             let stopped = |e: nokhwa::NokhwaError| PlatformError::Message(message!("the camera stopped ({error})", error = e));
+            #[cfg(target_os = "macos")]
+            let cadence = &mut self.cadence;
             let Stream { cam, format, layout, rows, .. } = self;
             // On macOS the library queues every frame without a bound; `frame` takes one and drops
             // the rest, so a slow conversion does not let the queue grow. The frame carries the
@@ -1140,7 +1228,8 @@ mod imp {
             #[cfg(target_os = "macos")]
             {
                 let r = taken.resolution();
-                *format = CameraFormat { width: r.width(), height: r.height(), pixel: pixel(taken.source_frame_format()), ..*format };
+                let fps = cadence.rate(taken.capture_timestamp()).unwrap_or(0);
+                *format = CameraFormat { width: r.width(), height: r.height(), fps, pixel: pixel(taken.source_frame_format()) };
             }
             #[cfg(target_os = "macos")]
             let bytes: Cow<'_, [u8]> = Cow::Borrowed(taken.buffer());
@@ -1231,6 +1320,15 @@ mod tests {
         assert_eq!(imp::with_gray(unopened(), vec![gray]), Ok(vec![gray]), "the library cannot open it; its gray formats are listed");
         assert_eq!(imp::with_gray(Ok(vec![gray, HD]), vec![gray]), Ok(vec![HD, gray]), "listed once, largest first");
         assert_eq!(imp::with_gray(unopened(), Vec::new()), unopened(), "a camera with nothing to list is an error");
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn an_open_camera_streams_at_the_rate_reported_or_the_rate_asked_for() {
+        let wide = CameraFormat { width: 1920, height: 1080, fps: 1, ..HD };
+        assert_eq!(imp::streams_in(wide, HD, false), CameraFormat { fps: 30, ..wide }, "the 1 is not a rate");
+        let fast = CameraFormat { fps: 60, ..HD };
+        assert_eq!(imp::streams_in(fast, HD, true), fast, "opened faster than asked");
     }
 
     #[test]
@@ -1764,6 +1862,26 @@ mod tests {
         grab_next(&mut b, &mut fb).unwrap();
         assert_eq!((fb.width, fb.height), (2, 1), "frames come in the open format");
         assert_eq!(first.opened.lock().unwrap().as_slice(), &[(camera, GRAY)]);
+    }
+
+    #[test]
+    fn every_capture_of_a_camera_gives_the_rate_it_streams_at() {
+        let camera = cam("Shared camera", "frame-rate");
+        let fast = CameraFormat { fps: 120, ..GRAY };
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(Fake { list: vec![camera.clone()], formats: Ok(vec![HD, GRAY, fast]), ..Fake::new(rx) });
+        let mut a = CameraCapture::open_with(first, &camera.key(), Some(fast)).unwrap();
+        let mut f = VideoFrame::default();
+        // The camera gives no rate with its frames: the rate it was opened at stands.
+        grab_after(&mut a, &tx, Step::Frame(vec![1, 2], CameraFormat { fps: 0, ..fast }), &mut f).unwrap();
+        let (b, _second) = second_capture(&camera, None);
+        let (c, _third) = second_capture(&camera, Some(HD));
+        assert_eq!([a.fps(), b.fps(), c.fps()], [Some(120); 3], "a capture that chose no format gives the rate too");
+        assert_eq!(b.other_format(), None, "and is not told of another format");
+        // The camera slows down after the others joined.
+        grab_after(&mut a, &tx, Step::Frame(vec![3, 4], CameraFormat { fps: 24, ..fast }), &mut f).unwrap();
+        assert_eq!([a.fps(), b.fps(), c.fps()], [Some(24); 3]);
+        assert_eq!(CameraCapture { reader: Arc::new(Reader::new(None)) }.fps(), None, "no rate before the camera streams");
     }
 
     /// What a capture of `camera`, which another capture streams, gives when it asks for `format`:
