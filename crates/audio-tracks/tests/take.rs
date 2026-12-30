@@ -1359,6 +1359,32 @@ fn a_marker_of_a_repaired_take_is_renamed_in_the_session_repair_wrote() {
 }
 
 #[test]
+fn a_discarded_takes_marker_cannot_rename_one_in_the_reused_folder() {
+    let recording = scratch("discarded-marker").parent().and_then(Path::parent).unwrap().to_path_buf();
+    let start = || {
+        let disk = DiskConfig { folder_stem: Some("Show".into()), ..config(&recording) };
+        Take::start(TakeConfig { disk, buffer_mib: 1 }, vec![spec(1, "Mic")]).unwrap()
+    };
+    let take = start();
+    let markers = take.markers().clone();
+    let number = markers.add_numbered(7, "Goal").unwrap();
+    take.discard();
+    let discarded = take.join();
+    assert_eq!((discarded.state(), discarded.session()), (Some(State::Done), None));
+
+    let later = start();
+    assert_eq!(later.markers().add_numbered(7, "Goal"), Ok(number));
+    let later = later.join();
+    assert_eq!(discarded.dir(), later.dir(), "the next take reused the folder");
+    let session = session_at(later.session().unwrap());
+    assert_eq!(session.markers[0].name, "Goal");
+    assert_eq!(markers.rename(number, "Goal", "Kickoff"), Err(RenameError::NoSession));
+    let session = session_at(later.session().unwrap());
+    assert_eq!(session.markers[0].name, "Goal");
+    let _ = std::fs::remove_dir_all(&recording);
+}
+
+#[test]
 fn a_marker_of_a_take_in_a_folder_it_did_not_make_is_renamed_in_no_file() {
     let dir = scratch("rename-direct");
     let take = Take::start(TakeConfig { disk: config(&dir), buffer_mib: 1 }, vec![spec(1, "Mic")]).unwrap();

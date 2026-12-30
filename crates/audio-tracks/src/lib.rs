@@ -116,6 +116,8 @@ pub struct Status {
     low_space: AtomicBool,
     track_limit: AtomicBool,
     ready: AtomicBool,
+    /// Set before the disk thread removes a discarded take's files.
+    discarded: AtomicBool,
     /// The take's `Audio Files` folder, once the disk thread has made it.
     dir: OnceLock<PathBuf>,
     /// The take's session file, once the disk thread has written the full one.
@@ -582,6 +584,7 @@ fn disk_loop(
         }
         if ended {
             if w.discarded() {
+                status.discarded.store(true, Ordering::Release);
                 w.discard_files();
             } else if let Some(path) = w.session() {
                 let _ = status.session.set(path.to_path_buf());

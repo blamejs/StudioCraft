@@ -287,6 +287,9 @@ impl TakeMarkers {
     /// The session file of the take, which has ended: the one the take wrote, or the one repair
     /// wrote for a take that did not finish. Reads the take's journal when the take wrote none.
     fn ended_session(&self) -> Result<std::path::PathBuf, RenameError> {
+        if self.status.discarded.load(Ordering::Acquire) {
+            return Err(RenameError::NoSession);
+        }
         if let Some(session) = self.status.session() {
             return Ok(session.to_path_buf());
         }
