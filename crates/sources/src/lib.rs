@@ -408,10 +408,14 @@ impl AudioFeed {
             pending.push_back(block);
         });
         if self.drift.is_some() {
-            self.keep_step(queued, frames_before, now);
-        }
-        if let Some(drift) = &self.drift {
-            self.stats.drift_held_ms.store((drift.held * 1000.0) as i64, Ordering::Relaxed);
+            let adjusted = self.reblocker.take_adjusted();
+            let held = self.keep_step(queued, frames_before, now, adjusted);
+            self.stats.drift_held_ms.store((held * 1000.0) as i64, Ordering::Relaxed);
+            if adjusted != 0 {
+                // The watch reads the counter before the held pace. Publish the pace first.
+                let counter = if adjusted < 0 { &self.stats.drift_drops } else { &self.stats.drift_inserts };
+                counter.fetch_add(1, Ordering::Release);
+            }
         }
         let step = Tick::from_units(BLOCK_FRAMES as i64, i64::from(SAMPLE_RATE));
         let last = self.pending.len().saturating_sub(1);
@@ -424,24 +428,19 @@ impl AudioFeed {
 
     /// Measure the queue for this push's blocks and steer the ratio. `queued` blocks waited before
     /// the push and the reblocker held `frames_before` frames.
-    fn keep_step(&mut self, queued: usize, frames_before: usize, now: Tick) {
-        let Some(drift) = self.drift.as_mut() else { return };
+    fn keep_step(&mut self, queued: usize, frames_before: usize, now: Tick, adjusted: i32) -> f64 {
+        let Some(drift) = self.drift.as_mut() else { return 0.0 };
         let block = BLOCK_FRAMES as f64;
-        let adjusted = self.reblocker.take_adjusted();
-        if adjusted != 0 {
-            let counter = if adjusted < 0 { &self.stats.drift_drops } else { &self.stats.drift_inserts };
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
         // A held queue reads as empty while the mixer reads none of it, so it is not measured.
         if self.audio.is_held() {
             drift.measured = None;
             self.reblocker.adjust(0);
-            return;
+            return drift.held;
         }
         if queued > DRIFT_UNREAD_BLOCKS {
             drift.measured = None;
             self.reblocker.adjust(0);
-            return;
+            return drift.held;
         }
         // A device that sent nothing for longer than a step starts again at the target, as when the
         // mixer starts reading.
@@ -481,6 +480,7 @@ impl AudioFeed {
             _ => 0,
         };
         self.reblocker.adjust(run);
+        drift.held
     }
 }
 

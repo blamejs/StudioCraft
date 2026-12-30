@@ -59,7 +59,7 @@ impl DriftWatch {
 
     /// The runs the feed dropped and inserted.
     pub(crate) fn counts(&self) -> (u64, u64) {
-        (self.stats.drift_drops.load(Ordering::Relaxed), self.stats.drift_inserts.load(Ordering::Relaxed))
+        (self.stats.drift_drops.load(Ordering::Acquire), self.stats.drift_inserts.load(Ordering::Acquire))
     }
 
     /// One check of the feed's counters.

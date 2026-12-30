@@ -265,9 +265,10 @@ chosen. `app_audio.status` returns `support` (`supported`, `reason` and `permiss
 `app`, `pid`, `state`, `packets`, `discontinuities`, `dropped_blocks`, `pool_exhausted`,
 `drift_drops` and `drift_inserts`. `discontinuities` counts the packets the
 system marked as following lost audio. `drift_drops` and `drift_inserts` count the short runs of
-audio dropped and inserted to keep a capture in step with the mix when the device the application
-plays on runs more than 0.1% fast or slow ([Audio](features.md#audio)). `state` is `starting` while the system activates the capture, `started` once the
-stream runs and before audio arrives, then `running`, `failed` or `ended`. A capture whose owner let
+audio dropped and inserted to keep a capture in step with the mix. They can grow when the device
+runs more than 0.1% fast or slow, or when a capture loses or gains audio at once
+([Audio](features.md#audio)). `state` is `starting` while the system activates the capture, `started`
+once the stream runs and before audio arrives, then `running`, `failed` or `ended`. A capture whose owner let
 go of it while it was stuck in a system call is not listed and does not count against
 `max_captures`; while 8 such captures are still stuck, no new capture starts. When the system
 cannot capture one application, `supported` is `false` and `error`

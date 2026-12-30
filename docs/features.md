@@ -323,9 +323,10 @@ more. Callbacks that arrive late and pauses in the device's audio make that long
 0.11% off or less may never get the note when they come about once a minute or more often. A device
 that loses or gains audio once, or twice more than half a minute apart, gets runs without the
 note, unless its clock is already 0.095% or more off in the same direction. The note goes away
-five minutes after the last run, not counting runs for audio lost or gained since, or once the
-device has kept up a pace past the opposite limit for up to a minute and a half. The note gives only the direction; the log records how many
-runs the source has dropped and inserted, at most once a minute. A device opened again starts both
+after five minutes without a run in the same direction while the device's held pace is at least
+30 seconds. This can include a run from later audio loss or gain. The note also goes away when
+the held pace changes direction. The note gives only the direction. The log records how many runs
+the source has dropped and inserted, at most once a minute. A device opened again starts both
 counts at zero. For application audio capture, the device is the one the application plays on, a new
 capture of the application starts both counts at zero, and `app_audio.status` reports them.
 
