@@ -13,6 +13,7 @@ struct Clicks {
     count: u32,
     pos: Pos2,
     time: f64,
+    frame: u64,
 }
 
 /// A press of the primary button on `widget`, held at the end of a frame, that could still become a
@@ -52,15 +53,17 @@ pub fn double_clicked(r: &Response) -> bool {
     if !r.ctx.input(|i| i.pointer.any_click()) {
         return false;
     }
-    let last = r.ctx.data(|d| d.get_temp::<Clicks>(key)).filter(|c| c.widget == widget);
+    let frame = r.ctx.cumulative_frame_nr();
+    let last = r.ctx.data(|d| d.get_temp::<Clicks>(key));
     // `clicked_by` is also true for Enter, Space and a screen reader's click, which
     // `button_clicked` leaves out.
     if !r.clicked_by(PointerButton::Primary) || !r.ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary)) {
-        if last.is_some() {
+        if last.is_some_and(|clicks| clicks.frame != frame) {
             r.ctx.data_mut(|d| d.remove::<Clicks>(key));
         }
         return false;
     }
+    let last = last.filter(|clicks| clicks.widget == widget && clicks.frame != frame);
     let options = r.ctx.options(|o| o.input_options);
     let (delay, dist) = (options.max_double_click_delay, options.max_click_dist);
     let (clicks, held, double) = r.ctx.input(|i| {
@@ -101,7 +104,7 @@ pub fn double_clicked(r: &Response) -> bool {
         // A press after the last release: `is_pointer_button_down_on` is false in a frame with a
         // release.
         let held = press.filter(|(_, click)| *click).map(|(at, _)| Held { widget, at, start: i.time });
-        (run.map(|(count, pos)| Clicks { widget, count, pos, time: i.time }), held, double)
+        (run.map(|(count, pos)| Clicks { widget, count, pos, time: i.time, frame }), held, double)
     });
     r.ctx.data_mut(|d| {
         match clicks {
@@ -180,6 +183,11 @@ mod tests {
     fn a_first_click_on_another_widget_does_not_count() {
         // The second widget takes the first one's place, and egui finds it there from the next frame on.
         assert_eq!(frames(&[(1.0, "a", click(PRIMARY)), (1.0625, "b", vec![]), (1.125, "b", click(PRIMARY))]), [false, false, false]);
+    }
+
+    #[test]
+    fn an_intervening_click_breaks_the_pair_when_the_first_widget_is_absent() {
+        assert_eq!(frames(&[(1.0, "a", click(PRIMARY)), (1.0625, "b", click(MIDDLE)), (1.125, "a", click(PRIMARY))]), [false, false, false]);
     }
 
     #[test]
