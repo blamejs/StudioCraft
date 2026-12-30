@@ -2,7 +2,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use studiocraft_media::Tick;
@@ -269,26 +269,6 @@ fn job(program: PathBuf, rate: RateControl) -> OutputJob {
     }
 }
 
-// As in the stream tests, a channel guard prevents a failed external process from hanging
-// the suite. Real queue and output status determine success.
-const FEED_GUARD: Duration = Duration::from_secs(60);
-
-/// The watcher exits when work finishes, or asks the caller to cancel a stalled output.
-fn guard_feed<T>(work: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
-    std::thread::scope(|scope| {
-        let (finished, completion) = channel::<()>();
-        let (cancel, cancelled) = channel::<()>();
-        scope.spawn(move || {
-            if completion.recv_timeout(FEED_GUARD) == Err(RecvTimeoutError::Timeout) {
-                let _ = cancel.send(());
-            }
-        });
-        let result = work(&|| cancelled.try_recv() == Ok(()));
-        let _ = finished.send(());
-        result
-    })
-}
-
 /// Waits for the queue or status to advance, returning control to the output owner on failure.
 fn wait_until(out: &dyn OutputInstance, cancelled: &dyn Fn() -> bool, ready: impl Fn() -> bool) -> Result<(), String> {
     while !ready() {
@@ -354,11 +334,11 @@ fn feed(out: &mut dyn OutputInstance, seconds: f64) {
 /// [`feed`] with a tone of peak `levels[k]` on audio stream `k`. A stream with a level of 0,
 /// or past the end of `levels`, gets no blocks.
 fn feed_levels(out: &mut dyn OutputInstance, seconds: f64, levels: &[f32]) {
-    let result = guard_feed(|cancelled| feed_queues(out, seconds, levels, cancelled));
+    let result = feed_queues(out, seconds, levels);
     finish_feed_on_error(out, result);
 }
 
-fn feed_queues(out: &dyn OutputInstance, seconds: f64, levels: &[f32], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+fn feed_queues(out: &dyn OutputInstance, seconds: f64, levels: &[f32]) -> Result<(), String> {
     let frames = Pool::new(8, VideoFrame::default);
     let blocks = block_pool();
     let (video, audio) = (out.video(), out.audio_streams());
@@ -371,7 +351,7 @@ fn feed_queues(out: &dyn OutputInstance, seconds: f64, levels: &[f32], cancelled
             block.samples.clear();
             block.samples.extend((0..BLOCK_SAMPLES).map(|i| ((i as f32) * 0.05).sin() * level));
             block.pts = tick_of(Duration::from_secs_f64(t));
-            wait_until(out, cancelled, || queue.len() < queue.capacity())?;
+            wait_until(out, &|| false, || queue.len() < queue.capacity())?;
             queue.push(block);
         }
         while (sent_frames as f64) / 10.0 <= t {
@@ -379,7 +359,7 @@ fn feed_queues(out: &dyn OutputInstance, seconds: f64, levels: &[f32], cancelled
             assert!(f.reshape(64, 48, PixelFormat::Nv12));
             f.data.fill(128);
             f.pts = tick_of(Duration::from_secs_f64(sent_frames as f64 / 10.0));
-            wait_until(out, cancelled, || video.len() < video.capacity())?;
+            wait_until(out, &|| false, || video.len() < video.capacity())?;
             video.push(Arc::new(f));
             sent_frames += 1;
         }
@@ -451,7 +431,7 @@ fn an_ffmpeg_recording_is_running_once_audio_is_written_to_its_pipe() {
     block.samples.resize(32, 0.0);
     block.pts = Tick(0);
     out.audio().push(block);
-    let running = guard_feed(|cancelled| wait_until(out.as_ref(), cancelled, || out.status() == OutputStatus::Running));
+    let running = wait_until(out.as_ref(), &|| false, || out.status() == OutputStatus::Running);
     finish_feed_on_error(out.as_mut(), running);
     // ffmpeg may report that it got no picture.
     let _ = out.stop();
