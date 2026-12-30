@@ -505,6 +505,7 @@ impl Headless {
                 let enabled = match s.id {
                     "edit.undo" => engine.undo_label().is_some(),
                     "edit.redo" => engine.redo_label().is_some(),
+                    "studio.transition" => engine.can_transition(),
                     // Without permission only the toggle of a running output runs, and it stops it.
                     "stream.start" | "stream.toggle" if !self.options.allow_streaming => {
                         s.id == "stream.toggle" && self.running(OutputKind::Streaming)

@@ -428,6 +428,7 @@
 	Pristine (large files)	최고 품질 (큰 파일)
 	Rename Profile	프로필 이름 바꾸기
 	Rename Scene Collection	장면 모음 이름 바꾸기
+	Rename Source	소스 이름 바꾸기
 	Unlock	잠금 해제
 	Unmute	음소거 해제
 	Automatic (fastest)	자동 (가장 빠름)
@@ -695,5 +696,8 @@ menu	Transform	변형
 @msg	the countdown text needs {time} where the remaining time goes	카운트다운 텍스트에는 남은 시간이 들어갈 자리에 {time}이(가) 있어야 합니다
 @msg	the countdown text holds {time} more than once	카운트다운 텍스트에 {time}이(가) 두 번 이상 있습니다
 @msg	the countdown text is longer than 200 characters	카운트다운 텍스트가 200자를 넘습니다
+	The profile's stream key	프로필의 스트림 키
+	A key for this session only	이번 세션에만 쓰는 키
+@msg	Live captions stopped: {error}	실시간 자막이 중지되었습니다: {error}
 	Filter delay	필터 지연
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	이 소스의 오디오 필터가 소리를 48kHz에서 {frames}샘플만큼 지연시킵니다

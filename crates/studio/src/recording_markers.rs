@@ -810,6 +810,14 @@ impl Default for RecordingMarkers {
     }
 }
 
+#[cfg(test)]
+impl RecordingMarkers {
+    /// The running session, for a test that keeps a marker in it by hand.
+    pub(crate) fn session_mut(&mut self) -> &mut MarkerSession {
+        &mut self.session
+    }
+}
+
 /// The ended outputs of `list` that `ready` finds ready, taken out of it. A list without one is
 /// left as it is, so a tick allocates nothing.
 fn take_ready(list: &mut Vec<Ended>, ready: impl Fn(&Ended) -> bool) -> Vec<Ended> {

@@ -16,9 +16,26 @@ use craft_face_track::models::{self, ModelInfo};
 use craft_speech::SpeechError;
 use craft_speech::models::ModelFile;
 use serde_json::{Value, json};
+use studiocraft_media::message;
+use studiocraft_media::message::Message;
 
+use crate::captions::speech_message;
 use crate::model_jobs::Held;
 use crate::{Notice, Studio, StudioError};
+
+/// `e` as a message the interface translates. What a variant holds is translated only when it is a
+/// fixed text with a row of its own.
+fn face_message(e: craft_face_track::Error) -> Message {
+    use craft_face_track::Error;
+    match e {
+        Error::Bundle(why) => message!("the face tracking model could not be read: {error}").with("error", Message::plain(why)),
+        Error::Model(why) => message!("the face tracking model could not run: {error}").with("error", Message::plain(why)),
+        Error::Frame(why) => message!("the camera picture is not usable: {error}").with("error", Message::plain(why)),
+        Error::Threads(why) => Message::plain(why),
+        Error::Install(why) => message!("the face tracking model could not be installed: {error}").with("error", Message::plain(why)),
+        Error::Canceled => Message::plain(e.to_string()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -39,7 +56,7 @@ impl Kind {
 enum End {
     Done,
     Canceled,
-    Failed(String),
+    Failed(Message),
 }
 
 /// A download or install that runs.
@@ -56,7 +73,7 @@ pub(crate) struct FaceModels {
     catalog: &'static [ModelInfo],
     job: Option<Job>,
     /// Why the last download or install failed, kept until the next one starts.
-    failure: Option<String>,
+    failure: Option<Message>,
 }
 
 impl Default for FaceModels {
@@ -73,7 +90,9 @@ impl Studio {
             Some(id) => models::find_in(catalog, id),
             None => models::find_in(catalog, models::DEFAULT_MODEL).or_else(|| catalog.first()),
         };
-        found.copied().ok_or_else(|| StudioError::Output(format!("there is no face tracking model `{}`", id.unwrap_or(models::DEFAULT_MODEL))))
+        found
+            .copied()
+            .ok_or_else(|| StudioError::Message(message!("there is no face tracking model `{id}`", id = id.unwrap_or(models::DEFAULT_MODEL))))
     }
 
     /// The folder and the file of face tracking model `model`, or of the default model when none
@@ -84,13 +103,10 @@ impl Studio {
 
     fn face_job_free(&self) -> Result<(), StudioError> {
         match &self.face_models.job {
-            Some(j) => {
-                let doing = match j.kind {
-                    Kind::Download => "downloaded",
-                    Kind::Install => "installed",
-                };
-                Err(StudioError::Output(format!("the face tracking model `{}` is already being {doing}", j.model.id)))
-            }
+            Some(j) => Err(StudioError::Message(match j.kind {
+                Kind::Download => message!("the face tracking model `{id}` is already being downloaded", id = j.model.id),
+                Kind::Install => message!("the face tracking model `{id}` is already being installed", id = j.model.id),
+            })),
             None => Ok(()),
         }
     }
@@ -103,9 +119,9 @@ impl Studio {
     ) -> Result<(), StudioError> {
         // The worker holds the model's folder until it ends, even after its studio has closed.
         let held = Held::take(&models::model_dir(self.models_dir(), &model)).ok_or_else(|| {
-            StudioError::Output(format!(
-                "an earlier download or install of the face tracking model `{}` has not ended yet; try again shortly",
-                model.id
+            StudioError::Message(message!(
+                "an earlier download or install of the face tracking model `{id}` has not ended yet; try again shortly",
+                id = model.id
             ))
         })?;
         let (cancel, done, total) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(model.size)));
@@ -117,7 +133,12 @@ impl Studio {
                 drop(held);
                 end
             })
-            .map_err(|e| StudioError::Output(format!("the {} could not start: {e}", kind.text())))?;
+            .map_err(|e| {
+                StudioError::Message(match kind {
+                    Kind::Download => message!("the download could not start: {error}", error = e),
+                    Kind::Install => message!("the install could not start: {error}", error = e),
+                })
+            })?;
         self.face_models.failure = None;
         self.face_models.job = Some(Job { kind, model, cancel, done, total, handle });
         Ok(())
@@ -137,7 +158,7 @@ impl Studio {
             }) {
                 Ok(()) => End::Done,
                 Err(SpeechError::Canceled) => End::Canceled,
-                Err(e) => End::Failed(e.to_string()),
+                Err(e) => End::Failed(speech_message(e)),
             }
         })?;
         Ok(json!({"model": info.id, "downloading": true, "bytes": info.size}))
@@ -150,12 +171,19 @@ impl Studio {
         let info = self.face_model(model.as_deref())?;
         self.face_job_free()?;
         let source = PathBuf::from(&path);
-        let meta = std::fs::metadata(&source).map_err(|e| StudioError::Output(format!("the model file {path} could not be read: {e}")))?;
+        let meta = std::fs::metadata(&source)
+            .map_err(|e| StudioError::Message(message!("the model file {path} could not be read: {error}", path = path, error = e)))?;
         if !meta.is_file() {
-            return Err(StudioError::Output(format!("{path} is not a file")));
+            return Err(StudioError::Message(message!("{path} is not a file", path = path)));
         }
         if meta.len() != info.size {
-            return Err(StudioError::Output(format!("{path} is {} bytes; the face tracking model {} is {} bytes", meta.len(), info.name, info.size)));
+            return Err(StudioError::Message(message!(
+                "{path} is {count} bytes; the face tracking model {model} is {size} bytes",
+                path = path,
+                count = meta.len(),
+                model = info.name,
+                size = info.size
+            )));
         }
         let dir = self.models_dir().to_path_buf();
         self.start_face_job(Kind::Install, info, move |cancel, done| {
@@ -165,7 +193,7 @@ impl Studio {
             }) {
                 Ok(_) => End::Done,
                 Err(craft_face_track::Error::Canceled) => End::Canceled,
-                Err(e) => End::Failed(e.to_string()),
+                Err(e) => End::Failed(face_message(e)),
             }
         })?;
         Ok(json!({"model": info.id, "installing": true, "bytes": info.size}))
@@ -191,9 +219,7 @@ impl Studio {
                     Kind::Download => "Face tracking model {model} could not be downloaded: {error}",
                     Kind::Install => "Face tracking model {model} could not be installed: {error}",
                 };
-                let mut args = name;
-                args.push(("error", e));
-                Notice::new(template, args, true)
+                Notice::new(template, name, true).with("error", e)
             }
         };
         self.notices.push(notice);
@@ -202,7 +228,12 @@ impl Studio {
     /// Report a download or install that has ended. Runs each tick and before each command.
     pub(crate) fn sync_face_models(&mut self) {
         if let Some(j) = self.face_models.job.take_if(|j| j.handle.is_finished()) {
-            let end = j.handle.join().unwrap_or_else(|_| End::Failed(format!("the {} stopped unexpectedly", j.kind.text())));
+            let end = j.handle.join().unwrap_or_else(|_| {
+                End::Failed(match j.kind {
+                    Kind::Download => message!("the download stopped unexpectedly"),
+                    Kind::Install => message!("the install stopped unexpectedly"),
+                })
+            });
             self.report_face_job(j.kind, &j.model, end);
         }
     }
@@ -234,7 +265,8 @@ impl Studio {
         let job = self.face_models.job.as_ref().map(
             |j| json!({"model": j.model.id, "kind": j.kind.text(), "done": j.done.load(Ordering::Relaxed), "total": j.total.load(Ordering::Relaxed)}),
         );
-        json!({"models_dir": dir.display().to_string(), "models": rows, "job": job, "failure": self.face_models.failure})
+        let failure = self.face_models.failure.as_ref().map(Message::to_string);
+        json!({"models_dir": dir.display().to_string(), "models": rows, "job": job, "failure": failure})
     }
 
     /// Use `catalog` instead of the built-in one (tests give models they can serve).
@@ -417,8 +449,10 @@ mod tests {
             p.display().to_string()
         };
         let install = |s: &mut Studio, path: String| s.run("avatar.model_install", &json!({"path": path}));
-        let e = install(&mut s, file("long.task", b"abcd")).unwrap_err().to_string();
-        assert!(e.contains("is 4 bytes") && e.contains("is 3 bytes"), "{e}");
+        let long = file("long.task", b"abcd");
+        let e = install(&mut s, long.clone()).unwrap_err();
+        assert_eq!(e.to_string(), format!("{long} is 4 bytes; the face tracking model Face Landmarker is 3 bytes"));
+        assert!(matches!(e, StudioError::Message(m) if m.template() == "{path} is {count} bytes; the face tracking model {model} is {size} bytes"));
         let e = install(&mut s, dir.path().join("none.task").display().to_string()).unwrap_err().to_string();
         assert!(e.contains("could not be read"), "{e}");
         let e = install(&mut s, dir.path().display().to_string()).unwrap_err().to_string();
@@ -430,6 +464,8 @@ mod tests {
         let notices = s.take_notices();
         assert_eq!(notices.iter().map(|n| n.template).collect::<Vec<_>>(), ["Face tracking model {model} could not be installed: {error}"]);
         assert!(notices[0].error && notices[0].text().contains("SHA-256"), "{}", notices[0].text());
+        let Some(("error", message::Value::Message(why))) = notices[0].args.last() else { panic!("{notices:?}") };
+        assert_eq!(why.template(), "the face tracking model could not be installed: {error}", "the interface translates the reason too");
         assert!(!models_dir.join("tiny").join("tiny.task").exists());
         assert!(!models_dir.join("tiny").join("tiny.task.part").exists());
         assert!(status(&mut s)["failure"].as_str().is_some_and(|f| f.contains("SHA-256")));
@@ -463,6 +499,21 @@ mod tests {
         assert!(e.contains("has not ended yet"), "{e}");
         go.send(()).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_face_tracking_errors_message_reads_as_its_own_text() {
+        use craft_face_track::Error;
+        for e in [
+            Error::Bundle("a table is cut short".into()),
+            Error::Model("{error}".into()),
+            Error::Frame("4 x 4".into()),
+            Error::Threads("the tracker's threads could not start".into()),
+            Error::Install("a.task: the disk is full".into()),
+            Error::Canceled,
+        ] {
+            assert_eq!(face_message(e.clone()).to_string(), e.to_string());
+        }
     }
 
     fn models_of(s: &Studio) -> &'static [ModelInfo] {

@@ -437,6 +437,7 @@
 	Pristine (large files)	Impecable (archivos grandes)
 	Rename Profile	Cambiar nombre del perfil
 	Rename Scene Collection	Cambiar nombre de la colección de escenas
+	Rename Source	Cambiar nombre de la fuente
 	Unlock	Desbloquear
 	Unmute	Activar sonido
 @msg	A plug-in could not be loaded: {error}	No se pudo cargar un complemento: {error}
@@ -698,5 +699,8 @@ menu	Transform	Transformar
 @msg	the countdown text needs {time} where the remaining time goes	el texto de la cuenta regresiva necesita {time} donde va el tiempo restante
 @msg	the countdown text holds {time} more than once	el texto de la cuenta regresiva contiene {time} más de una vez
 @msg	the countdown text is longer than 200 characters	el texto de la cuenta regresiva tiene más de 200 caracteres
+	The profile's stream key	La clave de transmisión del perfil
+	A key for this session only	Una clave solo para esta sesión
+@msg	Live captions stopped: {error}	Los subtítulos en vivo se detuvieron: {error}
 	Filter delay	Retardo de los filtros
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Los filtros de audio de esta fuente retrasan su sonido {frames} muestras a 48 kHz

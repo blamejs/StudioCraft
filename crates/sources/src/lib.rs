@@ -24,6 +24,7 @@ mod camera;
 pub mod captions;
 mod capture;
 mod color;
+mod drift;
 pub mod filters;
 mod image;
 mod media;

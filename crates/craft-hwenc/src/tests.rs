@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::*;
@@ -400,6 +401,47 @@ fn a_test_encode_that_never_ends_is_stopped_at_its_timeout_on_the_given_clock() 
     assert_eq!(wait_for(&mut no_time, &Cancel::new(), Duration::ZERO, &TestClock::new()), Ended::TimedOut);
     assert_eq!(no_time.looks, 1);
     assert_eq!(Outcome::TimedOut(Duration::from_millis(2500)).to_string(), "the test encode did not finish in 2.500 s");
+}
+
+/// A [`TestClock`] that ends a program as the wait reads it at `timeout`, just before the wait has
+/// the time.
+struct EndAtTimeout {
+    clock: TestClock,
+    timeout: Duration,
+    ended: AtomicBool,
+}
+
+impl Clock for EndAtTimeout {
+    fn now(&self) -> Instant {
+        if self.clock.passed() >= self.timeout {
+            self.ended.store(true, Ordering::SeqCst);
+        }
+        self.clock.now()
+    }
+    fn pause(&self, d: Duration) {
+        self.clock.pause(d);
+    }
+}
+
+/// The program an [`EndAtTimeout`] ends.
+struct EndedBy<'a>(&'a EndAtTimeout);
+
+impl crate::probe::Running for EndedBy<'_> {
+    type Status = &'static str;
+    fn try_wait(&mut self) -> std::io::Result<Option<&'static str>> {
+        Ok(self.0.ended.load(Ordering::SeqCst).then_some("ended"))
+    }
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn a_test_encode_that_ends_as_its_timeout_is_read_keeps_its_result() {
+    use crate::probe::{Ended, wait_for};
+    let timeout = Duration::from_secs(5);
+    let clock = EndAtTimeout { clock: TestClock::new(), timeout, ended: AtomicBool::new(false) };
+    let ended = wait_for(&mut EndedBy(&clock), &Cancel::new(), timeout, &clock);
+    assert_eq!(ended, Ended::Exited("ended"), "a program that ended in time was reported as a timeout");
+    assert_eq!(clock.clock.passed(), timeout, "the wait reached its timeout");
 }
 
 /// A prober whose tests take a set time on a [`TestClock`]: a test given less time than it takes

@@ -207,7 +207,11 @@ impl Studio {
         }
         if let (Some(t), Some(_)) = (&marker.in_take, marker.audio_tracks) {
             // A running take holds the name it was given; an ended take's file is checked.
-            let renamed = if t.name == name && !t.markers.ended() { Ok(true) } else { t.markers.rename_running(t.number, &name) };
+            let renamed = if t.name == name && !t.markers.ended() && t.markers.lists(t.number) {
+                Ok(true)
+            } else {
+                t.markers.rename_running(t.number, &name)
+            };
             (done.audio_tracks, files.take) = now_or_in_file(renamed.map(|queued| (!queued).then(|| t.clone())).map_err(|e| e.to_string()));
         }
         Ok((Started { session, marker, name, done }, files))
