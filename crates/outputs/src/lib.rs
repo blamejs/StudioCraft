@@ -256,17 +256,17 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
                 match d.get(key) {
                     None | Some(serde_json::Value::Null) => Ok(String::new()),
                     Some(serde_json::Value::String(s)) => Ok(s.clone()),
-                    Some(_) => Err(PluginError::Failed(format!("destination {} has a {key} that is not text", i + 1))),
+                    Some(_) => Err(PluginError::Message(message!("destination {n} has a {key} that is not text", n = i + 1, key = key))),
                 }
             };
             let enabled = match d.get("enabled") {
                 None => true,
-                Some(v) => {
-                    v.as_bool().ok_or_else(|| PluginError::Failed(format!("destination {} has an enabled flag that is not true or false", i + 1)))?
-                }
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| PluginError::Message(message!("destination {n} has an enabled flag that is not true or false", n = i + 1)))?,
             };
             if !d.is_object() {
-                return Err(PluginError::Failed(format!("destination {} is not an object", i + 1)));
+                return Err(PluginError::Message(message!("destination {n} is not an object", n = i + 1)));
             }
             Ok(Target { id: text("id")?, server: text("server")?, key: text("key")?, enabled, encoder: own_encoder(d, i)? })
         })
@@ -277,18 +277,27 @@ pub fn stream_targets(settings: &Settings) -> Result<Vec<Target>, PluginError> {
 /// itself; `None` when absent or null. A value of the wrong type is an error; `settings` may be
 /// left out for the encoder's defaults.
 fn own_encoder(d: &serde_json::Value, i: usize) -> Result<Option<OwnEncoder>, PluginError> {
-    let bad = |what: &str| PluginError::Failed(format!("destination {} has an own_encoder {what}", i + 1));
+    let n = i + 1;
     let o = match d.get("own_encoder") {
         None | Some(serde_json::Value::Null) => return Ok(None),
         Some(serde_json::Value::Object(o)) => o,
-        Some(_) => return Err(bad("that is not an object")),
+        Some(_) => return Err(PluginError::Message(message!("destination {n} has an own_encoder that is not an object", n = n))),
     };
-    let encoder = o.get("id").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| bad("without an encoder id"))?;
-    let kbps = o.get("kbps").and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("without a bitrate"))?;
+    let encoder = o
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PluginError::Message(message!("destination {n} has an own_encoder without an encoder id", n = n)))?;
+    let kbps = o
+        .get("kbps")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|k| u32::try_from(k).ok())
+        .ok_or_else(|| PluginError::Message(message!("destination {n} has an own_encoder without a bitrate", n = n)))?;
     let settings = match o.get("settings") {
         None | Some(serde_json::Value::Null) => Settings::new(),
-        Some(v @ serde_json::Value::Object(_)) => serde_json::from_value(v.clone()).map_err(|_| bad("whose settings cannot be read"))?,
-        Some(_) => return Err(bad("whose settings are not an object")),
+        Some(v @ serde_json::Value::Object(_)) => serde_json::from_value(v.clone())
+            .map_err(|_| PluginError::Message(message!("destination {n} has an own_encoder whose settings cannot be read", n = n)))?,
+        Some(_) => return Err(PluginError::Message(message!("destination {n} has an own_encoder whose settings are not an object", n = n))),
     };
     Ok(Some(OwnEncoder { encoder: encoder.to_string(), settings, kbps }))
 }
@@ -307,10 +316,9 @@ pub fn stream_reconnect(settings: &Settings) -> Result<ReconnectSettings, Plugin
     }
     for (key, field) in [("first_delay_s", &mut r.first_delay_s), ("max_delay_s", &mut r.max_delay_s), ("max_tries", &mut r.max_tries)] {
         if let Some(v) = obj.get(key) {
-            *field = v
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| PluginError::Failed(format!("the reconnect setting {key} is not a whole number from 0 to {}", u32::MAX)))?;
+            *field = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| {
+                PluginError::Message(message!("the reconnect setting {key} is not a whole number from 0 to {max}", key = key, max = u32::MAX))
+            })?;
         }
     }
     r.check().map_err(PluginError::Failed)?;
@@ -335,7 +343,7 @@ pub fn stream_checks(settings: &Settings) -> Result<AutoCheck, PluginError> {
             let service = match d.get("service") {
                 None => continue,
                 Some(serde_json::Value::String(s)) => s,
-                Some(_) => return Err(PluginError::Failed(format!("destination {} has a service that is not text", i + 1))),
+                Some(_) => return Err(PluginError::Message(message!("destination {n} has a service that is not text", n = i + 1))),
             };
             let id = d.get("id").and_then(|v| v.as_str()).unwrap_or_default();
             if let Some(s) = studiocraft_model::services::service(service) {
