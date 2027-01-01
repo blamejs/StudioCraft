@@ -303,109 +303,92 @@ pub struct Properties {
 /// egui reports no clicks on it.
 #[derive(Default)]
 struct SliderClicks {
-    /// The newest undo step before the press that is down or was last.
-    pressed: Option<u64>,
+    /// The press that is down.
+    press: Option<Press>,
     /// The slider was pressed in this frame.
     started: bool,
-    /// The press that is down is a drag.
-    dragged: bool,
     /// The click that another one makes a double-click.
     first: Option<FirstClick>,
     /// The step before the first press of a double-click that ended in this frame.
     centered: Option<Option<u64>>,
-}
-
-struct FirstClick {
-    /// The newest undo step before it.
-    step: Option<u64>,
-    pos: egui::Pos2,
-    time: f64,
     /// The expected collection revision after the slider's own change in the last frame.
     revision: u64,
 }
 
+struct Press {
+    /// The newest undo step before it.
+    step: Option<u64>,
+    pos: egui::Pos2,
+    time: f64,
+    /// It can still become a click on the slider: it is a primary press on it, and the pointer has
+    /// stayed near `pos`.
+    click: bool,
+}
+
+struct FirstClick {
+    /// The newest undo step before its press.
+    step: Option<u64>,
+    pos: egui::Pos2,
+    time: f64,
+}
+
 impl SliderClicks {
     /// Whether a double-click on the slider `r` ended in this frame, with egui's click distance and
-    /// delay. `step` is the newest undo step at the start of the frame, and the frame took the
-    /// slider from `before` to `value`. A drag, or a click with another button or on something
-    /// else, starts over.
+    /// delays. `history` is the newest undo step and the collection revision at the start of the
+    /// frame, and the frame took the slider from `before` to `value`. A drag, or a click with
+    /// another button or on something else, starts over.
     fn double_clicked(&mut self, r: &egui::Response, history: (Option<u64>, u64), before: f32, value: f32) -> bool {
         let (step, revision) = history;
-        let next_revision = revision + u64::from(before != value);
-        self.centered = None;
-        if let Some(first) = &mut self.first {
-            // Something else changed the value since: the double-click's undo step starts after it.
-            if revision != first.revision {
+        if revision != self.revision {
+            // Something else changed the collection since: the double-click's undo step starts after it.
+            if let Some(press) = &mut self.press {
+                press.step = step;
+            }
+            if let Some(first) = &mut self.first {
                 first.step = step;
             }
-            first.revision = next_revision;
         }
-        if r.ctx.input(|i| i.pointer.is_decidedly_dragging()) {
-            self.dragged = true;
-            self.first = None;
-        }
-        let options = r.ctx.options(|o| o.input_options);
-        // Every press and release in this frame: a slow frame can hold several.
-        let buttons: Vec<(egui::Pos2, egui::PointerButton, bool)> = r.ctx.input(|i| {
-            let button = |e: &egui::Event| match e {
-                egui::Event::PointerButton { pos, button, pressed, .. } => Some((*pos, *button, *pressed)),
-                _ => None,
-            };
-            i.events.iter().filter_map(button).collect()
-        });
-        let pressed = buttons.iter().any(|(_, button, pressed)| *button == egui::PointerButton::Primary && *pressed);
-        self.started = pressed && r.is_pointer_button_down_on();
-        let earlier = if pressed { std::mem::replace(&mut self.pressed, step) } else { self.pressed };
-        let Some(last) = buttons.iter().rposition(|(.., pressed)| !pressed) else { return false };
-        let (first, dragged) = (self.first.take(), std::mem::take(&mut self.dragged));
+        self.revision = revision + u64::from(before != value);
+        self.started = false;
+        self.centered = None;
         let left = egui::PointerButton::Primary;
-        // A double-click right after a click elsewhere is a triple-click to egui.
-        let (clicked, double, time) = r.ctx.input(|i| {
-            let p = &i.pointer;
-            (p.any_click(), p.button_double_clicked(left) || p.button_triple_clicked(left), i.time)
-        });
-        let pos = buttons[last].0;
+        let options = r.ctx.options(|o| o.input_options);
         // egui also takes a press close to the slider for one on it.
         let reach = r.interact_rect.expand(r.ctx.global_style().interaction.interact_radius);
-        let on_slider = r.ctx.layer_id_at(pos) == Some(r.layer_id) && (r.interact_rect.contains(pos) || r.hovered() && reach.contains(pos));
-        if !(clicked && buttons[last].1 == left && on_slider) {
-            return false;
-        }
-        // The slider is no longer held when the press and its release share a frame.
-        self.started = pressed;
-        let near = |at: egui::Pos2| at.distance(pos) < options.max_click_dist;
-        let pair_at = |clicks: usize| {
-            r.ctx.input(|i| {
-                let mut releases = i
-                    .events
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter_map(|(index, event)| matches!(event, egui::Event::PointerButton { pressed: false, .. }).then_some(index));
-                let end = releases.next().unwrap_or_default();
-                let start = releases.nth(clicks - 1).map_or(0, |index| index + 1);
-                i.events[start..=end].iter().skip_while(|event| !matches!(event, egui::Event::PointerButton { .. })).all(|event| match event {
-                    egui::Event::PointerButton { pos, button, .. } => *button == left && near(*pos),
-                    egui::Event::PointerMoved(pos) => near(*pos),
-                    _ => true,
-                })
-            })
-        };
-        // The presses of the last click and of the one before it can be older than this frame.
-        let presses = buttons[..last].iter().filter(|(.., pressed)| *pressed).count();
-        let before_press = |clicks| if presses < clicks { earlier } else { step };
-        match first {
-            Some(first)
-                if buttons[..last].iter().all(|(.., pressed)| *pressed)
-                    && pair_at(1)
-                    && near(first.pos)
-                    && time - first.time < options.max_double_click_delay =>
-            {
-                self.centered = Some(first.step)
+        let close = |pos| r.interact_rect.contains(pos) || r.hovered() && reach.contains(pos);
+        let on_slider = |button, pos| button == left && r.ctx.layer_id_at(pos) == Some(r.layer_id) && close(pos);
+        // A slow frame can hold several presses and releases. egui says that a click ended in the
+        // frame, but not which release it was, so each press is followed to its own release.
+        let (time, events) = r.ctx.input(|i| {
+            let pointer = |e: &&egui::Event| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. });
+            (i.time, i.events.iter().filter(pointer).cloned().collect::<Vec<_>>())
+        });
+        for event in events {
+            match event {
+                egui::Event::PointerMoved(pos) => {
+                    if let Some(press) = &mut self.press {
+                        press.click &= press.pos.distance(pos) <= options.max_click_dist;
+                    }
+                }
+                egui::Event::PointerButton { pos, button, pressed: true, .. } => {
+                    let click = on_slider(button, pos);
+                    // egui does not hold the slider when the press and its release share a frame.
+                    self.started |= click || button == left && r.is_pointer_button_down_on();
+                    self.press = Some(Press { step, pos, time, click });
+                }
+                egui::Event::PointerButton { pos, button, .. } => {
+                    let first = self.first.take();
+                    let in_time = |p: &Press| p.pos.distance(pos) <= options.max_click_dist && time - p.time <= options.max_click_duration;
+                    let click = self.press.take().filter(|p| p.click && on_slider(button, pos) && in_time(p));
+                    let Some(press) = click else { continue };
+                    let pair = |f: &FirstClick| f.pos.distance(pos) < options.max_click_dist && time - f.time < options.max_double_click_delay;
+                    match first.filter(pair) {
+                        Some(first) => self.centered = Some(first.step),
+                        None => self.first = Some(FirstClick { step: press.step, pos, time }),
+                    }
+                }
+                _ => {}
             }
-            // Both clicks end in this frame.
-            _ if pair_at(2) && double && (presses > 1 || presses == 1 && !buttons[0].2 && !dragged) => self.centered = Some(before_press(2)),
-            _ => self.first = Some(FirstClick { step: before_press(1), pos, time, revision: next_revision }),
         }
         self.centered.is_some()
     }
