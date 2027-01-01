@@ -117,7 +117,7 @@ pub enum RenameError {
     Busy,
     /// The take is finishing its files; the marker can be renamed once it has ended.
     Finishing,
-    /// The take ended without a session file.
+    /// The take ended without a session file, and repair has not written one since.
     NoSession,
     /// The session file could not be written again, for this reason.
     Session(String),
@@ -236,11 +236,13 @@ impl TakeMarkers {
     /// [`MAX_NAME_CHARS`] characters). While the take runs, the rename goes to the journal with
     /// the next sync, and the take's session gets the new name; `old` is not checked, and the
     /// last rename of the marker wins. A number the take has not given to a marker it kept is
-    /// an error, and so is a marker the session does not list ([`TakeMarkers::lists`]). Once the
-    /// take has ended with a session file, the marker is renamed in that file, which is written
-    /// again in one step ([`crate::session::rename_take_marker`]). A file that no longer has the
-    /// marker named `old` is an error, even when `name` is `old`. `old` is cut to
-    /// [`MAX_NAME_CHARS`] characters as the take cut the name it kept.
+    /// an error, and so is a marker a running take will not list ([`TakeMarkers::lists`]).
+    /// Once the take has ended with a session file, the marker is renamed in that
+    /// file, which is written again in one step ([`crate::session::rename_take_marker`]). A file
+    /// that no longer has the marker named `old` is an error, even when `name` is `old`. `old` is
+    /// cut to [`MAX_NAME_CHARS`] characters as the take cut the name it kept. The marker of a take
+    /// that did not finish is renamed in the session file that [`crate::recover::repair`] writes,
+    /// once the repair has ended.
     pub fn rename(&self, number: u64, old: &str, name: &str) -> Result<(), RenameError> {
         self.rename_with(number, old, name, crate::session::rename_take_marker)
     }
@@ -277,9 +279,27 @@ impl TakeMarkers {
         if !matches!(self.status.state(), Some(State::Done | State::Stopped)) {
             return Err(RenameError::Finishing);
         }
-        let session = self.status.session().ok_or(RenameError::NoSession)?;
+        let session = self.ended_session()?;
         let dir = session.parent().map(|p| p.join(crate::session::FILES_FOLDER)).ok_or(RenameError::NoSession)?;
-        write(&dir, session, number, &old, &name).map_err(|e| RenameError::Session(e.to_string()))
+        write(&dir, &session, number, &old, &name).map_err(|e| RenameError::Session(e.to_string()))
+    }
+
+    /// The session file of the take, which has ended: the one the take wrote, or the one repair
+    /// wrote for a take that did not finish. Reads the take's journal when the take wrote none.
+    fn ended_session(&self) -> Result<std::path::PathBuf, RenameError> {
+        if self.status.discarded.load(Ordering::Acquire) {
+            return Err(RenameError::NoSession);
+        }
+        if let Some(session) = self.status.session() {
+            return Ok(session.to_path_buf());
+        }
+        let dir = self.status.dir().ok_or(RenameError::NoSession)?;
+        match crate::session::path_if_ended(dir) {
+            Ok(session) => session.ok_or(RenameError::NoSession),
+            // The take was thrown away, or its folder was moved.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(RenameError::NoSession),
+            Err(e) => Err(RenameError::Session(format!("the take's journal could not be read: {e}"))),
+        }
     }
 
     /// Markers the take kept.
