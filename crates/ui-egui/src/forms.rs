@@ -309,7 +309,8 @@ struct SliderClicks {
     started: bool,
     /// The click that another one makes a double-click.
     first: Option<FirstClick>,
-    /// The step before the first press of a double-click that ended in this frame.
+    /// The step before the first press of a double-click that ended in this frame, when no drag of
+    /// the slider came after it.
     centered: Option<Option<u64>>,
     /// The expected collection revision after the slider's own change in the last frame.
     revision: u64,
@@ -335,7 +336,7 @@ struct FirstClick {
 impl SliderClicks {
     /// Whether a double-click on the slider `r` ended in this frame, with egui's click distance and
     /// delays. `history` is the newest undo step and the collection revision at the start of the
-    /// frame, and the frame took the slider from `before` to `value`. A drag, or a click with
+    /// frame, and the frame took the slider from `before` to `value`. A drag, or a press with
     /// another button or on something else, starts over.
     fn double_clicked(&mut self, r: &egui::Response, history: (Option<u64>, u64), before: f32, value: f32) -> bool {
         let (step, revision) = history;
@@ -366,12 +367,20 @@ impl SliderClicks {
         for event in events {
             match event {
                 egui::Event::PointerMoved(pos) => {
-                    if let Some(press) = &mut self.press {
-                        press.click &= press.pos.distance(pos) <= options.max_click_dist;
+                    if let Some(press) = &mut self.press
+                        && press.click
+                        && press.pos.distance(pos) > options.max_click_dist
+                    {
+                        press.click = false;
+                        // The slider follows a drag that comes after the double-click.
+                        self.centered = None;
                     }
                 }
                 egui::Event::PointerButton { pos, button, pressed: true, .. } => {
                     let click = on_slider(button, pos);
+                    if !click {
+                        self.first = None;
+                    }
                     // egui does not hold the slider when the press and its release share a frame.
                     self.started |= click || button == left && r.is_pointer_button_down_on();
                     self.press = Some(Press { step, pos, time, click });

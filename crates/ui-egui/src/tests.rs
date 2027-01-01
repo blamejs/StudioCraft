@@ -1804,13 +1804,15 @@ fn only_two_primary_clicks_at_one_place_center_the_balance() {
     }
 
     // Something else comes between two clicks on the left: a click on the right, a press there that
-    // ends on the left, two buttons pressed at once, or a drag to the right and back. Its first
-    // events have frames of their own, and the others share a slow frame with the second click.
+    // ends on the left, two buttons pressed at once, the middle button pressed and held, or a drag
+    // to the right and back. Its first events have frames of their own, and the others share a slow
+    // frame with the second click.
     for (between, frames) in [
         ("click", 0),
         ("press", 0),
         ("middle button first", 0),
         ("middle button second", 0),
+        ("middle button held", 0),
         ("drag", 0),
         ("moves of a drag", 1),
         ("end of a drag", 3),
@@ -1825,6 +1827,7 @@ fn only_two_primary_clicks_at_one_place_center_the_balance() {
             "press" => vec![press_right, release],
             "middle button first" => vec![middle_press, press, middle_release, release],
             "middle button second" => vec![press_right, middle_press, release, middle_release],
+            "middle button held" => vec![middle_press],
             _ => drag_and_back(left, right).to_vec(),
         };
         click(left, Primary).into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
@@ -1860,6 +1863,20 @@ fn a_drag_after_a_right_click_in_one_slow_frame_is_no_first_click() {
     let clicked = click(&mut a);
     assert!(clicked < -0.25, "the balance stays at the pointer after one click: {clicked}");
     assert_eq!(click(&mut a), 0.0, "the next click centers it");
+}
+
+#[test]
+fn a_drag_after_a_double_click_in_one_slow_frame_moves_the_balance() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let [left, right] = [0.25, 0.75].map(|x| egui::pos2(slider.left() + slider.width() * x, slider.center().y));
+    let [press, release] = click(left, egui::PointerButton::Primary);
+    frame(&mut a, &ctx, vec![press.clone()]);
+    // The slow frame holds the rest of the double-click and the whole drag.
+    let [_, start, moved, end] = drag(left, right);
+    frame(&mut a, &ctx, [vec![release.clone(), press, release], start, moved, end].concat());
+    let after = balance(&a);
+    assert!(after > 0.25, "the balance is where the drag ended: {after}");
 }
 
 #[test]
