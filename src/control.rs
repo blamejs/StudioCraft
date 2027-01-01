@@ -10,6 +10,8 @@
 //! - `ui.screenshot` answers once the window has delivered its picture; `app.quit` closes the
 //!   window as File › Exit does.
 
+use std::cell::Cell;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +23,7 @@ use craft_keymap::{Binding, CommandRef, Mods};
 use egui::{ColorImage, PointerButton, Pos2};
 use serde_json::{Map, Value, json};
 use studiocraft_studio::capture::{MAX_PNG_SIDE, png, scaled_size};
-use studiocraft_studio::{Capture, View};
+use studiocraft_studio::{Capture, PendingResult, View};
 use studiocraft_ui_egui::StudioApp;
 
 use crate::input::{self, EventQueue};
@@ -44,6 +46,11 @@ pub const MAX_CLICKS: u64 = 3;
 const IDLE: Duration = Duration::from_secs(300);
 /// How long a request waits for the window.
 const ANSWER: Duration = Duration::from_secs(30);
+/// How long a request waits for a command that ends later. Shorter than [`ANSWER`], so the caller
+/// learns that the command still runs.
+const COMMAND_WAIT: Duration = Duration::from_secs(25);
+/// How long shutdown lets connection threads finish writing replies.
+const REPLY_DRAIN: Duration = Duration::from_millis(250);
 /// How long `render.preview` waits for the compositor's picture.
 const PREVIEW_WAIT: Duration = Duration::from_secs(5);
 
@@ -58,6 +65,57 @@ struct Request {
 pub struct Control {
     requests: Receiver<Request>,
     bridge: Bridge,
+    replies: Arc<ReplyWrites>,
+    flushed: Receiver<()>,
+}
+
+/// Requests dispatched by connection threads whose replies have not reached their socket yet.
+struct ReplyWrites {
+    pending: AtomicUsize,
+    idle: SyncSender<()>,
+}
+
+impl ReplyWrites {
+    fn begin(self: &Arc<Self>) -> ReplyWrite {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        ReplyWrite(Arc::clone(self))
+    }
+
+    fn drain(&self, flushed: &Receiver<()>, deadline: Instant) {
+        while self.pending.load(Ordering::Acquire) != 0 {
+            if flushed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// An unfinished reply. A flush completes it; an abandoned connection also releases its slot.
+struct ReplyWrite(Arc<ReplyWrites>);
+
+impl Drop for ReplyWrite {
+    fn drop(&mut self) {
+        if self.0.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _ = self.0.idle.try_send(());
+        }
+    }
+}
+
+struct ReplyOutput<'a, W> {
+    out: W,
+    pending: &'a Cell<Option<ReplyWrite>>,
+}
+
+impl<W: Write> Write for ReplyOutput<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()?;
+        drop(self.pending.take());
+        Ok(())
+    }
 }
 
 fn ok(result: Value) -> Value {
@@ -88,6 +146,9 @@ impl Control {
         let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port} can't be used for control: {e}"))?;
         let (tx, requests) = sync_channel::<Request>(64);
         let open = Arc::new(AtomicUsize::new(0));
+        let (idle, flushed) = sync_channel(1);
+        let replies = Arc::new(ReplyWrites { pending: AtomicUsize::new(0), idle });
+        let outgoing = Arc::clone(&replies);
         let token: Arc<str> = token.into();
         std::thread::Builder::new()
             .name("control".into())
@@ -97,11 +158,15 @@ impl Control {
                         open.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let (tx, token, slot) = (tx.clone(), Arc::clone(&token), Arc::clone(&open));
+                    let (tx, token, slot, outgoing) = (tx.clone(), Arc::clone(&token), Arc::clone(&open), Arc::clone(&outgoing));
                     let spawned = std::thread::Builder::new().name("control connection".into()).spawn(move || {
                         let _ = stream.set_read_timeout(Some(IDLE));
                         if let Ok(out) = stream.try_clone() {
+                            let _ = out.set_write_timeout(Some(ANSWER));
+                            let pending = Cell::new(None);
+                            let out = ReplyOutput { out, pending: &pending };
                             craft_control_protocol::serve_lines(&stream, out, &token, MAX_LINE, |method, params| {
+                                pending.set(Some(outgoing.begin()));
                                 let (reply, answer) = sync_channel(1);
                                 tx.send(Request { method, params, reply }).ok()?;
                                 Some(answer.recv_timeout(ANSWER).unwrap_or_else(|_| err("the app did not answer in time")))
@@ -118,11 +183,11 @@ impl Control {
             })
             .map_err(|e| format!("the control thread could not start: {e}"))?;
         log::info!("control requests are accepted on 127.0.0.1:{port}");
-        Ok(Control { requests, bridge: Bridge::default() })
+        Ok(Control { requests, bridge: Bridge::default(), replies, flushed })
     }
 
-    /// Answer the requests that arrived since the last frame, and the screenshots whose picture
-    /// arrived.
+    /// Answer the requests that arrived since the last frame, the screenshots whose picture
+    /// arrived and the commands that ended since.
     pub fn serve(&mut self, ctx: &egui::Context, app: &mut StudioApp) {
         while let Ok(r) = self.requests.try_recv() {
             if let Some(reply) = self.bridge.handle(ctx, app, &r.method, &r.params, &r.reply) {
@@ -130,11 +195,25 @@ impl Control {
             }
         }
         self.bridge.collect_screenshots(Instant::now());
+        self.bridge.collect_results(Instant::now());
     }
 
     /// Add the next frame's queued input.
     pub fn inject(&mut self, raw: &mut egui::RawInput) {
         self.bridge.inject(raw);
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let now = Instant::now();
+        // The studio has ended its commands. Disconnect requests the window can no longer take,
+        // then let the connection threads finish sending the completed replies.
+        self.bridge.collect_results(now);
+        self.bridge.shots.clear();
+        self.bridge.commands.clear();
+        self.requests = channel().1;
+        self.replies.drain(&self.flushed, now + REPLY_DRAIN);
     }
 }
 
@@ -146,11 +225,20 @@ struct PendingShot {
     deadline: Instant,
 }
 
-/// The control channel's state between frames: queued input and waiting screenshots.
+/// An `engine.execute` whose command ends later.
+struct PendingCommand {
+    result: PendingResult,
+    reply: SyncSender<Value>,
+    deadline: Instant,
+}
+
+/// The control channel's state between frames: queued input, waiting screenshots and commands
+/// that have not ended.
 #[derive(Default)]
 pub struct Bridge {
     events: EventQueue,
     shots: Vec<PendingShot>,
+    commands: Vec<PendingCommand>,
 }
 
 /// The request's parameters as an object; a missing one is empty.
@@ -280,7 +368,8 @@ impl Bridge {
         self.events.inject(raw);
     }
 
-    /// Answer one request, or `None` when the answer goes to `reply` later (`ui.screenshot`).
+    /// Answer one request, or `None` when the answer goes to `reply` later (`ui.screenshot`, and
+    /// `engine.execute` of a command that ends later).
     pub fn handle(&mut self, ctx: &egui::Context, app: &mut StudioApp, method: &str, params: &Value, reply: &SyncSender<Value>) -> Option<Value> {
         let p = match object(params) {
             Ok(p) => p,
@@ -289,7 +378,27 @@ impl Bridge {
         if method == "ui.screenshot" {
             return self.screenshot(ctx, p, reply).err().map(err);
         }
-        Some(answer(self.answer(ctx, app, method, p)))
+        let result = self.answer(ctx, app, method, p);
+        let pending = if matches!(method, "engine.execute" | "run") { app.take_pending_result() } else { None };
+        self.now_or_later(result, pending, reply, Instant::now())
+    }
+
+    /// The answer to a request that gave `result` at `now`, or `None` when the command ends later:
+    /// the answer then goes to `reply` once `pending` has it.
+    fn now_or_later(
+        &mut self,
+        result: Result<Value, String>,
+        pending: Option<PendingResult>,
+        reply: &SyncSender<Value>,
+        now: Instant,
+    ) -> Option<Value> {
+        match (result, pending) {
+            (Ok(_), Some(result)) => {
+                self.commands.push(PendingCommand { result, reply: reply.clone(), deadline: now + COMMAND_WAIT });
+                None
+            }
+            (result, _) => Some(answer(result)),
+        }
     }
 
     fn answer(&mut self, ctx: &egui::Context, app: &mut StudioApp, method: &str, p: &Params) -> Result<Value, String> {
@@ -403,6 +512,27 @@ impl Bridge {
             let _ = s.reply.send(reply);
             false
         });
+    }
+
+    /// Answer the commands that have ended, and the ones that ran past the time of a request.
+    pub fn collect_results(&mut self, now: Instant) {
+        self.commands.retain(|c| {
+            let reply = match c.result.try_take() {
+                Some(result) => answer(result),
+                None if now >= c.deadline => err(format!("the command has not ended within {} s and still runs", COMMAND_WAIT.as_secs())),
+                None => return true,
+            };
+            let _ = c.reply.send(reply);
+            false
+        });
+    }
+}
+
+/// The window drops the app first, which waits for the commands that still run, so their results
+/// are there when the bridge is dropped.
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.collect_results(Instant::now());
     }
 }
 
@@ -612,6 +742,61 @@ mod tests {
         let shot = ok_result(&v);
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)));
         assert!(shot["png_base64"].as_str().is_some_and(|s| s.starts_with("iVBORw0KGgo")));
+    }
+
+    #[test]
+    fn a_command_that_ends_later_is_answered_with_its_result() {
+        let (reply, answers) = sync_channel(8);
+        let mut bridge = Bridge::default();
+        let (done, pending) = PendingResult::channel();
+        let start = Instant::now();
+        let at_once = bridge.now_or_later(Ok(json!({"pending": true})), Some(pending), &reply, start);
+        assert_eq!(at_once, None, "the first value is not the answer");
+        bridge.collect_results(start);
+        assert_eq!(answers.try_recv(), Err(TryRecvError::Empty), "the command still runs");
+        done.send(Ok(json!({"name": "Kickoff"}))).unwrap();
+        bridge.collect_results(start);
+        assert_eq!(ok_result(&answers.try_recv().unwrap()), &json!({"name": "Kickoff"}));
+        // An error, a studio that closed and a command that runs too long each give one answer.
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        done.send(Err("the file changed".into())).unwrap();
+        bridge.collect_results(start);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the file changed");
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        drop(done);
+        bridge.collect_results(start);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the studio closed before the command ended");
+        let (_running, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        bridge.collect_results(start + COMMAND_WAIT);
+        assert_eq!(error_text(&answers.try_recv().unwrap()), "the command has not ended within 25 s and still runs");
+        assert_eq!(bridge.now_or_later(Err("no".into()), None, &reply, start), Some(err("no")), "an error is answered at once");
+        assert!(bridge.commands.is_empty());
+        // The app that closes ends the commands that still run before the bridge is dropped.
+        let (done, pending) = PendingResult::channel();
+        bridge.now_or_later(Ok(Value::Null), Some(pending), &reply, start);
+        done.send(Ok(json!({"name": "Late"}))).unwrap();
+        drop(bridge);
+        assert_eq!(answers.try_recv().as_ref().map(ok_result), Ok(&json!({"name": "Late"})), "a client gets its answer");
+    }
+
+    #[test]
+    fn a_control_reply_stays_pending_until_the_output_flushes() {
+        let (idle, flushed) = sync_channel(1);
+        let replies = Arc::new(ReplyWrites { pending: AtomicUsize::new(0), idle });
+        let pending = Cell::new(Some(replies.begin()));
+        let earlier = replies.begin();
+        let mut output = ReplyOutput { out: Vec::new(), pending: &pending };
+        output.write_all(b"reply\n").unwrap();
+        drop(earlier);
+        assert_eq!(replies.pending.load(Ordering::Acquire), 1);
+        assert_eq!(flushed.try_recv(), Err(TryRecvError::Empty));
+        output.flush().unwrap();
+        assert_eq!(output.out, b"reply\n");
+        assert_eq!(replies.pending.load(Ordering::Acquire), 0);
+        assert_eq!(flushed.try_recv(), Ok(()));
     }
 
     #[test]

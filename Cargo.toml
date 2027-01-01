@@ -77,6 +77,8 @@ libc = "0.2"
 # The volume serial number, file index and link count of an audio track file on Windows, without
 # unsafe code here.
 winapi-util = "0.1"
+# ReplaceFile on Windows, which keeps the replaced file, without unsafe code here.
+winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # contributors/people.toml, read by the engine's build script.
 toml = "1"
@@ -118,7 +120,7 @@ xcap = "0.9"
 # Audio devices on Linux, through the PipeWire sound server.
 pipewire = "=0.10.1"
 # The kernel's socket diagnostics on Linux, which tell which listening socket a socket file leads
-# to, without unsafe code here.
+# to, and exchanging the names of two files on Linux and macOS, without unsafe code here.
 rustix = { version = "1.1", default-features = false, features = ["std", "net"] }
 # Cameras: Media Foundation on Windows, AVFoundation on macOS and V4L2 on Linux. Each system's
 # backend is a feature, set in crates/platform.

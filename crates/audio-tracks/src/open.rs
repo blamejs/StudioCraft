@@ -15,7 +15,9 @@ pub(crate) fn no_follow(options: &mut OpenOptions, path: &Path) -> std::io::Resu
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        // O_NONBLOCK: a named pipe opens at once, and is refused below, instead of waiting for its
+        // other end. Files are read and written as without it.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -87,6 +89,21 @@ mod tests {
         std::fs::write(dir.join("a.wav"), b"data").unwrap();
         assert!(no_follow(OpenOptions::new().read(true), &dir.join("a.wav")).is_ok());
         assert!(no_follow(OpenOptions::new().read(true), &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_its_other_end() {
+        use rustix::fs::{CWD, FileType, Mode, OFlags, fcntl_getfl, mknodat};
+        let dir = scratch("pipe");
+        std::fs::write(dir.join("b.wav"), b"data").unwrap();
+        let file = no_follow(OpenOptions::new().read(true), &dir.join("b.wav")).unwrap();
+        assert!(fcntl_getfl(&file).unwrap().contains(OFlags::NONBLOCK), "an open does not wait");
+        let pipe = dir.join("a.wav");
+        mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let e = no_follow(OpenOptions::new().read(true), &pipe).unwrap_err();
+        assert!(e.to_string().ends_with("a.wav is not a file"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
