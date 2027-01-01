@@ -29,10 +29,13 @@ use craft_app_audio::{AppAudioError, AppCapture, AppKey, AppList, Backoff, Captu
 use studiocraft_model::{ChoiceOption, Field, FieldKind, Settings, SettingsSchema};
 use studiocraft_plugin::{Pace, Plugin, PluginError, Source, SourceCaps, SourceInstance, SourceIo};
 
-use crate::{AudioFeed, FeedStats};
+use crate::AudioFeed;
+use crate::drift::DriftWatch;
 
-/// How often the source's thread checks its capture and the application list.
-const CHECK: Duration = Duration::from_millis(250);
+/// How many times a second the source's thread checks its capture and the application list.
+const CHECKS_PER_SECOND: u32 = 4;
+/// How often that is.
+const CHECK: Duration = Duration::from_millis(1000 / CHECKS_PER_SECOND as u64);
 /// The source's error after a capture failed or stopped responding. The window shows each
 /// source error through its `@msg` row; the system's own text goes to the log.
 pub(crate) const CAPTURE_FAILED: &str = "The application's audio could not be captured. The capture is opened again shortly.";
@@ -290,7 +293,7 @@ struct Live<'a> {
     unsupported: Option<&'a str>,
     list: &'a AppList,
     io: &'a SourceIo,
-    stats: &'a mut Option<Arc<FeedStats>>,
+    drift: &'a mut Option<DriftWatch>,
     gate: &'a mut Option<Arc<Gate>>,
     closing: &'a mut Option<Arc<Gate>>,
 }
@@ -327,7 +330,7 @@ impl Env for Live<'_> {
             return Ok(None);
         }
         let mut feed = feed(self.io);
-        *self.stats = Some(feed.stats());
+        *self.drift = Some(DriftWatch::new(format!("application audio of {key}"), CHECKS_PER_SECOND, feed.stats()));
         let gate = Arc::new(Gate::new());
         *self.gate = Some(Arc::clone(&gate));
         self.discovery.open_capture(key.clone(), target, Box::new(move |samples: &[f32], _| gate.pass(|| feed.push(samples)))).map(Some)
@@ -401,7 +404,8 @@ struct Instance {
     unsupported: Option<String>,
     list: Arc<AppList>,
     machine: Machine<AppCapture>,
-    stats: Option<Arc<FeedStats>>,
+    /// The watch on the newest capture's feed, for the runs it drops and inserts.
+    drift: Option<DriftWatch>,
     /// Open while the newest capture may hand samples to the mixer.
     gate: Option<Arc<Gate>>,
     /// The last failure written to the log, so each one is logged once.
@@ -426,7 +430,7 @@ impl Instance {
             unsupported,
             list,
             machine: Machine::new(key),
-            stats: None,
+            drift: None,
             gate: None,
             logged: None,
             bad_setting: false,
@@ -494,7 +498,7 @@ impl Instance {
             unsupported: self.unsupported.as_deref(),
             list: &self.list,
             io,
-            stats: &mut self.stats,
+            drift: &mut self.drift,
             gate: &mut self.gate,
             closing: &mut self.closing,
         };
@@ -509,8 +513,10 @@ impl Instance {
             io.audio.hold(true);
             self.closing = Some(gate);
         }
-        if let (Some(h), Some(s)) = (&self.machine.handle, &self.stats) {
-            h.set_feed_counters(s.dropped.load(Ordering::Relaxed), s.pool_exhausted.load(Ordering::Relaxed));
+        if let (Some(h), Some(d)) = (&self.machine.handle, &self.drift) {
+            h.set_feed_counters(d.stats.dropped.load(Ordering::Relaxed), d.stats.pool_exhausted.load(Ordering::Relaxed));
+            let (drops, inserts) = d.counts();
+            h.set_drift_runs(drops, inserts);
         }
         if result.is_ok() {
             // A capture that runs, or an application that is not running, ends the failure; the
@@ -526,7 +532,18 @@ impl SourceInstance for Instance {
         Pace::Every(CHECK)
     }
     fn produce(&mut self, io: &SourceIo) -> Result<(), PluginError> {
-        self.check(io)
+        let checked = self.check(io);
+        if self.machine.handle.is_none() {
+            // The capture is gone, and its notice with it.
+            self.drift = None;
+        }
+        if let Some(d) = &mut self.drift {
+            d.check();
+        }
+        checked
+    }
+    fn notice(&self) -> Option<&'static str> {
+        self.drift.as_ref().and_then(DriftWatch::notice)
     }
     fn update(&mut self, s: &Settings, io: &SourceIo) -> Result<(), PluginError> {
         // A value that is not an application key changes nothing: the capture keeps running.

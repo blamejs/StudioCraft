@@ -424,6 +424,7 @@
 	Pristine (large files)	Onberispelijk (grote bestanden)
 	Rename Profile	Naam van profiel wijzigen
 	Rename Scene Collection	Naam van scèneverzameling wijzigen
+	Rename Source	Naam van bron wijzigen
 	Unlock	Ontgrendelen
 	Unmute	Dempen opheffen
 @msg	A plug-in could not be loaded: {error}	Een plug-in kon niet worden geladen: {error}
@@ -685,5 +686,8 @@ menu	Transform	Transformeren
 @msg	the countdown text needs {time} where the remaining time goes	de afteltekst heeft {time} nodig op de plek van de resterende tijd
 @msg	the countdown text holds {time} more than once	de afteltekst bevat {time} meer dan eens
 @msg	the countdown text is longer than 200 characters	de afteltekst is langer dan 200 tekens
+	The profile's stream key	De streamsleutel van het profiel
+	A key for this session only	Een sleutel alleen voor deze sessie
+@msg	Live captions stopped: {error}	Live-ondertiteling is gestopt: {error}
 	Filter delay	Filtervertraging
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	De audiofilters van deze bron vertragen het geluid met {frames} samples bij 48 kHz

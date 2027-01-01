@@ -434,6 +434,7 @@
 	Pristine (large files)	Bezchybná (velké soubory)
 	Rename Profile	Přejmenovat profil
 	Rename Scene Collection	Přejmenovat kolekci scén
+	Rename Source	Přejmenovat zdroj
 	Unlock	Odemknout
 	Unmute	Zrušit ztlumení
 @msg	A plug-in could not be loaded: {error}	Zásuvný modul nelze načíst: {error}
@@ -696,5 +697,8 @@ menu	Transform	Transformace
 @msg	the countdown text needs {time} where the remaining time goes	text odpočtu potřebuje {time} v místě zbývajícího času
 @msg	the countdown text holds {time} more than once	text odpočtu obsahuje {time} víckrát
 @msg	the countdown text is longer than 200 characters	text odpočtu je delší než 200 znaků
+	The profile's stream key	Klíč vysílání z profilu
+	A key for this session only	Klíč jen pro tuto relaci
+@msg	Live captions stopped: {error}	Živé titulky se zastavily: {error}
 	Filter delay	Zpoždění filtrů
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Zvukové filtry tohoto zdroje zpožďují jeho zvuk o {frames} vzorků při 48 kHz

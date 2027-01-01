@@ -115,8 +115,10 @@ pub fn open(index: usize, format: CameraFormat) -> Result<Box<dyn CameraStream>,
     if set.fourcc != code || set.width != format.width || set.height != format.height {
         return Err(not_offered(format));
     }
-    // A driver that cannot set the rate keeps its own.
-    let _ = device.set_params(&v4l::video::capture::Parameters::with_fps(format.fps));
+    // A driver that rejects the request may still report the interval it is using.
+    let requested = v4l::video::capture::Parameters::with_fps(format.fps);
+    let negotiated = device.set_params(&requested).or_else(|_| device.params()).ok().and_then(|params| fps(params.interval));
+    let format = CameraFormat { fps: negotiated.unwrap_or(0), ..format };
     let mut stream = v4l::io::mmap::Stream::with_buffers(&device, v4l::buffer::Type::VideoCapture, BUFFERS)
         .map_err(|e| PlatformError::Message(message!("the camera could not start ({error})", error = e)))?;
     stream.set_timeout(READ_WAIT);

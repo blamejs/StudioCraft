@@ -221,7 +221,8 @@ impl Ring {
 pub struct CanvasViews {
     pub width: u32,
     pub height: u32,
-    /// Changes whenever the textures are recreated.
+    /// Changes whenever this compositor recreates the textures. Another compositor counts from the
+    /// start again, so a holder that outlives one tells the views apart by their `Arc`.
     pub generation: u64,
     pub program: Ring,
     pub preview: Ring,
@@ -233,7 +234,7 @@ pub struct CanvasViews {
 pub struct ThumbnailViews {
     pub width: u32,
     pub height: u32,
-    /// Changes whenever the textures are recreated.
+    /// Changes whenever this compositor recreates the textures; see [`CanvasViews::generation`].
     pub generation: u64,
     /// One ring per slot: slot `i` shows scene `i` of the request. There can be more slots than
     /// the newest request has scenes; those keep their last picture.

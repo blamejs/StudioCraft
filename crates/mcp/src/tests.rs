@@ -165,6 +165,23 @@ fn command_list_filters_and_keeps_enabled_commands() {
 }
 
 #[test]
+fn command_list_marks_a_transition_that_changes_nothing_as_disabled() {
+    let mut s = server();
+    let program = ok_json(&call(&mut s, "doc_inspect", json!({})))["collection"]["program_scene"].clone();
+    let other = ok_json(&call(&mut s, "scene_add", json!({})))["scene"].clone();
+    let select = |s: &mut Server, scene: &Value| ok_json(&call(s, "command_run", json!({"id": "scene.select", "params": {"scene": scene}})));
+    let enabled = |s: &mut Server| ok_json(&call(s, "command_list", json!({"filter": "studio.transition"})))[0]["enabled"].clone();
+    select(&mut s, &program);
+    assert_eq!(enabled(&mut s), json!(false), "studio mode is off");
+    ok_json(&call(&mut s, "command_run", json!({"id": "studio.toggle"})));
+    assert_eq!(enabled(&mut s), json!(false), "the preview and the program show the same scene");
+    select(&mut s, &other);
+    assert_eq!(enabled(&mut s), json!(true));
+    ok_json(&call(&mut s, "studio_transition", json!({"kind": "cut"})));
+    assert_eq!(enabled(&mut s), json!(false), "the program shows the preview's scene");
+}
+
+#[test]
 fn command_list_marks_starts_the_server_refuses_as_disabled() {
     let enabled = |s: &mut Server| -> BTreeSet<String> {
         let list = ok_json(&call(s, "command_list", json!({"enabled_only": true})));

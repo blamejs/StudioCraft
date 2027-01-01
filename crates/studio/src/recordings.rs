@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chrono::TimeZone;
 use serde_json::{Value, json};
 use studiocraft_audio_tracks::takes::{self, TakeInfo, TakeState};
+use studiocraft_media::message;
 use studiocraft_model::RecordingFormat;
 
 use crate::{Studio, StudioError, recording_folder};
@@ -395,7 +396,7 @@ impl Studio {
             });
             match spawned {
                 Ok(h) => self.recordings.running = Some((folder.clone(), h)),
-                Err(e) => return Err(StudioError::Output(format!("the recording folder could not be scanned: {e}"))),
+                Err(e) => return Err(StudioError::Message(message!("the recording folder could not be scanned: {error}", error = e))),
             }
         }
         // A scan of the folder the recording folder was before it changed does not count; the
