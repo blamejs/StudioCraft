@@ -296,6 +296,111 @@ pub struct Properties {
     reading: Option<Reading>,
     stamper: Stamper,
     watch: Watch,
+    balance_clicks: SliderClicks,
+}
+
+/// Finds the double-clicks on a slider: two primary clicks on it. A slider senses drags only, so
+/// egui reports no clicks on it.
+#[derive(Default)]
+struct SliderClicks {
+    /// The press that is down.
+    press: Option<Press>,
+    /// The slider was pressed in this frame.
+    started: bool,
+    /// The click that another one makes a double-click.
+    first: Option<FirstClick>,
+    /// The step before the first press of a double-click that ended in this frame, when no drag of
+    /// the slider came after it.
+    centered: Option<Option<u64>>,
+    /// The expected collection revision after the slider's own change in the last frame.
+    revision: u64,
+}
+
+struct Press {
+    /// The newest undo step before it.
+    step: Option<u64>,
+    pos: egui::Pos2,
+    time: f64,
+    /// It can still become a click on the slider: it is a primary press on it, and the pointer has
+    /// stayed near `pos`.
+    click: bool,
+}
+
+struct FirstClick {
+    /// The newest undo step before its press.
+    step: Option<u64>,
+    pos: egui::Pos2,
+    time: f64,
+}
+
+impl SliderClicks {
+    /// Whether a double-click on the slider `r` ended in this frame, with egui's click distance and
+    /// delays. `history` is the newest undo step and the collection revision at the start of the
+    /// frame, and the frame took the slider from `before` to `value`. A drag, or a press with
+    /// another button or on something else, starts over.
+    fn double_clicked(&mut self, r: &egui::Response, history: (Option<u64>, u64), before: f32, value: f32) -> bool {
+        let (step, revision) = history;
+        if revision != self.revision {
+            // Something else changed the collection since: the double-click's undo step starts after it.
+            if let Some(press) = &mut self.press {
+                press.step = step;
+            }
+            if let Some(first) = &mut self.first {
+                first.step = step;
+            }
+        }
+        self.revision = revision + u64::from(before != value);
+        self.started = false;
+        self.centered = None;
+        let left = egui::PointerButton::Primary;
+        let options = r.ctx.options(|o| o.input_options);
+        // egui also takes a press close to the slider for one on it.
+        let reach = r.interact_rect.expand(r.ctx.global_style().interaction.interact_radius);
+        let close = |pos| r.interact_rect.contains(pos) || r.hovered() && reach.contains(pos);
+        let on_slider = |button, pos| button == left && r.ctx.layer_id_at(pos) == Some(r.layer_id) && close(pos);
+        // A slow frame can hold several presses and releases. egui says that a click ended in the
+        // frame, but not which release it was, so each press is followed to its own release.
+        let (time, events) = r.ctx.input(|i| {
+            let pointer = |e: &&egui::Event| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. });
+            (i.time, i.events.iter().filter(pointer).cloned().collect::<Vec<_>>())
+        });
+        for event in events {
+            match event {
+                egui::Event::PointerMoved(pos) => {
+                    if let Some(press) = &mut self.press
+                        && press.click
+                        && press.pos.distance(pos) > options.max_click_dist
+                    {
+                        press.click = false;
+                        // The slider follows a drag that comes after the double-click.
+                        self.centered = None;
+                    }
+                }
+                egui::Event::PointerButton { pos, button, pressed: true, .. } => {
+                    let click = on_slider(button, pos);
+                    if !click {
+                        self.first = None;
+                    }
+                    // egui does not hold the slider when the press and its release share a frame.
+                    self.started |= click || button == left && r.is_pointer_button_down_on();
+                    self.press = Some(Press { step, pos, time, click });
+                }
+                egui::Event::PointerButton { pos, button, .. } => {
+                    let first = self.first.take();
+                    let in_time = |p: &Press| p.pos.distance(pos) <= options.max_click_dist && time - p.time <= options.max_click_duration;
+                    let click = self.press.take().filter(|p| p.click && on_slider(button, pos) && in_time(p));
+                    let Some(press) = click else { continue };
+                    let pair = |f: &FirstClick| f.pos.distance(pos) < options.max_click_dist && time - f.time < options.max_double_click_delay;
+                    match first.filter(pair) {
+                        Some(first) => self.centered = Some(first.step),
+                        None => self.first = Some(FirstClick { step: press.step, pos, time }),
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.centered.is_some()
+    }
 }
 
 impl Properties {
@@ -316,9 +421,27 @@ impl Properties {
 
     fn with_readers(source: SourceId, settings: Settings, reader: Reader, stamper: Stamper, generation: Generation) -> Properties {
         let watch = Watch { seen: None, next: Instant::now(), look: None, off: false, generation, heard: None };
-        let mut p = Properties { source, schema: SettingsSchema::default(), loaded: false, settings, reader, reading: None, stamper, watch };
+        let (schema, balance_clicks) = (SettingsSchema::default(), SliderClicks::default());
+        let mut p = Properties { source, schema, loaded: false, settings, reader, reading: None, stamper, watch, balance_clicks };
         p.read(None, None);
         p
+    }
+
+    /// Whether the balance slider was pressed in this frame, which starts an undo step.
+    pub fn balance_pressed(&mut self) -> bool {
+        std::mem::take(&mut self.balance_clicks.started)
+    }
+
+    /// When a double-click centered the balance in this frame: the newest undo step from before
+    /// its first press, or `None` in it when there was no step.
+    pub fn balance_centered(&mut self) -> Option<Option<u64>> {
+        self.balance_clicks.centered.take()
+    }
+
+    /// Whether the window shows its lists and reads no others.
+    #[cfg(test)]
+    pub fn ready(&self) -> bool {
+        self.loaded && self.reading.is_none()
     }
 
     /// Read the lists again when the devices changed. While the system sends notices about the
@@ -552,7 +675,10 @@ impl Properties {
                 out.1 = ev.browse;
                 if has_audio {
                     ui.separator();
-                    audio = audio_form(ui, self.source, &src.audio, studio.filter_latency_frames(self.source));
+                    let latency = studio.filter_latency_frames(self.source);
+                    let history = (studio.engine().last_step(), studio.engine().revision());
+                    let double_clicked = |r: &egui::Response, value| self.balance_clicks.double_clicked(r, history, src.audio.balance, value);
+                    audio = audio_form(ui, self.source, &src.audio, latency, double_clicked);
                 }
                 scroll_to_focused(ui);
             });
@@ -581,8 +707,15 @@ impl Properties {
 }
 
 /// The audio rows of a source's Properties window, with the delay in sample frames that the
-/// source's running audio filters add: the commands to run for what changed.
-fn audio_form(ui: &mut Ui, source: SourceId, state: &AudioState, latency_frames: usize) -> Vec<Action> {
+/// source's running audio filters add: the commands to run for what changed. `double_clicked` tells
+/// from the balance slider and its value whether it was double-clicked, which centers it.
+fn audio_form(
+    ui: &mut Ui,
+    source: SourceId,
+    state: &AudioState,
+    latency_frames: usize,
+    double_clicked: impl FnOnce(&egui::Response, f32) -> bool,
+) -> Vec<Action> {
     let mut actions = Vec::new();
     ui.strong(tl!("Audio"));
     egui::Grid::new(egui::Id::unique(("props-audio", source.0))).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -630,7 +763,7 @@ fn audio_form(ui: &mut Ui, source: SourceId, state: &AudioState, latency_frames:
             let slider =
                 egui::Slider::new(&mut balance, -MAX_BALANCE..=MAX_BALANCE).step_by(0.01).clamping(egui::SliderClamping::Edits).show_value(false);
             let r = ui.add(slider).on_hover_text(tl!("Moves this source between the left and right channels; double-click to center it"));
-            if r.double_clicked() {
+            if double_clicked(&r, balance) {
                 balance = 0.0;
             }
             ui.label(balance_text(balance));
@@ -1224,7 +1357,7 @@ mod tests {
         let mut actions = vec![("x", json!(null))];
         let state = AudioState { sync_offset_ms: 250, ..AudioState::default() };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            actions = audio_form(ui, SourceId(3), &state, 248);
+            actions = audio_form(ui, SourceId(3), &state, 248, |_, _| false);
         });
         out.textures_delta.clear();
         assert!(actions.is_empty());
@@ -1245,7 +1378,7 @@ mod tests {
             let state = AudioState { monitor: mode, ..AudioState::default() };
             let mut actions = vec![("x", json!(null))];
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                actions = audio_form(ui, SourceId(3), &state, 0);
+                actions = audio_form(ui, SourceId(3), &state, 0, |_, _| false);
             });
             out.textures_delta.clear();
             assert!(actions.is_empty(), "{mode:?}");
@@ -1262,7 +1395,7 @@ mod tests {
             let state = AudioState { balance, mono, ..AudioState::default() };
             let mut actions = vec![("x", json!(null))];
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                actions = audio_form(ui, SourceId(3), &state, 0);
+                actions = audio_form(ui, SourceId(3), &state, 0, |_, _| false);
             });
             out.textures_delta.clear();
             assert!(actions.is_empty(), "{balance} {mono}: {actions:?}");

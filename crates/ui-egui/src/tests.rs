@@ -1817,6 +1817,370 @@ fn adding_a_source_opens_its_properties() {
     assert_eq!(name, "Text");
 }
 
+/// Draws `app` with `events`; the balance slider's rect in the Properties window drawn, if any. It is
+/// the slider that goes down to −1: the volume sliders go down to the meter floor.
+fn balance_slider(app: &mut StudioApp, ctx: &egui::Context, events: Vec<Event>) -> Option<egui::Rect> {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let mut out = ctx.run_ui(RawInput { events, screen_rect: Some(screen), ..RawInput::default() }, |ui| app.frame(ui));
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update?;
+    let slider = update.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Slider && n.min_numeric_value() == Some(-1.0))?;
+    let b = slider.1.bounds()?;
+    Some(egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
+}
+
+/// The app with the Properties window of a media source open, a balance of 0.5 set in an undo step
+/// that has ended, and the slider's rect.
+fn app_with_balance(ctx: &egui::Context) -> (StudioApp, egui::Rect) {
+    ctx.enable_accesskit();
+    let mut a = app();
+    // Without a file the source has no device to read and no error to show.
+    let added = run(&mut a, ctx, "source.add", json!({"kind": "media", "name": "Clip"})).unwrap();
+    let source = SourceId(added["source"].as_u64().unwrap());
+    run(&mut a, ctx, "source.balance", json!({"source": source, "balance": 0.5})).unwrap();
+    a.act(ctx, Act::Seal);
+    a.act(ctx, Act::Properties(source));
+    while !a.properties[0].ready() {
+        frame(&mut a, ctx, vec![]);
+        std::thread::yield_now();
+    }
+    // The window takes the size of its rows in the frames after the lists arrive.
+    for _ in 0..3 {
+        frame(&mut a, ctx, vec![]);
+    }
+    let rect = balance_slider(&mut a, ctx, vec![]).expect("the balance slider is drawn");
+    assert_eq!(balance(&a), 0.5);
+    (a, rect)
+}
+
+fn balance(a: &StudioApp) -> f32 {
+    a.studio().collection().source_by_name("Clip").unwrap().audio.balance
+}
+
+/// A press and a release of `button` at `at`.
+fn click(at: egui::Pos2, button: egui::PointerButton) -> [Event; 2] {
+    [true, false].map(|pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE })
+}
+
+/// A primary press at `at`, a move to `away` and back, and the release at `at`.
+fn drag_and_back(at: egui::Pos2, away: egui::Pos2) -> [Event; 4] {
+    let [press, release] = click(at, egui::PointerButton::Primary);
+    [press, Event::PointerMoved(away), Event::PointerMoved(at), release]
+}
+
+#[test]
+fn a_double_click_centers_the_balance_in_one_undo_step() {
+    // A mouse press and its release come in frames of their own, those of a touchpad tap can share
+    // one, and the pointer is gone in the frame a finger leaves a touch screen. A slow frame can
+    // hold more of the double-click. A frame that leaves the pointer unused ends the last undo step,
+    // except while a field has the keyboard focus.
+    for device in ["mouse", "touchpad", "touch screen", "slow second frame", "one slow frame", "one slow frame, with a focused field"] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let frame = |a: &mut StudioApp, ctx: &egui::Context, events| {
+            if device.ends_with("focused field") {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("field")));
+            }
+            frame(a, ctx, events);
+        };
+        let at = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+        frame(&mut a, &ctx, vec![Event::PointerMoved(at)]);
+        // A change right before the double-click, in an undo step that has not ended.
+        run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+        let [press, release] = click(at, egui::PointerButton::Primary);
+        let both = [press.clone(), release.clone()];
+        let (first, second) = match device {
+            "mouse" => (vec![vec![press.clone()], vec![release.clone()]], vec![vec![press], vec![release]]),
+            "touchpad" => (vec![both.to_vec()], vec![both.to_vec()]),
+            "touch screen" => {
+                let tap = vec![vec![press], vec![release, Event::PointerGone]];
+                (tap.clone(), tap)
+            }
+            "slow second frame" => (vec![vec![press]], vec![[&[release], both.as_slice()].concat()]),
+            // The pointer moves off the slider before the frame.
+            _ => (vec![], vec![[both.as_slice(), &both, &[Event::PointerMoved(slider.center() + egui::vec2(0.0, 60.0))]].concat()]),
+        };
+        // A press moves the handle to the pointer; a slider does not see a press that ends in the
+        // same frame.
+        let moves = first.first().is_some_and(|events| events.len() == 1);
+        first.into_iter().for_each(|events| frame(&mut a, &ctx, events));
+        let one = balance(&a);
+        assert!(if moves { one < -0.25 } else { one == 0.75 }, "{device}: one click does not center: {one}");
+        second.into_iter().for_each(|events| frame(&mut a, &ctx, events));
+        assert_eq!(balance(&a), 0.0, "{device}: the double-click centers the balance");
+        frame(&mut a, &ctx, vec![]);
+        assert_eq!(balance(&a), 0.0, "{device}: it stays centered");
+        run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+        assert_eq!(balance(&a), 0.75, "{device}: one undo takes back the double-click alone");
+    }
+}
+
+#[test]
+fn a_double_click_right_after_a_drag_of_the_balance_is_undone_alone() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let x = |t: f32| egui::pos2(slider.left() + slider.width() * t, slider.center().y);
+    for events in drag(x(0.75), x(0.25)) {
+        frame(&mut a, &ctx, events);
+    }
+    let dragged = balance(&a);
+    assert!(dragged < -0.25, "the balance follows the pointer to the left half: {dragged}");
+    let click = |x| click(x, egui::PointerButton::Primary);
+    click(x(0.25)).into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+    assert_eq!(balance(&a), dragged, "the end of a drag and a click are no double-click");
+    click(x(0.25)).into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+    assert_eq!(balance(&a), 0.0, "the double-click centers the balance");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), dragged, "one undo takes back the double-click alone");
+
+    // The end of a drag comes in one slow frame with the first click, then with both.
+    for clicks in [1, 2] {
+        let ctx = egui::Context::default();
+        let (mut a, _) = app_with_balance(&ctx);
+        let to = 0.25;
+        let [hover, press, moved, end] = drag(x(0.75), x(to));
+        [hover, press, moved].into_iter().for_each(|e| frame(&mut a, &ctx, e));
+        let dragged = balance(&a);
+        frame(&mut a, &ctx, end.into_iter().chain((0..clicks).flat_map(|_| click(x(to)))).collect());
+        if clicks == 1 {
+            assert_eq!(balance(&a), dragged, "the end of a drag and a click in one frame are no double-click");
+            click(x(to)).into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+        }
+        assert_eq!(balance(&a), 0.0, "{clicks} in the frame: the second click centers the balance");
+        run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+        assert_eq!(balance(&a), dragged, "{clicks} in the frame: the drag stays");
+    }
+}
+
+#[test]
+fn a_balance_set_between_two_clicks_stays_when_the_double_click_is_undone() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let at = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    let click = |a: &mut StudioApp| click(at, egui::PointerButton::Primary).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+    click(&mut a);
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+    click(&mut a);
+    assert_eq!(balance(&a), 0.0, "the double-click centers the balance");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), 0.75, "one undo takes back the slider's change alone");
+}
+
+#[test]
+fn balance_commands_returning_to_the_first_click_value_stay_when_undone() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let at = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    let click = |a: &mut StudioApp| click(at, egui::PointerButton::Primary).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+    click(&mut a);
+    let clicked = balance(&a);
+    assert!(clicked < -0.25);
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": clicked})).unwrap();
+    click(&mut a);
+    assert_eq!(balance(&a), 0.0, "the double-click centers the balance");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), clicked, "undo retains the result of the intervening commands");
+}
+
+#[test]
+fn a_balance_set_while_the_first_press_is_down_stays_when_the_double_click_is_undone() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let at = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    let [press, release] = click(at, egui::PointerButton::Primary);
+    frame(&mut a, &ctx, vec![press.clone()]);
+    // In an undo step of its own, between the slider's change at the press and the one at the release.
+    a.act(&ctx, Act::Seal);
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+    a.act(&ctx, Act::Seal);
+    [release.clone(), press, release].into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+    assert_eq!(balance(&a), 0.0, "the double-click centers the balance");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), 0.75, "one undo takes back the slider's changes after the command alone");
+}
+
+#[test]
+fn the_last_two_clicks_in_a_slow_frame_can_center_the_balance() {
+    use egui::PointerButton::{Primary, Secondary};
+    for (button, below) in [(Primary, 60.0), (Secondary, 0.0)] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let at = slider.center();
+        let other = click(at + egui::vec2(0.0, below), button);
+        let on = click(at, Primary);
+        frame(&mut a, &ctx, [other.as_slice(), &on, &on].concat());
+        assert_eq!(balance(&a), 0.0, "the two clicks on the slider count after one with {button:?} {below} below it");
+    }
+}
+
+#[test]
+fn only_two_primary_clicks_at_one_place_center_the_balance() {
+    use egui::PointerButton::{Middle, Primary, Secondary};
+    for (first, second) in [((Middle, 0.25), (Primary, 0.25)), ((Secondary, 0.25), (Primary, 0.25)), ((Primary, 0.75), (Primary, 0.25))] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let click = |a: &mut StudioApp, (button, x): (egui::PointerButton, f32)| {
+            let at = egui::pos2(slider.left() + slider.width() * x, slider.center().y);
+            click(at, button).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+            balance(a)
+        };
+        click(&mut a, first);
+        let clicked = click(&mut a, second);
+        assert!(clicked < -0.25, "{first:?} and {second:?} leave the balance at the pointer: {clicked}");
+        assert_eq!(click(&mut a, second), 0.0, "{first:?}: a second click there centers it");
+    }
+
+    // Something else comes between two clicks on the left: a click on the right, a press there that
+    // ends on the left, two buttons pressed at once, the middle button pressed and held, or a drag
+    // to the right and back. Its first events have frames of their own, and the others share a slow
+    // frame with the second click.
+    for (between, frames) in [
+        ("click", 0),
+        ("press", 0),
+        ("middle button first", 0),
+        ("middle button second", 0),
+        ("middle button held", 0),
+        ("drag", 0),
+        ("moves of a drag", 1),
+        ("end of a drag", 3),
+    ] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let [left, right] = [0.25, 0.75].map(|x| egui::pos2(slider.left() + slider.width() * x, slider.center().y));
+        let ([press, release], [press_right, _]) = (click(left, Primary), click(right, Primary));
+        let [middle_press, middle_release] = click(left, Middle);
+        let gesture = match between {
+            "click" => click(right, Primary).to_vec(),
+            "press" => vec![press_right, release],
+            "middle button first" => vec![middle_press, press, middle_release, release],
+            "middle button second" => vec![press_right, middle_press, release, middle_release],
+            "middle button held" => vec![middle_press],
+            _ => drag_and_back(left, right).to_vec(),
+        };
+        click(left, Primary).into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+        let clicked = balance(&a);
+        let (earlier, slow) = gesture.split_at(frames);
+        earlier.iter().for_each(|e| frame(&mut a, &ctx, vec![e.clone()]));
+        frame(&mut a, &ctx, [slow, &click(left, Primary)].concat());
+        assert_eq!(balance(&a), clicked, "{between}: the two clicks are apart");
+    }
+
+    // Both clicks are below the slider, and the pointer is on it when their slow frame is drawn.
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let below = click(slider.center() + egui::vec2(0.0, 60.0), Primary);
+    frame(&mut a, &ctx, [below.as_slice(), &below, &[Event::PointerMoved(slider.center())]].concat());
+    assert_eq!(balance(&a), 0.5, "a double-click elsewhere leaves the balance");
+    let on = click(slider.center(), Primary);
+    frame(&mut a, &ctx, [on.as_slice(), &on].concat());
+    assert_eq!(balance(&a), 0.0, "a double-click right after it centers the balance");
+}
+
+#[test]
+fn a_drag_after_a_right_click_in_one_slow_frame_is_no_first_click() {
+    use egui::PointerButton::{Primary, Secondary};
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let [left, right] = [0.25, 0.75].map(|x| egui::pos2(slider.left() + slider.width() * x, slider.center().y));
+    frame(&mut a, &ctx, [click(left, Secondary).as_slice(), &drag_and_back(left, right)].concat());
+    let click = |a: &mut StudioApp| {
+        click(left, Primary).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+        balance(a)
+    };
+    let clicked = click(&mut a);
+    assert!(clicked < -0.25, "the balance stays at the pointer after one click: {clicked}");
+    assert_eq!(click(&mut a), 0.0, "the next click centers it");
+}
+
+#[test]
+fn a_drag_after_a_double_click_in_one_slow_frame_moves_the_balance() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let [left, right] = [0.25, 0.75].map(|x| egui::pos2(slider.left() + slider.width() * x, slider.center().y));
+    let [press, release] = click(left, egui::PointerButton::Primary);
+    frame(&mut a, &ctx, vec![press.clone()]);
+    // The slow frame holds the rest of the double-click and the whole drag.
+    let [_, start, moved, end] = drag(left, right);
+    frame(&mut a, &ctx, [vec![release.clone(), press, release], start, moved, end].concat());
+    let after = balance(&a);
+    assert!(after > 0.25, "the balance is where the drag ended: {after}");
+}
+
+#[test]
+fn slow_clicks_leave_the_balance_at_the_pointer() {
+    // A frame without a time of its own is 1/60 second after the last one. The first press is held
+    // for a second, or half a second passes between the clicks.
+    for (held, pause) in [(60, 0), (0, 30)] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let wait = |a: &mut StudioApp, frames: usize| (0..frames).for_each(|_| frame(a, &ctx, vec![]));
+        let [press, release] = click(egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y), egui::PointerButton::Primary);
+        frame(&mut a, &ctx, vec![press.clone()]);
+        wait(&mut a, held);
+        frame(&mut a, &ctx, vec![release.clone()]);
+        wait(&mut a, pause);
+        let clicked = balance(&a);
+        assert!(clicked < -0.25, "the balance follows the pointer: {clicked}");
+        [press, release].into_iter().for_each(|e| frame(&mut a, &ctx, vec![e]));
+        assert_eq!(balance(&a), clicked, "{held} frames held and {pause} between the clicks");
+    }
+}
+
+#[test]
+fn a_double_click_right_beside_the_slider_centers_the_balance() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    let beside = egui::pos2(slider.left() - 3.0, slider.center().y);
+    let click = |a: &mut StudioApp| {
+        click(beside, egui::PointerButton::Primary).into_iter().for_each(|e| frame(a, &ctx, vec![e]));
+        balance(a)
+    };
+    assert_eq!(click(&mut a), -1.0, "the slider takes a press close to it");
+    assert_eq!(click(&mut a), 0.0, "so the double-click counts too");
+}
+
+#[test]
+fn clicks_that_begin_or_end_on_something_over_the_slider_do_not_center_the_balance() {
+    use egui::PointerButton::Primary;
+    // Something covers the slider from a quarter of its width on. The clicks are on it, or begin on
+    // the slider right beside it.
+    for begin in [2.0, -2.0] {
+        let ctx = egui::Context::default();
+        let (mut a, slider) = app_with_balance(&ctx);
+        let edge = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+        let [press, _] = click(edge + egui::vec2(begin, 0.0), Primary).map(|e| vec![e]);
+        let [_, release] = click(edge + egui::vec2(2.0, 0.0), Primary).map(|e| vec![e]);
+        // Two frames without events let egui find the cover.
+        for events in [vec![], vec![], press.clone(), release.clone(), press, release] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+            let mut out = ctx.run_ui(RawInput { events, screen_rect: Some(screen), ..RawInput::default() }, |ui| {
+                a.frame(ui);
+                let cover = egui::Area::new(egui::Id::unique("cover")).order(egui::Order::Foreground).fixed_pos(egui::pos2(edge.x, slider.top()));
+                cover.show(ui.ctx(), |ui| ui.allocate_response(slider.size(), egui::Sense::click_and_drag()));
+            });
+            out.textures_delta.clear();
+        }
+        let after = balance(&a);
+        assert!(if begin > 0.0 { after == 0.5 } else { after < -0.25 }, "pressed {begin} points from the edge: {after}");
+    }
+}
+
+#[test]
+fn a_press_that_reaches_the_slider_in_its_own_frame_starts_an_undo_step() {
+    let ctx = egui::Context::default();
+    let (mut a, slider) = app_with_balance(&ctx);
+    // A change right before the press, in an undo step that has not ended.
+    run(&mut a, &ctx, "source.balance", json!({"source": "Clip", "balance": 0.75})).unwrap();
+    let [press, _] = click(slider.center() + egui::vec2(0.0, 60.0), egui::PointerButton::Primary);
+    let on = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    frame(&mut a, &ctx, vec![press, Event::PointerMoved(on)]);
+    let moved = balance(&a);
+    assert!(moved < -0.25, "the slider follows the pointer: {moved}");
+    run(&mut a, &ctx, "edit.undo", json!({})).unwrap();
+    assert_eq!(balance(&a), 0.75, "one undo takes back the slider's change alone");
+}
+
 #[test]
 fn unknown_commands_and_links_are_errors() {
     let mut a = app();
