@@ -62,10 +62,11 @@ fn damaged_files_are_errors_not_panics() {
         fb[i] ^= 0x5a;
         let _ = Model::read(&fb);
     }
-    // Every prefix of a real (small) model.
+    // Every prefix of a real (small) model is refused: each one cuts off data the model needs.
     let m = conv_relu();
+    assert!(Model::read(&m).is_ok());
     for n in 0..m.len() {
-        let _ = Model::read(&m[..n]);
+        assert!(Model::read(&m[..n]).is_err(), "a {n}-byte prefix of a {}-byte model loads", m.len());
     }
 }
 
@@ -773,6 +774,19 @@ fn huge_pool_strides_skip_cells_outside_the_input() {
     let mut y = [0.0; 2];
     max_pool(&[5.0], [1, 1], 1, [1, 2], [2, 2], [usize::MAX; 2], [0, usize::MAX], &mut y);
     assert_eq!(y, [f32::NEG_INFINITY, 5.0]);
+}
+
+/// A pool with no output columns or no channels walks none of its output rows. The load-time cost
+/// counts no window steps for a pool without columns.
+#[test]
+fn empty_output_pools_walk_no_rows() {
+    assert_eq!(pool_rows([usize::MAX, 0], 1), 0, "no columns");
+    assert_eq!(pool_rows([usize::MAX, 2], 0), 0, "no channels");
+    assert_eq!(pool_rows([3, 2], 1), 3, "a pool with output walks every row");
+    // The sizes come from a model at run time. An unoptimized build that walked these rows would
+    // not end.
+    let (rows, cols) = std::hint::black_box((usize::MAX, 0));
+    max_pool(&[], [rows, cols], 1, [rows, cols], [1, 1], [1, 1], [0, 0], &mut []);
 }
 
 #[test]

@@ -244,7 +244,7 @@ pub(crate) fn lost_last_frames(encoder: &'static str, e: &Error) -> PluginError 
 /// `m` with its `{encoder}` and `{error}`. `error` is a message of its own: a fixed reason of the
 /// built-in encoders has a row in the interface's catalog, and a driver's text or a reason that
 /// holds a value, such as the name of the device, has none and is shown as it was given.
-fn of_encoder(m: Message, encoder: &'static str, error: impl Into<Message>) -> Message {
+pub(crate) fn of_encoder(m: Message, encoder: &'static str, error: impl Into<Message>) -> Message {
     m.with("encoder", Message::plain(encoder)).with("error", error.into())
 }
 

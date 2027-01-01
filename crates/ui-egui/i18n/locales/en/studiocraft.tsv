@@ -1145,6 +1145,9 @@ menu	Transform	Transform
 @msg	{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}	{encoder} was opened for {width}x{height} frames, and the compositor's are {ring_width}x{ring_height}
 @msg	{encoder} has no graphics device to take frames from	{encoder} has no graphics device to take frames from
 @msg	{encoder} takes frames on the GPU only on Windows	{encoder} takes frames on the GPU only on Windows
+@msg	{encoder} takes frames on the GPU only on Linux	{encoder} takes frames on the GPU only on Linux
+@msg	{encoder} cannot open the graphics ring's buffers	{encoder} cannot open the graphics ring's buffers
+@msg	{encoder} cannot read the graphics ring's buffers: {error}	{encoder} cannot read the graphics ring's buffers: {error}
 @msg	{encoder} was given a frame outside its ring	{encoder} was given a frame outside its ring
 @msg	{encoder} takes its frames on the GPU; frames in memory need a new session	{encoder} takes its frames on the GPU; frames in memory need a new session
 @msg	{encoder} takes its frames from memory	{encoder} takes its frames from memory
