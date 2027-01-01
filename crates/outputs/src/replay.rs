@@ -336,10 +336,14 @@ pub(crate) fn mux_clip<W: Write + Seek>(w: W, tracks: Vec<TrackSpec>, clip: &Cli
 /// is not a whole number in `range` is an error.
 fn whole(settings: &Settings, key: &str, range: std::ops::RangeInclusive<u32>, default: u32) -> Result<u32, PluginError> {
     let Some(v) = settings.get(key) else { return Ok(default) };
-    v.as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| range.contains(n))
-        .ok_or_else(|| PluginError::Failed(format!("the replay buffer's `{key}` must be a whole number from {} to {}", range.start(), range.end())))
+    v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| range.contains(n)).ok_or_else(|| {
+        PluginError::Message(message!(
+            "the replay buffer's `{key}` must be a whole number from {min} to {max}",
+            key = key,
+            min = range.start(),
+            max = range.end()
+        ))
+    })
 }
 
 /// The replay buffer output.

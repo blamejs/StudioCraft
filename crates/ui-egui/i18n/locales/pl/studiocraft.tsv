@@ -433,6 +433,7 @@
 	Pristine (large files)	Nieskazitelna (duże pliki)
 	Rename Profile	Zmień nazwę profilu
 	Rename Scene Collection	Zmień nazwę kolekcji scen
+	Rename Source	Zmień nazwę źródła
 	Unlock	Odblokuj
 	Unmute	Wyłącz wyciszenie
 @msg	A plug-in could not be loaded: {error}	Nie można wczytać wtyczki: {error}
@@ -694,5 +695,8 @@ menu	Transform	Przekształć
 @msg	the countdown text needs {time} where the remaining time goes	tekst odliczania musi zawierać {time} w miejscu pozostałego czasu
 @msg	the countdown text holds {time} more than once	tekst odliczania zawiera {time} więcej niż raz
 @msg	the countdown text is longer than 200 characters	tekst odliczania jest dłuższy niż 200 znaków
+	The profile's stream key	Klucz transmisji z profilu
+	A key for this session only	Klucz tylko na tę sesję
+@msg	Live captions stopped: {error}	Napisy na żywo zatrzymały się: {error}
 	Filter delay	Opóźnienie filtrów
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Filtry audio tego źródła opóźniają jego dźwięk o {frames} próbek przy 48 kHz

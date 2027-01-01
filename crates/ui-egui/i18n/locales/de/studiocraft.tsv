@@ -418,6 +418,7 @@
 	Pristine (large files)	Originalgetreu (große Dateien)
 	Rename Profile	Profil umbenennen
 	Rename Scene Collection	Szenensammlung umbenennen
+	Rename Source	Quelle umbenennen
 	Unlock	Entsperren
 	Unmute	Stummschaltung aufheben
 @msg	A plug-in could not be loaded: {error}	Ein Plug-in konnte nicht geladen werden: {error}
@@ -679,5 +680,8 @@ menu	Transform	Transformieren
 @msg	the countdown text needs {time} where the remaining time goes	der Countdown-Text braucht {time} an der Stelle der verbleibenden Zeit
 @msg	the countdown text holds {time} more than once	der Countdown-Text enthält {time} mehr als einmal
 @msg	the countdown text is longer than 200 characters	der Countdown-Text ist länger als 200 Zeichen
+	The profile's stream key	Der Stream-Schlüssel des Profils
+	A key for this session only	Ein Schlüssel nur für diese Sitzung
+@msg	Live captions stopped: {error}	Live-Untertitel wurden beendet: {error}
 	Filter delay	Filterverzögerung
 	The audio filters on this source delay its sound by {frames} samples at 48 kHz	Die Audiofilter dieser Quelle verzögern ihren Ton um {frames} Samples bei 48 kHz

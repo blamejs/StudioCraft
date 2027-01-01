@@ -235,6 +235,11 @@ fn a_path_in_an_error_reads_left_to_right() {
     let marked = tmsg!("ffmpeg at {path} was not found", path = craft_i18n::ltr(path));
     assert_eq!(marked.shown_in(&I18N, Lang::EN), wanted);
     assert_eq!(marked.english(), format!("ffmpeg at {path} was not found"));
+    // The folder and the session file of audio tracks are paths too.
+    let folder = studiocraft_media::message!("Audio tracks saved in {folder}", folder = path);
+    assert_eq!(Msg::from(folder).shown_in(&I18N, Lang::EN), format!("Audio tracks saved in \u{2066}{path}\u{2069}"));
+    let session = studiocraft_media::message!("Audio tracks opened in the audio editor: {session}", session = path);
+    assert_eq!(Msg::from(session).shown_in(&I18N, Lang::EN), format!("Audio tracks opened in the audio editor: \u{2066}{path}\u{2069}"));
 }
 
 #[test]
@@ -277,6 +282,22 @@ fn studio_notices_are_translated_with_their_values() {
     let plain = studiocraft_studio::Notice::plain("{path} x", true);
     assert_eq!(plain.text(), "{path} x");
     assert_eq!(Msg::from(plain).shown_in(&I18N, de), "{path} x");
+}
+
+#[test]
+fn the_stream_key_choices_and_failed_captions_are_translated() {
+    use crate::streaming::KeyChoice;
+    for (code, profile, held, captions) in [
+        ("de", "Der Stream-Schlüssel des Profils", "Ein Schlüssel nur für diese Sitzung", "Live-Untertitel wurden beendet: x"),
+        ("ja", "プロファイルのストリームキー", "このセッション限りのキー", "ライブ字幕が停止しました: x"),
+        ("zh-hant", "設定檔的串流金鑰", "僅限本次工作階段的金鑰", "即時字幕已停止：x"),
+    ] {
+        let l = I18N.from_code(code).unwrap();
+        assert_eq!(I18N.t(l, KeyChoice::Profile.label()), profile, "{code}");
+        assert_eq!(I18N.t(l, KeyChoice::Held.label()), held, "{code}");
+        let failed = studiocraft_studio::Notice::new("Live captions stopped: {error}", vec![("error", "x".into())], true);
+        assert_eq!(Msg::from(failed).shown_in(&I18N, l), captions, "{code}");
+    }
 }
 
 #[test]

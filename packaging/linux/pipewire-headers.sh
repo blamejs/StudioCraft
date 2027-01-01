@@ -15,7 +15,8 @@ pipewire_headers() {
   local sha256=d5e5f3d0b8460e5711c1571c500156fd61768ba55a062eaeb94356abdb955a56
   local url="https://archive.ubuntu.com/ubuntu/pool/main/p/pipewire/pipewire_${version}.orig.tar.bz2"
   local root
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  # With CDPATH set, cd could go to another folder and would print the one it went to.
+  root="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   local dir="${CARGO_TARGET_DIR:-$root/target}/pipewire-headers/$version"
   # Build scripts run in their own package directories, so the paths must be absolute. A
   # relative CARGO_TARGET_DIR is relative to the current directory, as cargo reads it.

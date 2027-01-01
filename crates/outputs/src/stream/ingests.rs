@@ -11,9 +11,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::Value;
+use studiocraft_media::message;
 use studiocraft_model::services::Service;
+use studiocraft_plugin::Message;
 
-use super::diagnose::{INGEST_LIST_LIMIT, MAX_INGESTS, PROBE_TIMEOUT, host_of};
+use super::diagnose::{INGEST_LIST_LIMIT, MAX_INGESTS, PROBE_TIMEOUT, host_of, list_not_json, list_without_ingests};
 use super::lock;
 
 /// The most servers kept from one list.
@@ -39,13 +41,13 @@ pub enum ListState {
     Loading,
     /// The servers of the list, the service's default first.
     Ready(Arc<[IngestServer]>),
-    /// The list could not be fetched or read, in English.
-    Failed(String),
+    /// The list could not be fetched or read. The system's own text in it is in English.
+    Failed(Message),
 }
 
 /// Fetches the body of a URL, at most the given number of bytes. Tests pass one that answers as
 /// they choose.
-pub(crate) type Fetch = dyn Fn(&str, u64) -> Result<Vec<u8>, String> + Send + Sync;
+pub(crate) type Fetch = dyn Fn(&str, u64) -> Result<Vec<u8>, Message> + Send + Sync;
 
 /// The lists of the services' ingest servers in this process, by service id.
 pub struct Lists {
@@ -69,9 +71,9 @@ impl Lists {
     /// returns its state at once. A list that could not be read is returned as it is, and is
     /// fetched again only when `retry` is set. `done` runs on the fetch's thread when the fetch
     /// ends, and at once when no fetch starts. A service that publishes no list is an error.
-    pub fn request(self: &Arc<Self>, service: &'static Service, retry: bool, done: impl FnOnce() + Send + 'static) -> Result<ListState, String> {
+    pub fn request(self: &Arc<Self>, service: &'static Service, retry: bool, done: impl FnOnce() + Send + 'static) -> Result<ListState, Message> {
         let Some(url) = service.ingests else {
-            return Err(format!("{} publishes no list of its ingest servers", service.name));
+            return Err(message!("{service} publishes no list of its ingest servers", service = service.name));
         };
         let mut states = lock(&self.states);
         let kept = match states.get(service.id) {
@@ -100,7 +102,7 @@ impl Lists {
             done();
         });
         if let Err(e) = spawned {
-            let failed = ListState::Failed(format!("the list of ingest servers could not be fetched: {e}"));
+            let failed = ListState::Failed(message!("the list of ingest servers could not be fetched: {error}", error = e));
             lock(&self.states).insert(id, failed.clone());
             return Ok(failed);
         }
@@ -116,10 +118,10 @@ impl Lists {
 /// The servers of the ingest list `body`: those available, each address once, in the order of
 /// their priority (lowest first) and then of the list, at most [`MAX_SERVERS`]. An entry marked as
 /// the default comes first, then the one at `default`, then the others.
-pub fn servers(body: &[u8], default: Option<&str>) -> Result<Vec<IngestServer>, String> {
-    let json: Value = serde_json::from_slice(body).map_err(|e| format!("the list of ingest servers is not valid JSON: {e}"))?;
+pub fn servers(body: &[u8], default: Option<&str>) -> Result<Vec<IngestServer>, Message> {
+    let json: Value = serde_json::from_slice(body).map_err(|e| list_not_json(&e))?;
     let Some(list) = json.get("ingests").and_then(Value::as_array) else {
-        return Err("the list of ingest servers has no `ingests` list".into());
+        return Err(list_without_ingests());
     };
     let mut found: Vec<(u8, f64, IngestServer)> = Vec::new();
     for entry in list.iter().take(MAX_INGESTS) {
