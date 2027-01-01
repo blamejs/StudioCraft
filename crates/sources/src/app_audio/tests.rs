@@ -430,10 +430,12 @@ fn a_new_process_is_not_captured_while_the_old_callback_is_inside() {
     drop(usage);
 }
 
-/// Count one run dropped by the feed of `instance`'s capture, and check the source once.
-fn drop_a_run(instance: &mut super::Instance, io: &SourceIo) {
+/// Count one run dropped by the feed of `instance`'s capture for a device that has kept up a fast
+/// pace for `held` seconds, and check the source once.
+fn drop_a_run(instance: &mut super::Instance, io: &SourceIo, held: u32) {
     let drift = instance.drift.as_ref().expect("a capture is open");
     drift.stats.drift_drops.fetch_add(1, Ordering::Relaxed);
+    drift.stats.drift_held_ms.store(i64::from(held) * -1000, Ordering::Relaxed);
     instance.produce(io).unwrap();
 }
 
@@ -452,15 +454,12 @@ fn runs_that_go_on_have_a_notice_and_are_counted_until_the_capture_ends() {
     let mut instance = super::Instance::new(discovery.clone(), AppKey::from_exe("player.exe"));
     instance.produce(&io).unwrap();
     let runs = |d: &Discovery| d.captures().iter().map(|c| (c.pid, c.drift_drops, c.drift_inserts)).collect::<Vec<_>>();
-    // Runs over 30 seconds of checks, four a second.
-    drop_a_run(&mut instance, &io);
-    for _ in 2..NOTICE_AFTER_SECONDS * 4 {
-        instance.produce(&io).unwrap();
-    }
-    drop_a_run(&mut instance, &io);
-    assert_eq!(instance.notice(), None, "runs over 29.75 seconds");
-    drop_a_run(&mut instance, &io);
-    assert_eq!(instance.notice(), Some(RUNS_FAST), "runs over 30 seconds");
+    // Runs before and after the device has kept up its pace for a minute.
+    drop_a_run(&mut instance, &io, 0);
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS - 1);
+    assert_eq!(instance.notice(), None, "runs over 59 seconds");
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS);
+    assert_eq!(instance.notice(), Some(RUNS_FAST), "runs over a minute");
     assert_eq!(runs(&discovery), [(40, 3, 0)], "the runs the status reports");
     // The application starts again as process 42: its capture is new, and so are the counts.
     fake.set_apps(vec![app("player.exe", 42, true)]);
@@ -469,9 +468,7 @@ fn runs_that_go_on_have_a_notice_and_are_counted_until_the_capture_ends() {
     instance.produce(&io).unwrap();
     assert_eq!(instance.notice(), None, "a new capture has no notice");
     assert_eq!(runs(&discovery), [(42, 0, 0)]);
-    for _ in 0..=NOTICE_AFTER_SECONDS * 4 {
-        drop_a_run(&mut instance, &io);
-    }
+    drop_a_run(&mut instance, &io, NOTICE_AFTER_SECONDS);
     assert_eq!(instance.notice(), Some(RUNS_FAST));
     // The application quits: there is no capture to give a notice about.
     fake.set_apps(Vec::new());
