@@ -12,8 +12,8 @@ struct Clicks {
     widget: Id,
     count: u32,
     pos: Pos2,
+    /// When the last of them ended.
     time: f64,
-    frame: u64,
 }
 
 /// A press of the primary button on `widget`, held at the end of a frame, that could still become a
@@ -50,20 +50,21 @@ pub fn double_clicked(r: &Response) -> bool {
     } else if held.is_some() {
         r.ctx.data_mut(|d| d.remove::<Held>(key));
     }
-    if !r.ctx.input(|i| i.pointer.any_click()) {
-        return false;
-    }
-    let frame = r.ctx.cumulative_frame_nr();
-    let last = r.ctx.data(|d| d.get_temp::<Clicks>(key));
+    // Only the widget's own clicks: in the frame of a second click, the widgets drawn before the
+    // clicked one see a click that is not theirs and must leave its pair alone.
+    let last = r.ctx.data(|d| d.get_temp::<Clicks>(key)).filter(|c| c.widget == widget);
     // `clicked_by` is also true for Enter, Space and a screen reader's click, which
     // `button_clicked` leaves out.
     if !r.clicked_by(PointerButton::Primary) || !r.ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary)) {
-        if last.is_some_and(|clicks| clicks.frame != frame) {
+        // A later click breaks the pair, whether it ended in this frame or while the widget was not
+        // drawn. egui clicks only a widget that the frame before drew, so the widget gets here
+        // before its next click.
+        let later_click = |c: Clicks| r.ctx.input(|i| i.pointer.time_since_last_click() < (i.time - c.time) as f32);
+        if last.is_some_and(later_click) {
             r.ctx.data_mut(|d| d.remove::<Clicks>(key));
         }
         return false;
     }
-    let last = last.filter(|clicks| clicks.widget == widget && clicks.frame != frame);
     let options = r.ctx.options(|o| o.input_options);
     let (delay, dist) = (options.max_double_click_delay, options.max_click_dist);
     let (clicks, held, double) = r.ctx.input(|i| {
@@ -104,7 +105,7 @@ pub fn double_clicked(r: &Response) -> bool {
         // A press after the last release: `is_pointer_button_down_on` is false in a frame with a
         // release.
         let held = press.filter(|(_, click)| *click).map(|(at, _)| Held { widget, at, start: i.time });
-        (run.map(|(count, pos)| Clicks { widget, count, pos, time: i.time, frame }), held, double)
+        (run.map(|(count, pos)| Clicks { widget, count, pos, time: i.time }), held, double)
     });
     r.ctx.data_mut(|d| {
         match clicks {
@@ -134,21 +135,35 @@ mod tests {
         Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }
     }
 
+    fn click_at(pos: Pos2, b: PointerButton) -> Vec<Event> {
+        vec![Event::PointerMoved(pos), button(pos, b, true), button(pos, b, false)]
+    }
+
     fn click(b: PointerButton) -> Vec<Event> {
-        vec![Event::PointerMoved(A), button(A, b, true), button(A, b, false)]
+        click_at(A, b)
+    }
+
+    /// Draws a widget for each of `ids`, one below the other and 20 points high, at `time` with
+    /// `events`; the ids of those [`double_clicked`] reports.
+    fn rows<'a>(ctx: &egui::Context, time: f64, ids: &[&'a str], events: Vec<Event>) -> Vec<&'a str> {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+        let raw = RawInput { events, time: Some(time), screen_rect: Some(screen), ..RawInput::default() };
+        let mut seen = vec![];
+        let mut out = ctx.run_ui(raw, |ui| {
+            for (i, id) in ids.iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(0.0, 20.0 * i as f32), vec2(100.0, 20.0));
+                if double_clicked(&ui.interact(rect, Id::unique(id), Sense::click())) {
+                    seen.push(*id);
+                }
+            }
+        });
+        out.textures_delta.clear();
+        seen
     }
 
     /// Draws the widget with the id `id` at `time` with `events`; what [`double_clicked`] reports.
     fn frame(ctx: &egui::Context, time: f64, id: &str, events: Vec<Event>) -> bool {
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
-        let raw = RawInput { events, time: Some(time), screen_rect: Some(screen), ..RawInput::default() };
-        let mut seen = false;
-        let mut out = ctx.run_ui(raw, |ui| {
-            let r = ui.interact(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 20.0)), Id::unique(id), Sense::click());
-            seen = double_clicked(&r);
-        });
-        out.textures_delta.clear();
-        seen
+        rows(ctx, time, &[id], events) == [id]
     }
 
     /// Runs one frame for each time, widget id and events; what each frame reports.
@@ -187,7 +202,34 @@ mod tests {
 
     #[test]
     fn an_intervening_click_breaks_the_pair_when_the_first_widget_is_absent() {
-        assert_eq!(frames(&[(1.0, "a", click(PRIMARY)), (1.0625, "b", click(MIDDLE)), (1.125, "a", click(PRIMARY))]), [false, false, false]);
+        // Another widget is in its place, or none is drawn. The frames without events let egui find
+        // what the frame before drew.
+        for other in [vec!["b"], vec![]] {
+            let ctx = egui::Context::default();
+            rows(&ctx, 0.5, &["a"], vec![]);
+            assert_eq!(rows(&ctx, 1.0, &["a"], click(PRIMARY)), [""; 0]);
+            rows(&ctx, 1.03125, &other, vec![]);
+            assert_eq!(rows(&ctx, 1.0625, &other, click(MIDDLE)), [""; 0]);
+            rows(&ctx, 1.09375, &["a"], vec![]);
+            assert_eq!(rows(&ctx, 1.125, &["a"], click(PRIMARY)), [""; 0], "the middle click is between the two, over {other:?}");
+            assert_eq!(rows(&ctx, 1.1875, &["a"], click(PRIMARY)), ["a"], "over {other:?}");
+        }
+    }
+
+    #[test]
+    fn a_widget_is_double_clicked_wherever_it_is_drawn_among_others() {
+        let ids = ["a", "b", "c"];
+        // The heights of the two clicks. Those of the last two are close together, on either side of
+        // the border between two rows.
+        for (heights, double) in
+            [([10.0, 10.0], Some("a")), ([30.0, 30.0], Some("b")), ([50.0, 50.0], Some("c")), ([18.0, 22.0], None), ([22.0, 18.0], None)]
+        {
+            let ctx = egui::Context::default();
+            rows(&ctx, 0.5, &ids, vec![]);
+            let [first, second] = heights.map(|y| click_at(pos2(50.0, y), PRIMARY));
+            assert_eq!(rows(&ctx, 1.0, &ids, first), [""; 0], "{heights:?}: one click");
+            assert_eq!(rows(&ctx, 1.125, &ids, second), Vec::from_iter(double), "{heights:?}");
+        }
     }
 
     #[test]
