@@ -521,15 +521,20 @@ is required. The outputs are renamed this way:
   take at the same moment, the rename is an error for the take. So is the rename of a marker after
   the take's first 10,000, which the session file does not list, also when `name` is the name it has.
 
+Each marker of a timeline file has an id in its metadata (`studiocraft.marker_id`). The rename finds
+the marker by that id, its time and its old name, so it is found after another app has added,
+deleted or reordered other markers. The rename reports an error when no marker matches or more
+than one marker has that id, old name and time. When another app has dropped the marker's id,
+the rename is made only when the file still has as many markers as StudioCraft wrote, the marker
+is still in its place in the list, and no other marker has its name and time.
+
 It returns `{"index", "name", "seconds", "recording", "stream_copy", "audio_tracks"}` as
 `marker.list` lists the marker, with `recording`, `stream_copy` and `audio_tracks` each
 `{"seconds"}` when that output has the new name, `{"error"}` when it does not, or `null` when the
-output did not keep the marker. When one output does not take the new name, the others keep it. A file that no longer has a marker with the old name
-at the marker's place, as after it was edited in another app, is not written, and that output
-reports an error. In the take's session file, that marker must also be the one the take set there,
-not another marker with the same name that was moved into its place. A file that another app saves
-after the rename has read it is not written either, and that output reports that the file changed
-after it was read. An index the session does not hold, a name outside the rules, and no output taking
+output did not keep the marker. When one output does not take the new name, the others keep it.
+The take's session file is written only when the marker at its original position still has the
+old name and is the marker the take set there. An output reports an error without writing its
+file when the marker lookup fails or another app saves the file after the rename reads it. An index the session does not hold, a name outside the rules, and no output taking
 the new name are errors; the marker then keeps its name.
 
 ### `recordings.list`
