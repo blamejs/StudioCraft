@@ -13,6 +13,7 @@ use studiocraft_model::{ItemId, SceneId, SourceId};
 use studiocraft_studio::Studio;
 
 use crate::icons::{self, Icon};
+use crate::kit::double_click::double_clicked;
 use crate::kit::panel_header::{PanelHeaderStyle, panel_header};
 use crate::kit::scroll_focus::scroll_to_focused;
 use crate::theme;
@@ -126,6 +127,12 @@ fn rename_field(ui: &mut Ui, text: &mut String) -> (Option<String>, bool) {
     (None, false)
 }
 
+/// A list row across the available width. Its id comes from `id`, which must be unique, and not from
+/// its position, so a click that began on it does not end on another row when the list changes.
+fn list_row(ui: &mut Ui, id: egui::Id, button: egui::Button<'_>) -> egui::Response {
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| ui.add_sized([ui.available_width(), 20.0], button)).inner
+}
+
 /// The labels of the four move commands, by their `to` parameter.
 pub(crate) const MOVES: [(&str, &str); 4] = [("top", "Move to Top"), ("up", "Move Up"), ("down", "Move Down"), ("bottom", "Move to Bottom")];
 
@@ -169,7 +176,8 @@ pub fn scenes(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<A
             if studio_mode && scene.id == program {
                 label = label.color(Color32::from_rgb(220, 80, 80));
             }
-            let r = ui.add_sized([ui.available_width(), 20.0], egui::Button::selectable(scene.id == edit, label));
+            let id = ui.scope_id().with(("scene-row", scene.id));
+            let r = list_row(ui, id, egui::Button::selectable(scene.id == edit, label));
             let r = if i < crate::commands::SCENE_HOTKEYS {
                 r.on_hover_text(craft_i18n::fmt(tl!("Scene {n}"), &[("n", &(i + 1).to_string())]))
             } else {
@@ -178,7 +186,7 @@ pub fn scenes(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<A
             if r.clicked() {
                 acts.push(Act::run("scene.select", json!({"scene": scene.id})));
             }
-            if r.double_clicked() {
+            if double_clicked(&r) {
                 if studio_mode {
                     acts.push(Act::run("studio.transition", json!({})));
                 } else {
@@ -302,7 +310,8 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                 if error.is_some() {
                     label = label.color(ui.visuals().warn_fg_color);
                 }
-                let r = ui.add_sized([ui.available_width(), 20.0], egui::Button::selectable(st.selected == Some(it.id), label));
+                let id = ui.scope_id().with(("source-row", it.id));
+                let r = list_row(ui, id, egui::Button::selectable(st.selected == Some(it.id), label));
                 let r = match error {
                     Some(e) => r.on_hover_text(crate::i18n::Msg::from(e).shown()),
                     None => match studio.source_notice(src.id) {
@@ -313,7 +322,7 @@ pub fn sources(ui: &mut Ui, studio: &Studio, st: &mut DockState, acts: &mut Vec<
                 if r.clicked() {
                     acts.push(Act::Select(Some(it.id)));
                 }
-                if r.double_clicked() {
+                if double_clicked(&r) {
                     acts.push(Act::Properties(src.id));
                 }
                 r.context_menu(|ui| {

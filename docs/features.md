@@ -238,7 +238,9 @@ or Ease in and out.
 
 In studio mode you edit a preview scene beside the program scene. You then send the preview to
 the program with the chosen transition, or with a quick cut or fade. The Transition, Cut and Fade
-buttons are gray while the preview and the program show the same scene.
+buttons are gray while the preview and the program show the same scene. A double-click on a scene
+in the Scenes dock sends it to the program with the chosen transition. Both clicks must be on that
+scene and with the primary mouse button.
 
 ## Audio
 
